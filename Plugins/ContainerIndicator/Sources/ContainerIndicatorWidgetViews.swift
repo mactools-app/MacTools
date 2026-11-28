@@ -19,15 +19,6 @@ private struct ContainerIndicatorContentHeightPreferenceKey: PreferenceKey {
     }
 }
 
-/// Tracks a stopped container awaiting delete confirmation, so the card can
-/// present one dialog before any destructive command runs. The creation date is
-/// kept so the delete can verify it is still the same incarnation.
-private struct PendingDeletion {
-    let id: String
-    let name: String
-    let createdAt: Date?
-}
-
 // MARK: - Widget card
 
 /// The card is the panel surface for this plugin: service status, then the
@@ -41,17 +32,17 @@ struct ContainerIndicatorWidgetCard: View {
     let openDetails: (ContainerInstance) -> Void
 
     @Environment(\.pluginComponentTheme) private var theme
-    /// The stopped container or machine the user asked to delete; presenting it
-    /// shows the confirmation dialog before any destructive command runs.
-    @State private var pendingDeletion: PendingDeletion?
+    @State private var pendingDeletion: ContainerIndicatorController.DeletionTarget?
 
     var body: some View {
         PluginObservedContent(controller) { state in
             VStack(alignment: .leading, spacing: 8) {
                 header(state)
-                // The host never renders `lastErrorMessage`, so the card shows
-                // operation and check failures itself. They stay visible until
-                // the next attempt replaces them.
+                // The card displays pending deletion outcomes independently
+                // from the latest operation or check failure.
+                if let message = state.deletionOutcomeMessage {
+                    errorMessage(message)
+                }
                 if let message = state.lastErrorMessage {
                     errorMessage(message)
                 }
@@ -122,10 +113,7 @@ struct ContainerIndicatorWidgetCard: View {
     private func performDelete() {
         guard let deletion = pendingDeletion else { return }
         pendingDeletion = nil
-        controller.deleteContainerIfStopped(
-            id: deletion.id,
-            createdAt: deletion.createdAt
-        )
+        controller.deleteContainerIfStopped(deletion)
     }
 
     // MARK: Header
@@ -216,6 +204,7 @@ struct ContainerIndicatorWidgetCard: View {
             } else {
                 VStack(spacing: 4) {
                     ForEach(state.snapshot.containers) { container in
+                        let deletion = state.deletionTarget(for: container)
                         entityRow(
                             state: state,
                             title: container.name,
@@ -226,17 +215,11 @@ struct ContainerIndicatorWidgetCard: View {
                                 storageBytes: container.imageStorageBytes
                             ),
                             performance: container.performance,
-                            isRunning: container.isRunning,
+                            status: container.runtimeStatus,
                             startAction: { state.startContainer(id: container.id) },
                             stopAction: { state.stopContainer(id: container.id) },
                             restartAction: { state.restartContainer(id: container.id) },
-                            deleteAction: {
-                                pendingDeletion = PendingDeletion(
-                                    id: container.id,
-                                    name: container.name,
-                                    createdAt: container.configuration.createdAt
-                                )
-                            },
+                            deleteAction: deletion.map { target in { pendingDeletion = target } },
                             terminalAction: {
                                 state.openTerminal(target: .container(id: container.id))
                             },
@@ -275,7 +258,7 @@ struct ContainerIndicatorWidgetCard: View {
                                 memoryBytes: machine.memoryBytes,
                                 storageBytes: machine.diskSizeBytes
                             ),
-                            isRunning: machine.isRunning,
+                            status: machine.isRunning ? .running : .stopped,
                             startAction: { state.startMachine(id: machine.id) },
                             stopAction: { state.stopMachine(id: machine.id) },
                             restartAction: { state.restartMachine(id: machine.id) },
@@ -299,7 +282,7 @@ struct ContainerIndicatorWidgetCard: View {
         subtitle: String?,
         resources: String?,
         performance: ContainerPerformance? = nil,
-        isRunning: Bool,
+        status: ContainerRuntimeStatus,
         startAction: @escaping () -> Void,
         stopAction: @escaping () -> Void,
         restartAction: @escaping () -> Void,
@@ -338,9 +321,9 @@ struct ContainerIndicatorWidgetCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                statusBadge(isRunning: isRunning)
+                statusBadge(status)
 
-                if isRunning {
+                if status == .running {
                     rowButton(
                         systemName: "terminal",
                         help: localization.string("panel.action.terminal", defaultValue: "打开终端"),
@@ -359,7 +342,7 @@ struct ContainerIndicatorWidgetCard: View {
                         isEnabled: !state.isPerformingAction,
                         action: restartAction
                     )
-                } else {
+                } else if status.canStart {
                     if let deleteAction {
                         rowButton(
                             systemName: "trash",
@@ -385,7 +368,7 @@ struct ContainerIndicatorWidgetCard: View {
                     value: resources
                 )
             }
-            if isRunning, let performance {
+            if status == .running, let performance {
                 prefixedLine(
                     prefix: localization.string("panel.detail.livePrefix", defaultValue: "实时"),
                     value: liveLine(performance)
@@ -459,12 +442,9 @@ struct ContainerIndicatorWidgetCard: View {
         .accessibilityLabel(help)
     }
 
-    private func statusBadge(isRunning: Bool) -> some View {
-        let text = isRunning
-            ? localization.string("panel.status.running", defaultValue: "运行中")
-            : localization.string("panel.status.stopped", defaultValue: "已停止")
-        let color = isRunning ? theme.status.success : theme.text.secondary
-        return Text(text)
+    private func statusBadge(_ status: ContainerRuntimeStatus) -> some View {
+        let color = status == .running ? theme.status.success : theme.text.secondary
+        return Text(status.localizedTitle(using: localization))
             .font(PluginTypography.caption.font.weight(.semibold))
             .foregroundStyle(color)
             .padding(.horizontal, 6)
@@ -588,5 +568,16 @@ private struct ImageReferenceLine: View {
         )
         .size()
         .width
+    }
+}
+
+extension ContainerRuntimeStatus {
+    func localizedTitle(using localization: PluginLocalization) -> String {
+        switch self {
+        case .running: localization.string("panel.status.running", defaultValue: "运行中")
+        case .stopped: localization.string("panel.status.stopped", defaultValue: "已停止")
+        case .stopping: localization.string("panel.status.stopping", defaultValue: "正在停止")
+        case .unknown: localization.string("panel.status.unknown", defaultValue: "状态未知")
+        }
     }
 }

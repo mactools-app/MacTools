@@ -314,95 +314,289 @@ final class ContainerIndicatorPluginTests: XCTestCase {
         XCTAssertFalse(controller.isPerformingAction)
     }
 
-    func testContainerDeleteRunsDeleteCommand() async throws {
+    func testContainerDeleteInspectsImmediatelyBeforeDeleting() async throws {
         let probe = CommandProbe()
-        await probe.stubService(exitCode: 0, output: #"{"status":"running"}"#)
-        await probe.stubContainers(stoppedContainerJSON(creationDate: "2026-10-01T12:00:00Z"))
-        let controller = makeController(probe: probe)
-        await controller.refresh()
-        let createdAt = try XCTUnwrap(
-            controller.snapshot.containers.first?.configuration.createdAt
-        )
+        let (controller, target) = try await prepareContainerDeletion(probe: probe)
 
-        controller.deleteContainerIfStopped(id: "c1", createdAt: createdAt)
-        await waitUntil { await probe.recordedInvocations().contains(["delete", "c1"]) }
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { !controller.isPerformingAction }
 
         let invocations = await probe.recordedInvocations()
-        XCTAssertTrue(invocations.contains(["delete", "c1"]))
+        let inspection = try XCTUnwrap(invocations.firstIndex(of: ["inspect", "c1"]))
+        XCTAssertEqual(Array(invocations.dropFirst(inspection).prefix(2)), [["inspect", "c1"], ["delete", "c1"]])
         XCTAssertNil(controller.lastErrorMessage)
-        XCTAssertFalse(controller.isPerformingAction)
     }
 
-    func testContainerDeleteCancelsWhenContainerStartsWhileConfirming() async throws {
+    func testContainerDeleteCancelsWhenContainerIsNoLongerStopped() async throws {
+        for state: ContainerRuntimeStatus in [.running, .stopping, .unknown] {
+            let probe = CommandProbe()
+            let (controller, target) = try await prepareContainerDeletion(probe: probe)
+
+            await probe.stubContainers(containerJSON(state: state.rawValue, creationDate: "2026-10-01T12:00:00Z"))
+            controller.deleteContainerIfStopped(target)
+            await waitUntil { !controller.isPerformingAction }
+
+            let invocations = await probe.recordedInvocations()
+            XCTAssertFalse(invocations.contains(["delete", "c1"]), state.rawValue)
+            XCTAssertNotNil(controller.lastErrorMessage, state.rawValue)
+
+            let row = try XCTUnwrap(controller.snapshot.containers.first)
+            XCTAssertEqual(row.runtimeStatus, state)
+            XCTAssertFalse(row.runtimeStatus.canStart, state.rawValue)
+            XCTAssertNil(controller.deletionTarget(for: row), state.rawValue)
+        }
+    }
+
+    func testContainerDeleteRefreshFailureDoesNotRestoreRejectedRow() async throws {
         let probe = CommandProbe()
-        await probe.stubService(exitCode: 0, output: #"{"status":"running"}"#)
-        await probe.stubContainers(stoppedContainerJSON(creationDate: "2026-10-01T12:00:00Z"))
-        let controller = makeController(probe: probe)
-        await controller.refresh()
-        let createdAt = try XCTUnwrap(
-            controller.snapshot.containers.first?.configuration.createdAt
+        let (controller, target) = try await prepareContainerDeletion(probe: probe)
+        await probe.stubContainers(containerJSON(state: "running", creationDate: "2026-10-01T12:00:00Z"))
+        await probe.stubCommandResult(
+            arguments: ["list", "--all", "--format", "json"],
+            exitCode: 1,
+            error: "daemon unavailable"
         )
 
-        // The container starts while the confirmation dialog is still open, so
-        // the confirm-time verification must cancel instead of deleting it.
-        await probe.stubContainers(runningContainerJSON(creationDate: "2026-10-01T12:00:00Z"))
-        controller.deleteContainerIfStopped(id: "c1", createdAt: createdAt)
-        await waitUntil { controller.lastErrorMessage != nil }
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { controller.snapshot.containersFailure != nil }
 
+        let row = try XCTUnwrap(controller.snapshot.containers.first)
+        XCTAssertTrue(row.isRunning)
+        XCTAssertNil(controller.deletionTarget(for: row))
+        XCTAssertNotNil(controller.operationErrorMessage)
         let invocations = await probe.recordedInvocations()
-        XCTAssertFalse(
-            invocations.contains(["delete", "c1"]),
-            "A container that started while confirming must not be deleted"
-        )
-        XCTAssertEqual(controller.lastErrorMessage, "容器状态已变化，已取消删除")
-        XCTAssertFalse(controller.isPerformingAction)
+        XCTAssertFalse(invocations.contains(["delete", "c1"]))
     }
 
     func testContainerDeleteCancelsWhenReplacementReusesID() async throws {
         let probe = CommandProbe()
-        await probe.stubService(exitCode: 0, output: #"{"status":"running"}"#)
-        await probe.stubContainers(stoppedContainerJSON(creationDate: "2026-10-01T12:00:00Z"))
-        let controller = makeController(probe: probe)
-        await controller.refresh()
-        let originalCreatedAt = try XCTUnwrap(
-            controller.snapshot.containers.first?.configuration.createdAt
-        )
+        let (controller, target) = try await prepareContainerDeletion(probe: probe)
 
-        // The container is deleted and a new one reuses the same ID with a new
-        // creation date; the stale confirmation must not delete the replacement.
-        await probe.stubContainers(stoppedContainerJSON(creationDate: "2026-11-01T08:30:00Z"))
-        controller.deleteContainerIfStopped(id: "c1", createdAt: originalCreatedAt)
-        await waitUntil { controller.lastErrorMessage != nil }
+        await probe.stubContainers(containerJSON(creationDate: "2026-11-01T08:30:00Z"))
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { !controller.isPerformingAction }
 
         let invocations = await probe.recordedInvocations()
-        XCTAssertFalse(
-            invocations.contains(["delete", "c1"]),
-            "A replacement that reuses the selected ID must not be deleted"
+        XCTAssertFalse(invocations.contains(["delete", "c1"]))
+        XCTAssertNotNil(controller.lastErrorMessage)
+    }
+
+    func testContainerDeleteSuccessRetiresRowEvenWhenListFails() async throws {
+        let probe = CommandProbe()
+        let (controller, target) = try await prepareContainerDeletion(probe: probe)
+        await probe.stubCommandResult(
+            arguments: ["list", "--all", "--format", "json"],
+            exitCode: 1,
+            error: "daemon unavailable"
         )
-        XCTAssertEqual(controller.lastErrorMessage, "容器状态已变化，已取消删除")
-        XCTAssertFalse(controller.isPerformingAction)
+
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { controller.snapshot.containersFailure != nil }
+
+        let commands = await probe.recordedInvocations()
+        XCTAssertTrue(commands.contains(["delete", "c1"]))
+        XCTAssertTrue(controller.snapshot.containers.isEmpty)
+        XCTAssertNil(controller.operationErrorMessage)
     }
 
     func testContainerDeleteFailureSurfacesCommandError() async throws {
         let probe = CommandProbe()
-        await probe.stubService(exitCode: 0, output: #"{"status":"running"}"#)
-        await probe.stubContainers(stoppedContainerJSON(creationDate: "2026-10-01T12:00:00Z"))
+        let (controller, target) = try await prepareContainerDeletion(probe: probe)
         await probe.stubCommandResult(
             arguments: ["delete", "c1"],
             exitCode: 64,
             error: "error: container is running"
         )
-        let controller = makeController(probe: probe)
-        await controller.refresh()
-        let createdAt = try XCTUnwrap(
-            controller.snapshot.containers.first?.configuration.createdAt
-        )
 
-        controller.deleteContainerIfStopped(id: "c1", createdAt: createdAt)
-        await waitUntil { controller.lastErrorMessage != nil }
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { !controller.isPerformingAction }
 
         XCTAssertEqual(controller.lastErrorMessage, "操作失败：error: container is running")
-        XCTAssertFalse(controller.isPerformingAction)
+    }
+
+    func testContainerDeleteTimeoutRemainsUnconfirmedUntilAHealthyListShowsAbsence() async throws {
+        let probe = CommandProbe()
+        let (controller, target) = try await prepareContainerDeletion(probe: probe)
+        let deletion = ["delete", "c1"]
+        await probe.holdCommand(deletion)
+        await probe.stubTimeout(arguments: deletion)
+
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { await probe.invocationCount(for: deletion) == 1 }
+        await probe.stubContainers(#"[{"configuration":{"id":"unreadable"}}]"#)
+        await probe.releaseCommand(deletion)
+        await waitUntil { controller.snapshot.containersFailure != nil }
+
+        let warning = try XCTUnwrap(controller.deletionOutcomeMessage)
+        let localization = PluginLocalization(bundle: .main)
+        XCTAssertEqual(warning, localization.string(
+            "panel.error.deleteOutcomeUnconfirmed",
+            defaultValue: "删除超时，结果待确认"
+        ))
+        XCTAssertEqual(controller.snapshot.containers.map { $0.id }, ["c1"])
+
+        await probe.stubContainers(containerJSON(creationDate: "2026-10-01T12:00:00Z"))
+        await controller.refresh()
+        XCTAssertEqual(controller.deletionOutcomeMessage, warning)
+
+        await probe.stubContainers("[]")
+        await controller.refresh()
+        XCTAssertTrue(controller.snapshot.containers.isEmpty)
+        XCTAssertNil(controller.deletionOutcomeMessage)
+        let deletionCount = await probe.invocationCount(for: deletion)
+        XCTAssertEqual(deletionCount, 1)
+    }
+
+    func testContainerDeleteTimeoutSurvivesOtherActionUntilOriginalIsReplaced() async throws {
+        let probe = CommandProbe()
+        let (controller, target) = try await prepareContainerDeletion(probe: probe)
+        await probe.stubTimeout(arguments: ["delete", "c1"])
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { controller.deletionOutcomeMessage != nil && !controller.isPerformingAction }
+
+        await probe.stubMachines(#"[{"id":"other","status":"Stopped"}]"#)
+        await controller.refresh()
+        await probe.stubCommandResult(arguments: ["machine", "run", "-n", "other", "-d"], exitCode: 1, error: "VM unavailable")
+        controller.startMachine(id: "other")
+        await waitUntil { !controller.isPerformingAction }
+
+        XCTAssertNotNil(controller.deletionOutcomeMessage)
+        XCTAssertTrue(try XCTUnwrap(controller.operationErrorMessage).contains("VM unavailable"))
+
+        await probe.stubContainers(containerJSON(name: "replacement", creationDate: "2026-11-01T08:30:00Z"))
+        await controller.refresh()
+        XCTAssertEqual(controller.snapshot.containers.first?.name, "replacement")
+        XCTAssertNil(controller.deletionOutcomeMessage)
+        XCTAssertTrue(try XCTUnwrap(controller.operationErrorMessage).contains("VM unavailable"))
+    }
+
+    func testContainerDeleteMissingTargetDisablesRowUntilListRefresh() async throws {
+        let probe = CommandProbe()
+        let (controller, target) = try await prepareContainerDeletion(probe: probe)
+        let list = ["list", "--all", "--format", "json"]
+        await probe.holdCommand(list)
+        await probe.stubContainers("[]")
+        await probe.stubCommandResult(arguments: ["inspect", "c1"], exitCode: 1, error: "container not found: c1")
+
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { await probe.invocationCount(for: list) == 2 }
+
+        let row = controller.snapshot.containers.first
+        XCTAssertEqual(row?.runtimeStatus, .unknown)
+        XCTAssertEqual(row?.runtimeStatus.canStart, false)
+        XCTAssertNil(row.flatMap { controller.deletionTarget(for: $0) })
+
+        await probe.releaseCommand(list)
+        await waitUntil { controller.snapshot.containers.isEmpty }
+        let commands = await probe.recordedInvocations()
+        XCTAssertFalse(commands.contains(["delete", "c1"]))
+    }
+
+    func testContainerDeleteCancelsWhenInspectionFails() async throws {
+        let probe = CommandProbe()
+        let (controller, target) = try await prepareContainerDeletion(probe: probe)
+        await probe.stubCommandResult(arguments: ["inspect", "c1"], exitCode: 1, error: "daemon unavailable")
+
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { !controller.isPerformingAction }
+
+        let invocations = await probe.recordedInvocations()
+        XCTAssertFalse(invocations.contains(["delete", "c1"]))
+        XCTAssertTrue(try XCTUnwrap(controller.operationErrorMessage).contains("daemon unavailable"))
+        XCTAssertEqual(controller.snapshot.containers.map { $0.id }, ["c1"])
+    }
+
+    func testContainerDeleteDistinguishesUnreadableInspectionFromStateChange() async throws {
+        let probe = CommandProbe()
+        let (controller, target) = try await prepareContainerDeletion(probe: probe)
+
+        await probe.stubContainers("invalid JSON")
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { !controller.isPerformingAction }
+        let unreadableInspection = try XCTUnwrap(controller.operationErrorMessage)
+
+        await probe.stubContainers(containerJSON(state: "running", creationDate: "2026-10-01T12:00:00Z"))
+        controller.deleteContainerIfStopped(target)
+        await waitUntil { !controller.isPerformingAction }
+        let confirmedChange = try XCTUnwrap(controller.operationErrorMessage)
+
+        XCTAssertNotEqual(unreadableInspection, confirmedChange)
+        let invocations = await probe.recordedInvocations()
+        XCTAssertFalse(invocations.contains(["delete", "c1"]))
+    }
+
+    func testContainerDeleteCancelsWhenPanelHidesEvenIfDetailsKeepMonitoring() async throws {
+        for detailsAreOpen in [false, true] {
+            let probe = CommandProbe()
+            let (controller, target) = try await prepareContainerDeletion(probe: probe)
+            let presenter = ContainerIndicatorDetailPresenter()
+            let plugin = ContainerIndicatorPlugin(
+                controller: controller,
+                localization: PluginLocalization(bundle: .main),
+                storage: InMemoryPluginStorage(),
+                installedTerminalApplications: { [] },
+                detailPresenter: presenter
+            )
+            defer { plugin.controller.stopMonitoring() }
+            let visibility = try XCTUnwrap(plugin.panelItems.first?.visibilityHandler)
+            visibility(true)
+            if detailsAreOpen { presenter.onVisibilityChange?(true) }
+
+            let inspection = ["inspect", "c1"]
+            await probe.holdCommand(inspection)
+            controller.deleteContainerIfStopped(target)
+            await waitUntil { await probe.invocationCount(for: inspection) == 1 }
+            visibility(false)
+            XCTAssertEqual(plugin.controller.isMonitoring, detailsAreOpen)
+            await waitUntil { await probe.wasCancelled(inspection) }
+            await probe.releaseCommand(inspection)
+            await waitUntil { !controller.isPerformingAction }
+
+            let invocations = await probe.recordedInvocations()
+            XCTAssertFalse(invocations.contains(["delete", "c1"]))
+            XCTAssertNil(controller.operationErrorMessage)
+        }
+    }
+
+    func testContainerDeleteRequiresKnownCreationDate() async throws {
+        let probe = CommandProbe()
+        await probe.stubService(exitCode: 0, output: #"{"status":"running"}"#)
+        let controller = makeController(probe: probe, now: { Date(timeIntervalSince1970: 1_800_000_000) })
+
+        for output in [
+            #"[{"id":"c1","configuration":{"id":"web"},"status":{"state":"stopped"}}]"#,
+            containerJSON(creationDate: "1970-01-01T00:00:00Z"),
+        ] {
+            await probe.stubContainers(output)
+            await controller.refresh()
+
+            let row = try XCTUnwrap(controller.snapshot.containers.first)
+            XCTAssertNil(controller.deletionTarget(for: row))
+        }
+    }
+
+    func testContainerDeleteRejectsRowReadInItsCreationSecond() async throws {
+        let probe = CommandProbe()
+        let timestamp = "2026-11-18T11:06:40Z"
+        let creation = try XCTUnwrap(ISO8601DateFormatter().date(from: timestamp))
+        var clock = creation.addingTimeInterval(0.25)
+        await probe.stubService(exitCode: 0, output: #"{"status":"running"}"#)
+        await probe.stubContainers(containerJSON(creationDate: timestamp))
+        let controller = makeController(probe: probe, now: { clock })
+
+        await controller.refresh()
+        let originalRow = try XCTUnwrap(controller.snapshot.containers.first)
+        XCTAssertNil(controller.deletionTarget(for: originalRow))
+
+        // A replacement can reuse both the ID and the reported creation time
+        // before the second ends. A fresh row can become eligible, the old one cannot.
+        await probe.stubContainers(containerJSON(name: "replacement", creationDate: timestamp))
+        clock = creation.addingTimeInterval(1)
+        await controller.refresh()
+        let replacementRow = try XCTUnwrap(controller.snapshot.containers.first)
+
+        XCTAssertNil(controller.deletionTarget(for: originalRow))
+        XCTAssertEqual(controller.deletionTarget(for: replacementRow)?.name, "replacement")
     }
 
     func testFailedListReadKeepsPreviousEntriesAndReportsWhy() async {
@@ -1270,19 +1464,21 @@ final class ContainerIndicatorPluginTests: XCTestCase {
 
     // MARK: - Helpers
 
-    /// One stopped container with the given creation date, used by the delete
-    /// confirmation tests to control the incarnation the dialog captured.
-    private func stoppedContainerJSON(creationDate: String) -> String {
-        """
-        [{"id":"c1","configuration":{"id":"web","creationDate":"\(creationDate)"},\
-        "status":{"state":"stopped"}}]
-        """
+    private func prepareContainerDeletion(
+        probe: CommandProbe
+    ) async throws -> (ContainerIndicatorController, ContainerIndicatorController.DeletionTarget) {
+        await probe.stubService(exitCode: 0, output: #"{"status":"running"}"#)
+        await probe.stubContainers(containerJSON(creationDate: "2026-10-01T12:00:00Z"))
+        let controller = makeController(probe: probe, now: { Date(timeIntervalSince1970: 1_800_000_000) })
+        await controller.refresh()
+        let row = try XCTUnwrap(controller.snapshot.containers.first)
+        return (controller, try XCTUnwrap(controller.deletionTarget(for: row)))
     }
 
-    private func runningContainerJSON(creationDate: String) -> String {
+    private func containerJSON(name: String = "web", state: String = "stopped", creationDate: String) -> String {
         """
-        [{"id":"c1","configuration":{"id":"web","creationDate":"\(creationDate)"},\
-        "status":{"state":"running"}}]
+        [{"id":"c1","configuration":{"id":"\(name)","creationDate":"\(creationDate)"},
+        "status":{"state":"\(state)"}}]
         """
     }
 
@@ -1377,6 +1573,7 @@ private actor CommandProbe: ContainerCommandRunning {
     private var statsError = ""
     private var machineInspectOutputs: [String: String] = [:]
     private var overrides: [String: ContainerCommandResult] = [:]
+    private var timedOutCommands: Set<String> = []
     private var heldCommands: Set<String> = []
     private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var cancelledCommands: Set<String> = []
@@ -1459,9 +1656,16 @@ private actor CommandProbe: ContainerCommandRunning {
         )
     }
 
+    func stubTimeout(arguments: [String]) {
+        timedOutCommands.insert(Self.key(arguments))
+    }
+
     nonisolated func run(executable: String, arguments: [String]) async throws -> ContainerCommandResult {
         await record(arguments)
         await waitWhileHeld(arguments)
+        if await didTimeOut(arguments) {
+            throw ContainerCommandError.timedOut
+        }
         if let override = await resultOverride(for: arguments) {
             return override
         }
@@ -1479,7 +1683,7 @@ private actor CommandProbe: ContainerCommandRunning {
                 standardOutput: await serviceOutputValue(),
                 standardError: ""
             )
-        case ["list", "--all", "--format", "json"]:
+        case ["list", "--all", "--format", "json"], ["inspect", "c1"]:
             return ContainerCommandResult(exitCode: 0, standardOutput: await containersOutputValue(), standardError: "")
         case ["machine", "list", "--format", "json"]:
             return ContainerCommandResult(exitCode: 0, standardOutput: await machinesOutputValue(), standardError: "")
@@ -1512,6 +1716,10 @@ private actor CommandProbe: ContainerCommandRunning {
 
     private func record(_ arguments: [String]) {
         invocations.append(arguments)
+    }
+
+    private func didTimeOut(_ arguments: [String]) -> Bool {
+        timedOutCommands.contains(Self.key(arguments))
     }
 
     private func resultOverride(for arguments: [String]) -> ContainerCommandResult? {

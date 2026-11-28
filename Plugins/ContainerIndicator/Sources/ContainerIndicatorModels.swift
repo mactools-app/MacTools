@@ -8,6 +8,15 @@ public enum ContainerServiceStatus: String, Sendable, Equatable {
     case unknown
 }
 
+enum ContainerRuntimeStatus: String {
+    case running
+    case stopped
+    case stopping
+    case unknown
+
+    var canStart: Bool { self == .stopped }
+}
+
 /// Static configuration reported by `container list`, shown in the detail
 /// window. Every field is optional in the CLI output, so the parser keeps
 /// neutral defaults instead of failing the whole entry.
@@ -150,12 +159,18 @@ public struct ContainerInstance: Identifiable, Hashable, Sendable {
     /// `container image list`; nil while no match is available.
     public var imageStorageBytes: Int?
     public var configuration: ContainerConfiguration
+    /// Time before the successful list request that supplied this row.
+    var listReadStartedAt: Date?
     /// Latest live sample; only running containers receive one.
     public var performance: ContainerPerformance?
 
-    public var isRunning: Bool {
-        statusText.lowercased() == "running"
+    var runtimeStatus: ContainerRuntimeStatus {
+        ContainerRuntimeStatus(rawValue: statusText.lowercased()) ?? .unknown
     }
+
+    public var isRunning: Bool { runtimeStatus == .running }
+
+    var isStopped: Bool { runtimeStatus == .stopped }
 
     public init(
         id: String,
@@ -365,12 +380,16 @@ public enum ContainerIndicatorParser {
     }
 
     public static func containers(fromJSON output: String) -> [ContainerInstance] {
+        decodeContainerList(fromJSON: output, requireComplete: false) ?? []
+    }
+
+    static func decodeContainerList(fromJSON output: String, requireComplete: Bool = true) -> [ContainerInstance]? {
         guard let data = output.data(using: .utf8),
               let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            return []
+            return nil
         }
 
-        return entries.compactMap { entry -> ContainerInstance? in
+        let containers = entries.compactMap { entry -> ContainerInstance? in
             guard let id = entry["id"] as? String else { return nil }
 
             let configuration = entry["configuration"] as? [String: Any]
@@ -393,6 +412,7 @@ public enum ContainerIndicatorParser {
                 configuration: Self.configuration(from: configuration)
             )
         }
+        return !requireComplete || containers.count == entries.count ? containers : nil
     }
 
     /// Reads the cumulative counters from `container stats --format json`.

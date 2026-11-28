@@ -6,6 +6,23 @@ import MacToolsPluginKit
 /// immutable snapshot and applies the quick start/stop operations.
 @MainActor
 public final class ContainerIndicatorController: ObservableObject {
+    struct DeletionTarget {
+        let id: String
+        let name: String
+        let createdAt: Date
+
+        fileprivate init(id: String, name: String, createdAt: Date) {
+            self.id = id
+            self.name = name
+            self.createdAt = createdAt
+        }
+    }
+
+    private enum DeletionVerificationFailure {
+        case changed(ContainerInstance)
+        case unavailable(String)
+    }
+
     public static let pollInterval: TimeInterval = 5
     /// At the five-second poll this covers roughly twelve minutes of history.
     public static let performanceHistoryLimit = 150
@@ -18,12 +35,21 @@ public final class ContainerIndicatorController: ObservableObject {
     /// the follow-up refresh so the user can still read what went wrong.
     @Published public private(set) var operationErrorMessage: String?
     @Published public private(set) var checkErrorMessage: String?
+    @Published private var unconfirmedDeletions: [String: Date] = [:]
     /// Retained live samples per running container, oldest first. The detail
     /// window charts them; entries disappear as soon as a container stops.
     @Published public private(set) var performanceHistory: [String: [ContainerPerformance]] = [:]
 
     public var lastErrorMessage: String? {
         operationErrorMessage ?? checkErrorMessage
+    }
+
+    var deletionOutcomeMessage: String? {
+        guard !unconfirmedDeletions.isEmpty else { return nil }
+        return localization.string(
+            "panel.error.deleteOutcomeUnconfirmed",
+            defaultValue: "删除超时，结果待确认"
+        )
     }
 
     /// Retained live readings stay visible when a refresh fails, so the detail
@@ -59,6 +85,7 @@ public final class ContainerIndicatorController: ObservableObject {
     /// Identifies the newest refresh; older ones compare against it and drop
     /// the results they gathered before being replaced.
     private var refreshGeneration: UInt64 = 0
+    private var deletionVerificationTask: Task<Void, Never>?
     /// Previous cumulative counters and the moment they were read. Live rates
     /// only exist as a delta, and the baseline is dropped whenever monitoring
     /// pauses so a long gap never turns into an averaged "current" value.
@@ -145,6 +172,11 @@ public final class ContainerIndicatorController: ObservableObject {
         // Cancelling the refresh also cancels the CLI command it is waiting on,
         // so a hidden panel never leaves a `container` process running behind it.
         cancelInFlightRefresh()
+        cancelDeletionVerification()
+    }
+
+    func cancelDeletionVerification() {
+        deletionVerificationTask?.cancel()
     }
 
     public func refreshNow() {
@@ -255,17 +287,21 @@ public final class ContainerIndicatorController: ObservableObject {
         // failed read as an empty list.
         var containers = previous.containers
         var containersFailure: String?
+        let listReadStartedAt = now()
         let containerResult = try? await commandRunner.run(
             executable: path,
             arguments: ["list", "--all", "--format", "json"]
         )
         guard isCurrent(generation: generation) else { return }
-        if containerResult?.exitCode == 0 {
-            containers = ContainerIndicatorParser.containers(
-                fromJSON: containerResult?.standardOutput ?? ""
-            )
+        if let containerResult, containerResult.exitCode == 0,
+           let current = ContainerIndicatorParser.decodeContainerList(fromJSON: containerResult.standardOutput) {
+            containers = current.map { container in
+                var entry = container
+                entry.listReadStartedAt = listReadStartedAt
+                return entry
+            }
         } else {
-            containersFailure = listFailureMessage(
+            containersFailure = readFailureMessage(
                 label: localization.string(
                     "panel.error.containersReadFailed",
                     defaultValue: "容器列表读取失败"
@@ -287,7 +323,7 @@ public final class ContainerIndicatorController: ObservableObject {
                 fromJSON: machineResult?.standardOutput ?? ""
             )
         } else {
-            machinesFailure = listFailureMessage(
+            machinesFailure = readFailureMessage(
                 label: localization.string(
                     "panel.error.machinesReadFailed",
                     defaultValue: "虚拟机列表读取失败"
@@ -375,7 +411,7 @@ public final class ContainerIndicatorController: ObservableObject {
                 previousStatsAt = sampledAt
                 recordPerformanceHistory(containers)
             } else {
-                statsFailure = listFailureMessage(
+                statsFailure = readFailureMessage(
                     label: localization.string(
                         "panel.error.statsReadFailed",
                         defaultValue: "性能数据读取失败"
@@ -404,6 +440,17 @@ public final class ContainerIndicatorController: ObservableObject {
             performanceHistory = [:]
         }
 
+        if containersFailure == nil, !unconfirmedDeletions.isEmpty {
+            let pending = unconfirmedDeletions.filter { id, createdAt in
+                containers.contains { container in
+                    guard container.id == id else { return false }
+                    guard let currentDate = container.configuration.createdAt,
+                          currentDate.timeIntervalSince1970 > 0 else { return true }
+                    return currentDate == createdAt
+                }
+            }
+            if pending != unconfirmedDeletions { unconfirmedDeletions = pending }
+        }
         isChecking = false
         checkErrorMessage = nil
         publish(
@@ -474,47 +521,75 @@ public final class ContainerIndicatorController: ObservableObject {
         ])
     }
 
-    /// Deletes a stopped container, but only while it is still the same
-    /// incarnation the user confirmed. The confirmation dialog can stay open
-    /// while the daemon changes underneath it, so this re-reads the list before
-    /// deleting: a container that started, disappeared, or was replaced by a
-    /// new one reusing the same ID cancels instead of deleting the wrong object.
-    /// `container delete` (without `--force`) also refuses running containers,
-    /// so the stopped condition is enforced again at execution.
-    public func deleteContainerIfStopped(id: String, createdAt: Date?) {
-        guard !isPerformingAction else { return }
-        resolveCommandPathIfNeeded()
-        guard commandPath != nil else {
-            operationErrorMessage = localization.string(
-                "panel.error.commandNotFound",
-                defaultValue: "未找到 container 命令"
-            )
-            onStateChange?()
-            return
+    func deletionTarget(for container: ContainerInstance) -> DeletionTarget? {
+        guard snapshot.status == .running, snapshot.containersFailure == nil,
+              container.isStopped,
+              let observedAt = container.listReadStartedAt,
+              let createdAt = container.configuration.createdAt,
+              createdAt.timeIntervalSince1970 > 0 else { return nil }
+
+        // The CLI reports creation dates at second precision. Only use a row
+        // whose creation second had already ended before its list read began.
+        let creationSecondEnds = createdAt.timeIntervalSince1970.rounded(.down) + 1
+        guard observedAt.timeIntervalSince1970 >= creationSecondEnds else { return nil }
+        return DeletionTarget(id: container.id, name: container.name, createdAt: createdAt)
+    }
+
+    func deleteContainerIfStopped(_ target: DeletionTarget) {
+        perform(sequences: [["delete", target.id]], verifyingDeletionOf: target)
+    }
+
+    private func deletionVerificationFailure(
+        _ target: DeletionTarget,
+        executable: String
+    ) async -> DeletionVerificationFailure? {
+        let inspectionFailed = localization.string(
+            "panel.error.deleteVerificationFailed",
+            defaultValue: "无法确认容器状态"
+        )
+        let result: ContainerCommandResult
+        do {
+            try Task.checkCancellation()
+            result = try await commandRunner.run(executable: executable, arguments: ["inspect", target.id])
+        } catch {
+            return .unavailable(inspectionFailed)
         }
 
-        operationErrorMessage = nil
-        onStateChange?()
+        guard result.exitCode == 0 else {
+            return .unavailable(readFailureMessage(
+                label: inspectionFailed,
+                exitCode: result.exitCode,
+                standardError: result.standardError
+            ))
+        }
 
-        Task { [weak self] in
-            guard let self else { return }
-            // A fresh read is what the confirmation must check: a stale snapshot
-            // could still describe the entry as stopped long after it started.
-            await self.refresh()
-            guard !self.isPerformingAction else { return }
-            guard let container = self.snapshot.containers.first(where: { $0.id == id }),
-                  !container.isRunning,
-                  container.configuration.createdAt == createdAt
-            else {
-                self.operationErrorMessage = self.localization.string(
-                    "panel.error.deleteStateChanged",
-                    defaultValue: "容器状态已变化，已取消删除"
-                )
-                self.onStateChange?()
-                return
+        guard let containers = ContainerIndicatorParser.decodeContainerList(fromJSON: result.standardOutput),
+              containers.count == 1, let current = containers.first,
+              current.id == target.id, !current.statusText.isEmpty,
+              let createdAt = current.configuration.createdAt,
+              createdAt.timeIntervalSince1970 > 0 else { return .unavailable(inspectionFailed) }
+        guard current.isStopped, createdAt == target.createdAt else { return .changed(current) }
+        return nil
+    }
+
+    private func updateContainer(_ target: DeletionTarget, transform: (ContainerInstance) -> ContainerInstance?) {
+        // Update only the selected instance. A list refresh can still be
+        // pending or fail, and a replacement may already be on screen.
+        let containers = snapshot.containers.compactMap { container in
+            guard container.id == target.id, container.configuration.createdAt == target.createdAt else {
+                return container
             }
-            self.perform(sequences: [["delete", id]])
+            return transform(container)
         }
+        snapshot = ContainerSnapshot(
+            status: snapshot.status,
+            containers: containers,
+            machines: snapshot.machines,
+            updatedAt: snapshot.updatedAt,
+            containersFailure: snapshot.containersFailure,
+            machinesFailure: snapshot.machinesFailure,
+            statsFailure: snapshot.statsFailure
+        )
     }
 
     // MARK: - Terminal
@@ -561,7 +636,7 @@ public final class ContainerIndicatorController: ObservableObject {
 
     /// Runs a command sequence as one operation: it stops at the first failure
     /// and publishes exactly one outcome, then refreshes the snapshot.
-    private func perform(sequences: [[String]]) {
+    private func perform(sequences: [[String]], verifyingDeletionOf target: DeletionTarget? = nil) {
         guard !isPerformingAction else { return }
         resolveCommandPathIfNeeded()
         guard let path = commandPath else {
@@ -578,10 +653,43 @@ public final class ContainerIndicatorController: ObservableObject {
         cancelInFlightRefresh()
         isPerformingAction = true
         operationErrorMessage = nil
-        onStateChange?()
 
-        Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self else { return }
+            if let target {
+                // The CLI deletes by ID. Keep its fresh inspection adjacent to
+                // deletion so no other refresh commands run in between.
+                let verificationFailure = await self.deletionVerificationFailure(target, executable: path)
+                self.deletionVerificationTask = nil
+                let wasCancelled = Task.isCancelled
+                if wasCancelled || verificationFailure != nil {
+                    let needsRefresh: Bool
+                    switch wasCancelled ? nil : verificationFailure {
+                    case .changed(let current):
+                        self.updateContainer(target) { _ in current }
+                        self.operationErrorMessage = self.localization.string(
+                            "panel.error.deleteStateChanged",
+                            defaultValue: "容器状态已变化，已取消删除"
+                        )
+                        needsRefresh = true
+                    case .unavailable(let message):
+                        self.updateContainer(target) { container in
+                            var row = container
+                            row.statusText = ContainerRuntimeStatus.unknown.rawValue
+                            row.listReadStartedAt = nil
+                            return row
+                        }
+                        self.operationErrorMessage = message
+                        needsRefresh = true
+                    case nil:
+                        needsRefresh = false
+                    }
+                    self.isPerformingAction = false
+                    self.onStateChange?()
+                    if needsRefresh { await self.refresh() }
+                    return
+                }
+            }
             var failure: String?
             for arguments in sequences {
                 do {
@@ -590,6 +698,17 @@ public final class ContainerIndicatorController: ObservableObject {
                         failure = failureDetail(exitCode: result.exitCode, standardError: result.standardError)
                         break
                     }
+                    if let target {
+                        updateContainer(target) { _ in nil }
+                        if unconfirmedDeletions[target.id] == target.createdAt {
+                            unconfirmedDeletions.removeValue(forKey: target.id)
+                        }
+                    }
+                } catch ContainerCommandError.timedOut where target != nil {
+                    if let target {
+                        unconfirmedDeletions[target.id] = target.createdAt
+                    }
+                    break
                 } catch {
                     failure = localization.format(
                         "panel.error.actionFailedFormat",
@@ -604,6 +723,10 @@ public final class ContainerIndicatorController: ObservableObject {
             onStateChange?()
             await refresh()
         }
+        if target != nil {
+            deletionVerificationTask = task
+        }
+        onStateChange?()
     }
 
     // MARK: - Helpers
@@ -631,7 +754,7 @@ public final class ContainerIndicatorController: ObservableObject {
 
     /// A failed read reports its label, plus the CLI's own first stderr line
     /// when there is one, so the card explains what went wrong.
-    private func listFailureMessage(
+    private func readFailureMessage(
         label: String,
         exitCode: Int32?,
         standardError: String

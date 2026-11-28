@@ -2,4 +2,4 @@
 release: plugin
 type: added
 ---
-Stopped containers in the container plugin now show a delete button that asks for confirmation and verifies the entry is still the same stopped container before removing it.
+The container plugin now lets you confirm deletion of a stopped container and reports when it cannot verify the selected container.
