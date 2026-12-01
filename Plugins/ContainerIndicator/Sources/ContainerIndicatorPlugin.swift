@@ -42,7 +42,7 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
     private var visibleItemIDs = Set<String>()
     /// The configuration window keeps polling alive on its own: the panel is
     /// often dismissed while the inspector stays on screen.
-    private let detailPresenter = ContainerIndicatorDetailPresenter()
+    private let detailPresenter: ContainerIndicatorDetailPresenter
     private var detailWindowIsOpen = false
 
     private let storage: any PluginStorage
@@ -65,13 +65,15 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
         controller: ContainerIndicatorController,
         localization: PluginLocalization,
         storage: (any PluginStorage)? = nil,
-        installedTerminalApplications: (() -> [ContainerTerminalApplication])? = nil
+        installedTerminalApplications: (() -> [ContainerTerminalApplication])? = nil,
+        detailPresenter: ContainerIndicatorDetailPresenter = ContainerIndicatorDetailPresenter()
     ) {
         let resolvedStorage = storage
             ?? UserDefaultsPluginStorage(pluginID: "container-indicator")
         let resolvedInstalledApplications = installedTerminalApplications
             ?? { ContainerTerminalApplicationCatalog.installedApplications() }
         self.controller = controller
+        self.detailPresenter = detailPresenter
         self.localization = localization
         self.storage = resolvedStorage
         self.installedTerminalApplications = resolvedInstalledApplications
@@ -170,8 +172,8 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
         let wasMonitoring = detailWindowIsOpen || !visibleItemIDs.isEmpty
         if isVisible {
             visibleItemIDs.insert(itemID)
-        } else {
-            visibleItemIDs.remove(itemID)
+        } else if visibleItemIDs.remove(itemID) != nil, visibleItemIDs.isEmpty {
+            controller.cancelDeletionVerification()
         }
         let isMonitoring = detailWindowIsOpen || !visibleItemIDs.isEmpty
         if isMonitoring, !wasMonitoring {
