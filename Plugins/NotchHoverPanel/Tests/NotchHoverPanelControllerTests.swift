@@ -61,6 +61,41 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         XCTAssertEqual(controller.snapshot.panelStyle, .morph)
     }
 
+    func testAnimationSpeedPreferencePersistsAndClamps() throws {
+        let storage = NotchHoverMemoryStorage()
+        let controller = makeController(storage: storage)
+        let plugin = NotchHoverPanelPlugin(controller: controller, supportsAnimationSpeedControl: true)
+        let row = try XCTUnwrap(animationSpeedRow(in: plugin))
+        guard case let .slider(value, range, step, _) = row.control else {
+            return XCTFail("Animation speed should use a slider")
+        }
+        XCTAssertEqual(value, 1)
+        XCTAssertEqual(range, 0.5...2.0)
+        XCTAssertEqual(try XCTUnwrap(step), 0.1, accuracy: 0.0001)
+
+        plugin.handleSettingsAction(.setNumber(controlID: row.id, value: 1.5, phase: .committed))
+        XCTAssertEqual(controller.snapshot.animationSpeed, 1.5)
+        XCTAssertEqual(makeController(storage: storage).snapshot.animationSpeed, 1.5)
+
+        controller.setAnimationSpeed(10)
+        XCTAssertEqual(controller.snapshot.animationSpeed, 2, "Out-of-range speeds are clamped.")
+
+        controller.setPanelStyle(.classic)
+        XCTAssertFalse(
+            animationSpeedRow(in: plugin)?.isEnabled ?? true,
+            "The speed only applies to the Dynamic Island style."
+        )
+    }
+
+    func testAnimationSpeedControlRequiresHostSupport() {
+        let controller = makeController(storage: NotchHoverMemoryStorage())
+        let plugin = NotchHoverPanelPlugin(controller: controller, supportsAnimationSpeedControl: false)
+
+        XCTAssertNil(animationSpeedRow(in: plugin))
+        plugin.handleSettingsAction(.setNumber(controlID: "animation-speed", value: 2, phase: .committed))
+        XCTAssertEqual(controller.snapshot.animationSpeed, 1)
+    }
+
     func testMenuBarIconDefaultsToVisibleWithoutOverridingSavedPreferences() {
         for savedPreference: Bool? in [nil, false, true] {
             let storage = NotchHoverMemoryStorage()
@@ -166,6 +201,7 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         controller.setEnableBelowTrigger(false)
         controller.setTriggerWidth(NotchHoverGeometry.allowedTriggerWidthRange.upperBound)
         controller.setVerticalTriggerReach(NotchHoverGeometry.allowedVerticalTriggerReachRange.upperBound)
+        controller.setAnimationSpeed(2)
         controller.setShowDelay(0.8)
         controller.setHideDelay(1)
 
@@ -173,6 +209,7 @@ final class NotchHoverPanelControllerTests: XCTestCase {
 
         let snapshot = controller.snapshot
         XCTAssertEqual(snapshot.panelStyle, .morph)
+        XCTAssertEqual(snapshot.animationSpeed, 1)
         XCTAssertTrue(snapshot.isEnabled)
         XCTAssertTrue(snapshot.showsMenuBarIcon)
         XCTAssertTrue(snapshot.isBelowTriggerEnabled)
@@ -445,6 +482,12 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         guard case let .form(sections) = plugin.settingsPage?.body,
               case let .rows(rows) = sections.first?.content else { return nil }
         return rows.first { $0.id == "panel-style" }
+    }
+
+    private func animationSpeedRow(in plugin: NotchHoverPanelPlugin) -> PluginSettingsRow? {
+        guard case let .form(sections) = plugin.settingsPage?.body,
+              case let .rows(rows) = sections.first?.content else { return nil }
+        return rows.first { $0.id == "animation-speed" }
     }
 
     private func waitForScheduledWork() {

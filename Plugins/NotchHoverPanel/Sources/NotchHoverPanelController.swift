@@ -7,6 +7,7 @@ struct NotchHoverPanelSnapshot: Equatable, Sendable {
     let hasSupportedDisplay: Bool
     let showsMenuBarIcon: Bool
     let panelStyle: NotchHoverPanelStyle
+    let animationSpeed: Double
     let isBelowTriggerEnabled: Bool
     let triggerWidth: Double
     let verticalTriggerReach: Double
@@ -27,6 +28,7 @@ protocol NotchHoverPanelControlling: AnyObject, PluginMenuBarPanelPresenting,
     func setEnabled(_ isEnabled: Bool)
     func setShowsMenuBarIcon(_ showsMenuBarIcon: Bool)
     func setPanelStyle(_ style: NotchHoverPanelStyle)
+    func setAnimationSpeed(_ speed: Double)
     func setEnableBelowTrigger(_ enabled: Bool)
     func setTriggerWidth(_ width: Double)
     func setVerticalTriggerReach(_ reach: Double)
@@ -53,6 +55,7 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
         static let enableBelowTrigger = true
         static let triggerWidth = Double(NotchHoverGeometry.defaultTriggerWidth)
         static let verticalTriggerReach = Double(NotchHoverGeometry.defaultVerticalTriggerReach)
+        static let animationSpeed = NotchHoverPanelAnimationSpeed.defaultValue
         static let showDelay = 0.18
         static let hideDelay = 0.28
     }
@@ -79,6 +82,7 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
 
     private var isEnabled: Bool
     private var showsMenuBarIcon: Bool
+    private var animationSpeed: Double
     private var enableBelowTrigger: Bool
     private var triggerWidth: Double
     private var verticalTriggerReach: Double
@@ -131,6 +135,15 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
             enableBelowTrigger = storage.bool(forKey: StorageKey.enableBelowTrigger)
         }
 
+        if storage.object(forKey: NotchHoverPanelAnimationSpeed.storageKey) == nil {
+            animationSpeed = Defaults.animationSpeed
+        } else {
+            animationSpeed = NotchHoverPanelAnimationSpeed.clamped(
+                storage.object(forKey: NotchHoverPanelAnimationSpeed.storageKey) as? Double
+                    ?? Defaults.animationSpeed
+            )
+        }
+
         if storage.object(forKey: StorageKey.triggerWidth) == nil {
             triggerWidth = Defaults.triggerWidth
         } else {
@@ -179,6 +192,7 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
             hasSupportedDisplay: !displays.isEmpty,
             showsMenuBarIcon: showsMenuBarIcon,
             panelStyle: NotchHoverPanelStyle.stored(in: storage),
+            animationSpeed: animationSpeed,
             isBelowTriggerEnabled: enableBelowTrigger,
             triggerWidth: triggerWidth,
             verticalTriggerReach: verticalTriggerReach,
@@ -272,6 +286,14 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
         onStateChange?()
     }
 
+    func setAnimationSpeed(_ speed: Double) {
+        let clamped = NotchHoverPanelAnimationSpeed.clamped(speed)
+        guard animationSpeed != clamped else { return }
+        animationSpeed = clamped
+        storage.set(clamped, forKey: NotchHoverPanelAnimationSpeed.storageKey)
+        onStateChange?()
+    }
+
     func setTriggerWidth(_ width: Double) {
         let clamped = Self.clampedTriggerWidth(width)
         guard triggerWidth != clamped else { return }
@@ -312,12 +334,14 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
         enableBelowTrigger = Defaults.enableBelowTrigger
         triggerWidth = Defaults.triggerWidth
         verticalTriggerReach = Defaults.verticalTriggerReach
+        animationSpeed = Defaults.animationSpeed
         showDelay = Defaults.showDelay
         hideDelay = Defaults.hideDelay
 
         storage.set(isEnabled, forKey: StorageKey.enabled)
         storage.set(showsMenuBarIcon, forKey: StorageKey.showsMenuBarIcon)
         storage.removeObject(forKey: NotchHoverPanelStyle.storageKey)
+        storage.set(animationSpeed, forKey: NotchHoverPanelAnimationSpeed.storageKey)
         storage.set(enableBelowTrigger, forKey: StorageKey.enableBelowTrigger)
         storage.set(Int(triggerWidth.rounded()), forKey: StorageKey.triggerWidth)
         storage.set(Int(verticalTriggerReach.rounded()), forKey: StorageKey.verticalTriggerReach)

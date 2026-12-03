@@ -176,10 +176,14 @@ final class MenuBarStatusItemController: NSObject {
             let style: NotchHoverPanelStyle = pluginID == NotchHoverPanelStyle.pluginID
                 ? .stored(in: storage)
                 : .classic
+            let animationSpeed = pluginID == NotchHoverPanelStyle.pluginID
+                ? NotchHoverPanelAnimationSpeed.stored(in: storage)
+                : NotchHoverPanelAnimationSpeed.defaultValue
             let presented = self.panelPresenter.presentPanelBelowAnchor(
                 panelID: request.panelID,
                 anchorRect: request.anchorRect,
-                style: style
+                style: style,
+                animationSpeed: animationSpeed
             )
             if presented { self.handlePresentationResult() }
             return presented

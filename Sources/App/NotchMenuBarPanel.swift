@@ -24,6 +24,7 @@ final class NotchMenuBarPanel {
     private let contentAutoresizingMask: NSView.AutoresizingMask
     private var model = NotchMorphModel()
     private var metrics: NotchMorphMetrics
+    private let animationSpeed: Double
     private var displayLink: CADisplayLink?
     private let displayLinkTarget = NotchDisplayLinkTarget()
     private var lastFrameTimestamp: CFTimeInterval?
@@ -40,8 +41,13 @@ final class NotchMenuBarPanel {
     var canReopenOnHover: Bool { isClosing && closeReason == .pointerLeft }
     var contentSize: CGSize { metrics.contentSize }
 
-    init(anchor: CGRect, content: NSViewController) {
+    init(
+        anchor: CGRect,
+        content: NSViewController,
+        animationSpeed: Double = NotchHoverPanelAnimationSpeed.defaultValue
+    ) {
         self.anchor = anchor
+        self.animationSpeed = NotchHoverPanelAnimationSpeed.clamped(animationSpeed)
         self.content = content
         metrics = NotchMorphMetrics(anchor: anchor, contentSize: .zero)
         contentWasLayerBacked = content.view.wantsLayer
@@ -81,7 +87,7 @@ final class NotchMenuBarPanel {
 
     func present(size: CGSize) {
         applyContentSize(size)
-        model = NotchMorphModel()
+        model = NotchMorphModel(animationSpeed: animationSpeed)
         render()
         window.orderFrontRegardless()
         setExpanded(true)
@@ -285,6 +291,14 @@ struct NotchMorphModel {
 
     private static let substep = 1.0 / 480.0
 
+    /// Multiplier for the spring timing. `1` is the designed speed, larger values
+    /// finish faster, and the host clamps the stored preference before it arrives.
+    let animationSpeed: Double
+
+    init(animationSpeed: Double = NotchHoverPanelAnimationSpeed.defaultValue) {
+        self.animationSpeed = animationSpeed
+    }
+
     var target: Double = 0
     private(set) var width = Spring()
     private(set) var height = Spring()
@@ -302,21 +316,23 @@ struct NotchMorphModel {
     }
 
     mutating func advance(by elapsed: Double) {
+        let speed = animationSpeed.isFinite ? max(animationSpeed, 0.1) : 1
+        let responseScale = 1 / speed
         var remaining = elapsed
         while remaining > 0 {
             let dt = min(Self.substep, remaining)
             remaining -= dt
             if target > 0.5 {
-                width.step(toward: target, response: 0.36, dampingRatio: 0.76, dt: dt)
-                height.step(toward: target, response: 0.46, dampingRatio: 0.82, dt: dt)
+                width.step(toward: target, response: 0.36 * responseScale, dampingRatio: 0.76, dt: dt)
+                height.step(toward: target, response: 0.46 * responseScale, dampingRatio: 0.82, dt: dt)
             } else {
-                width.step(toward: target, response: 0.34, dampingRatio: 1, dt: dt)
-                height.step(toward: target, response: 0.27, dampingRatio: 1, dt: dt)
+                width.step(toward: target, response: 0.34 * responseScale, dampingRatio: 1, dt: dt)
+                height.step(toward: target, response: 0.27 * responseScale, dampingRatio: 1, dt: dt)
             }
             // Content follows the surface in, but leaves ahead of it so nothing is
             // still legible while the shape folds back into the camera housing.
             let opacityTarget = target > 0.5 ? Self.smoothstep(0.42, 0.92, height.value) : 0
-            let timeConstant = target > 0.5 ? 0.035 : 0.045
+            let timeConstant = (target > 0.5 ? 0.035 : 0.045) * responseScale
             contentOpacity += (opacityTarget - contentOpacity) * (1 - exp(-dt / timeConstant))
         }
     }

@@ -497,7 +497,12 @@ final class MenuBarPanelPresenter: NSObject {
 
     /// Presents the panel from a plugin-owned screen anchor.
     @discardableResult
-    func presentPanelBelowAnchor(panelID: String?, anchorRect: NSRect, style: NotchHoverPanelStyle) -> Bool {
+    func presentPanelBelowAnchor(
+        panelID: String?,
+        anchorRect: NSRect,
+        style: NotchHoverPanelStyle,
+        animationSpeed: Double = NotchHoverPanelAnimationSpeed.defaultValue
+    ) -> Bool {
         guard !anchorRect.isEmpty,
               anchorRect.width.isFinite,
               anchorRect.height.isFinite,
@@ -537,7 +542,7 @@ final class MenuBarPanelPresenter: NSObject {
 
         selectedPanel = selected
         popover.contentViewController = nil
-        let panel = NotchMenuBarPanel(anchor: anchorRect, content: containerController)
+        let panel = NotchMenuBarPanel(anchor: anchorRect, content: containerController, animationSpeed: animationSpeed)
         notchPanel = panel
         panelModel.isNotchPresentation = true
         containerController.setDrawsBackground(false)

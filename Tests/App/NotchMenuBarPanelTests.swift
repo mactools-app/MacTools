@@ -70,6 +70,28 @@ final class NotchMenuBarPanelTests: XCTestCase {
         XCTAssertLessThan(expandedSurface.maxY, anchor.maxY)
     }
 
+    func testAnimationSpeedScalesTheMorphTiming() {
+        func height(after elapsed: Double, speed: Double) -> Double {
+            var model = NotchMorphModel(animationSpeed: speed)
+            model.target = 1
+            model.advance(by: elapsed)
+            return model.height.value
+        }
+
+        let slow = height(after: 0.12, speed: 0.5)
+        let normal = height(after: 0.12, speed: 1)
+        let fast = height(after: 0.12, speed: 2)
+
+        XCTAssertLessThan(slow, normal)
+        XCTAssertLessThan(normal, fast)
+
+        var settled = NotchMorphModel(animationSpeed: 2)
+        settled.target = 1
+        settled.advance(by: 3)
+        XCTAssertTrue(settled.isSettled, "Speed changes the duration, not the final shape.")
+        XCTAssertEqual(settled.height.value, 1, accuracy: 0.001)
+    }
+
     private func makePanel() -> NotchMenuBarPanel {
         let content = NSViewController()
         content.view = NSView(frame: CGRect(x: 0, y: 0, width: 349, height: 120))

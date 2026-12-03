@@ -30,6 +30,7 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
         static let enabled = "enabled"
         static let showsMenuBarIcon = "show-menu-bar-icon"
         static let panelStyle = "panel-style"
+        static let animationSpeed = "animation-speed"
         static let enableBelowTrigger = "enable-below-trigger"
         static let triggerWidth = "trigger-width"
         static let verticalTriggerReach = "vertical-trigger-reach"
@@ -106,6 +107,27 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                         ),
                     ],
                     style: .menu
+                )
+            ))
+        }
+        if supportsAnimationSpeedControl {
+            rows.append(PluginSettingsRow(
+                id: SettingsID.animationSpeed,
+                title: localization.string(
+                    "settings.animationSpeed.title",
+                    defaultValue: "动画速度"
+                ),
+                description: localization.string(
+                    "settings.animationSpeed.description",
+                    defaultValue: "调整面板展开与收起的快慢，数值越大动画越快。"
+                ),
+                systemImage: "speedometer",
+                isEnabled: snapshot.isEnabled && snapshot.panelStyle == .morph,
+                control: .slider(
+                    value: snapshot.animationSpeed,
+                    range: NotchHoverPanelAnimationSpeed.allowedRange,
+                    step: NotchHoverPanelAnimationSpeed.step,
+                    valueFormat: PluginSettingsSliderValueFormat(suffix: "×", fractionDigits: 1)
                 )
             ))
         }
@@ -318,16 +340,19 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
     private let controller: any NotchHoverPanelControlling
     private let localization: PluginLocalization
     private let supportsPanelStyleSelection: Bool
+    private let supportsAnimationSpeedControl: Bool
 
     init(
         context: PluginRuntimeContext = PluginRuntimeContext(pluginID: NotchHoverPanelStyle.pluginID),
         controller: (any NotchHoverPanelControlling)? = nil,
         localization: PluginLocalization = PluginLocalization(bundle: .main),
-        supportsPanelStyleSelection: Bool = Bundle.main.object(forInfoDictionaryKey: NotchHoverPanelStyle.hostSupportKey) as? Bool == true
+        supportsPanelStyleSelection: Bool = Bundle.main.object(forInfoDictionaryKey: NotchHoverPanelStyle.hostSupportKey) as? Bool == true,
+        supportsAnimationSpeedControl: Bool = Bundle.main.object(forInfoDictionaryKey: NotchHoverPanelAnimationSpeed.hostSupportKey) as? Bool == true
     ) {
         self.localization = localization
         self.controller = controller ?? NotchHoverPanelController(storage: context.storage)
         self.supportsPanelStyleSelection = supportsPanelStyleSelection
+        self.supportsAnimationSpeedControl = supportsAnimationSpeedControl
     }
 
     var rowState: PluginPanelRowState {
@@ -387,6 +412,8 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                 controller.setShowDelay(value)
             case SettingsID.hideDelay:
                 controller.setHideDelay(value)
+            case SettingsID.animationSpeed where supportsAnimationSpeedControl:
+                controller.setAnimationSpeed(value)
             default:
                 break
             }

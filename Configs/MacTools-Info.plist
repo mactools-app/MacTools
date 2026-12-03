@@ -60,6 +60,8 @@
 	<string>$(APPLICATION_SUPPORT_DIRECTORY_NAME)</string>
 	<key>MTSupportsNotchHoverPanelStyles</key>
 	<true/>
+	<key>MTSupportsNotchHoverPanelAnimationSpeed</key>
+	<true/>
 	<key>MTReleaseChannel</key>
 	<string>$(MACTOOLS_RELEASE_CHANNEL)</string>
 	<key>MTRightClickConfigurationHomeRelativePath</key>
