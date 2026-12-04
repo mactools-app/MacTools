@@ -574,7 +574,10 @@ final class MenuBarPanelPresenter: NSObject {
         }
         // The hover owner closes the panel only because the pointer left it.
         closeNotchPanel(notchPanel, animated: animated, reason: .pointerLeft)
-        return true
+        // Keep the plugin's ownership while the pointer-driven close can still
+        // be reversed. Older plugin builds rely on this to request presentation
+        // again when the pointer returns before the animation finishes.
+        return !animated || !notchPanel.isClosing
     }
 
     private func closeNotchPanel(_ panel: NotchMenuBarPanel, animated: Bool,
@@ -997,7 +1000,7 @@ final class MenuBarPanelPresenter: NSObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.containerController.refreshBackground()
+                self?.applyCurrentAppearance()
             }
         }
     }
@@ -1018,14 +1021,34 @@ final class MenuBarPanelPresenter: NSObject {
     private func applyCurrentAppearance() {
         let preference = AppAppearancePreference.stored()
         if let notchPanel {
-            let dark = NSAppearance(named: .darkAqua)
-            notchPanel.window.appearance = dark
-            hostingController.view.appearance = dark
+            preference.apply(to: notchPanel.window)
+            preference.apply(to: hostingController.view)
+            configureNotchPanelSurfaceColor(for: notchPanel)
         } else {
             preference.apply(to: hostingController.view)
             preference.apply(to: popover)
         }
         containerController.refreshBackground()
+    }
+
+    /// The notch surface follows the selected panel theme for the appearance it
+    /// is currently displayed in, instead of always drawing a black backplate.
+    private func configureNotchPanelSurfaceColor(for panel: NotchMenuBarPanel) {
+        let themeStore = menuBarPanelThemeStore
+        panel.configureSurfaceColor { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let colorScheme: ColorScheme = isDark ? .dark : .light
+            let style = MenuBarPanelThemeResolver.resolve(
+                definition: themeStore.selectedDefinition(
+                    for: MenuBarPanelThemeResolver.appearance(for: colorScheme)
+                ),
+                colorScheme: colorScheme,
+                contrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                    ? .increased
+                    : .standard
+            )
+            return NSColor(style.surfaces.panel)
+        }
     }
 
     private func setPopoverHeight(_ baseHeight: CGFloat) {

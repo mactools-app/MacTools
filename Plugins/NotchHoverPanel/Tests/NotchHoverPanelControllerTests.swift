@@ -350,6 +350,51 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         XCTAssertTrue(controller.snapshot.isPanelVisible)
     }
 
+    func testPointerReturnRightAfterAHostAnimatedCloseReopensThePanel() {
+        let mouse = TestState(Self.triggerPoint)
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { [Self.notchScreenSnapshot()] },
+            mouseLocationProvider: { mouse.value }
+        )
+        controller.setShowDelay(0)
+        controller.setHideDelay(0.05)
+
+        var isPanelVisible = false
+        var presentations = 0
+        controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
+        controller.requestMenuBarPanelPresentation = { _ in
+            presentations += 1
+            isPanelVisible = true
+            return true
+        }
+        // The host animates the pointer-driven close and keeps plugin ownership
+        // instead of reporting the dismissal as finished.
+        controller.requestMenuBarPanelDismissal = { _ in false }
+
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 1)
+
+        mouse.value = NSPoint(x: 40, y: 40)
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+
+        // The host finishes folding the panel away just as the pointer returns.
+        isPanelVisible = false
+        mouse.value = Self.triggerPoint
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+
+        XCTAssertEqual(
+            presentations,
+            2,
+            "A pointer return right after a host-animated close should open the panel again."
+        )
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+    }
+
     func testDismissedPanelStaysClosedUntilThePointerLeavesAndReturns() {
         let mouse = TestState(Self.triggerPoint)
         let controller = NotchHoverPanelController(

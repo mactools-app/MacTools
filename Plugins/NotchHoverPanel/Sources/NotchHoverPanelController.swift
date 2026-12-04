@@ -531,7 +531,10 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
         // edited) must not clear ownership, otherwise a later pointer update
         // cannot retry or cancel the close.
         let accepted = requestMenuBarPanelDismissal?(animated) ?? true
-        guard accepted else { return }
+        // The host can keep the plugin's ownership while it animates a
+        // pointer-driven close, so record the pointer cause even when the host
+        // reports that it has not finished accepting the dismissal yet.
+        guard accepted || animated else { return }
         // Keep ownership while the host animates closed so a pointer moving
         // back onto the island can reverse the transition.
         if animated, isEnabled, isPresentedMenuBarPanelVisible?() == true {

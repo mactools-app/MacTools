@@ -85,6 +85,11 @@ final class NotchMenuBarPanel {
 
     // MARK: - Presentation
 
+    /// Resolves the surface backplate for the appearance the panel is drawn in.
+    func configureSurfaceColor(_ provider: @escaping @MainActor (NSAppearance) -> NSColor) {
+        morphView.setSurfaceColorProvider(provider)
+    }
+
     func present(size: CGSize) {
         applyContentSize(size)
         model = NotchMorphModel(animationSpeed: animationSpeed)
@@ -508,7 +513,7 @@ enum NotchSurfacePath {
 
 // MARK: - Views
 
-/// Root view: a shadow behind a black, shape-masked surface that hosts the content.
+/// Root view: a shadow behind a shape-masked surface that hosts the content.
 @MainActor
 final class NotchMorphView: NSView {
     private static let contentLift: CGFloat = 10
@@ -518,6 +523,7 @@ final class NotchMorphView: NSView {
     private let surfaceMask = CAShapeLayer()
     private weak var content: NSView?
     private var surfacePath: CGPath?
+    private var surfaceColorProvider: (@MainActor (NSAppearance) -> NSColor)?
 
     init(content: NSView) {
         self.content = content
@@ -550,6 +556,28 @@ final class NotchMorphView: NSView {
     }
 
     override var isOpaque: Bool { false }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateSurfaceColor()
+    }
+
+    func setSurfaceColorProvider(_ provider: @escaping @MainActor (NSAppearance) -> NSColor) {
+        surfaceColorProvider = provider
+        updateSurfaceColor()
+    }
+
+    private func updateSurfaceColor() {
+        guard let surfaceColorProvider else { return }
+        let appearance = effectiveAppearance
+        appearance.performAsCurrentDrawingAppearance {
+            let color = surfaceColorProvider(appearance)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            surfaceView.layer?.backgroundColor = color.cgColor
+            CATransaction.commit()
+        }
+    }
 
     /// Clicks outside the visible surface must not land on hidden content.
     override func hitTest(_ point: NSPoint) -> NSView? {
