@@ -141,7 +141,6 @@ final class NotchHoverPanelGeometryTests: XCTestCase {
     }
 
     func testTriggerWidthIsClampedToSupportedRange() throws {
-        // Below the minimum, the side areas disappear and only the island remains.
         let minimum = try XCTUnwrap(makeDisplay(triggerWidth: -10))
         XCTAssertEqual(minimum.triggerRects, [minimum.notchFrame])
         XCTAssertEqual(

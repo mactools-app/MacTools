@@ -109,7 +109,6 @@ final class NotchMenuBarPanelTests: XCTestCase {
         dismissed.dismiss(animated: true, reason: .dismissed) {}
         XCTAssertFalse(dismissed.canReopenOnHover, "Escape or a click elsewhere is not undone by hovering.")
 
-        // A hover close that becomes an explicit one stays explicit.
         left.dismiss(animated: true, reason: .dismissed) {}
         XCTAssertFalse(left.canReopenOnHover)
         left.detachContent(); dismissed.detachContent()

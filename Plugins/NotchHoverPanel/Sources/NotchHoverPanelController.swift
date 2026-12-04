@@ -91,10 +91,10 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
     private var displays: [NotchHoverDisplay] = []
     private var activeDisplay: NotchHoverDisplay?
     private var ownsPanelPresentation = false
-    /// Set while this controller is animating its own panel closed because the pointer left.
+    /// True while this controller's own pointer-left close animates.
     private var dismissingForPointer = false
-    /// After the panel was closed some other way (Escape, a click elsewhere), hovering opens it again
-    /// only once the pointer has left the trigger and come back.
+    /// After a non-pointer close, hovering reopens only once the pointer has left
+    /// the trigger and come back.
     private var waitsForTriggerExit = false
     private var showWorkItem: DispatchWorkItem?
     private var hideWorkItem: DispatchWorkItem?
@@ -391,10 +391,8 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
             if ownsPanelPresentation,
                let activeDisplay,
                isPresentedMenuBarPanelVisible?() == true {
-                // Cancel any in-flight hide animation when the pointer returns. The host declines
-                // when the close became explicit (Escape or another claim) rather than being
-                // caused by the pointer leaving. Clearing the pointer-close flag in both cases
-                // keeps a refused reversal closed until the pointer leaves and enters again.
+                // Cancel any in-flight hide animation when the pointer returns. A
+                // refused reversal stays closed until the pointer leaves and enters again.
                 _ = requestMenuBarPanelPresentation?(
                     PluginMenuBarPanelPresentationRequest(anchorRect: activeDisplay.notchFrame)
                 )
@@ -531,9 +529,8 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
         // edited) must not clear ownership, otherwise a later pointer update
         // cannot retry or cancel the close.
         let accepted = requestMenuBarPanelDismissal?(animated) ?? true
-        // The host can keep the plugin's ownership while it animates a
-        // pointer-driven close, so record the pointer cause even when the host
-        // reports that it has not finished accepting the dismissal yet.
+        // The host may still be animating the close, so record the pointer cause
+        // even when it reports that the dismissal is not finished yet.
         guard accepted || animated else { return }
         // Keep ownership while the host animates closed so a pointer moving
         // back onto the island can reverse the transition.
@@ -549,7 +546,6 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
 
     private func syncOwnedPanelVisibility() {
         guard ownsPanelPresentation, isPresentedMenuBarPanelVisible?() == false else { return }
-        // Closed by something other than this controller's own pointer-left dismissal.
         waitsForTriggerExit = !dismissingForPointer
         dismissingForPointer = false
         ownsPanelPresentation = false

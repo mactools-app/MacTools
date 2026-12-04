@@ -302,8 +302,7 @@ final class MenuBarPanelPresenter: NSObject {
     private var isClassicHoverPopover = false
     private var classicHoverRestingFrame: NSRect?
     private var classicHoverDismissGeneration: UInt = 0
-    /// Set when a click or shortcut brings back a hover panel that was closing.
-    /// The panel then closes only as a click-opened panel does.
+    /// Set when a click or shortcut brings back a closing hover panel.
     private var isHoverPanelClaimed = false
 
     init(
@@ -512,7 +511,6 @@ final class MenuBarPanelPresenter: NSObject {
 
         if let notchPanel {
             guard !isHoverPanelClaimed else { return false }
-            // Hovering back reverses only a close the pointer caused by leaving.
             if notchPanel.isClosing {
                 guard notchPanel.canReopenOnHover else { return false }
                 notchPanel.reopen()
@@ -572,11 +570,9 @@ final class MenuBarPanelPresenter: NSObject {
             dismissClassicHoverPopover(animated: animated)
             return true
         }
-        // The hover owner closes the panel only because the pointer left it.
         closeNotchPanel(notchPanel, animated: animated, reason: .pointerLeft)
-        // Keep the plugin's ownership while the pointer-driven close can still
-        // be reversed. Older plugin builds rely on this to request presentation
-        // again when the pointer returns before the animation finishes.
+        // Keep ownership while the close can still be reversed so older plugin
+        // builds can request the panel again before the animation finishes.
         return !animated || !notchPanel.isClosing
     }
 
@@ -588,8 +584,6 @@ final class MenuBarPanelPresenter: NSObject {
         }
     }
 
-    /// A menu-bar click or panel shortcut during a hover panel's close animation
-    /// brings that panel back instead of being treated as a second close.
     private func claimClosingHoverPanel() -> Bool {
         if let notchPanel, notchPanel.isClosing {
             notchPanel.reopen()
@@ -1032,8 +1026,7 @@ final class MenuBarPanelPresenter: NSObject {
         containerController.refreshBackground()
     }
 
-    /// The notch surface follows the selected panel theme for the appearance it
-    /// is currently displayed in, instead of always drawing a black backplate.
+    /// Resolves the surface backplate for the appearance the panel is drawn in.
     private func configureNotchPanelSurfaceColor(for panel: NotchMenuBarPanel) {
         let themeStore = menuBarPanelThemeStore
         panel.configureSurfaceColor { appearance in
@@ -1343,8 +1336,6 @@ final class MenuBarUnifiedPanelModel: ObservableObject {
     }
 
     @Published var isNotchPresentation = false
-    /// In the notch the header shares the island's row when it fits beside it;
-    /// otherwise it drops below the island by `notchHeaderTopOffset`.
     @Published private(set) var notchHeaderBesideIsland = false
     @Published private(set) var notchHeaderTopOffset: CGFloat = 0
 
@@ -1762,7 +1753,7 @@ struct MenuBarPanelHeader: View {
     let canUndoLayout: Bool
     let editingFeedback: MenuBarPanelEditingFeedback
     let onUndoLayout: () -> Void
-    /// Tabs lead and the actions trail, leaving the middle clear for the camera island.
+    /// Leaves the middle clear for the camera island.
     var splitsAroundIsland = false
 
     var body: some View {

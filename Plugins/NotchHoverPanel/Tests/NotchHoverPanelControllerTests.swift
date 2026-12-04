@@ -410,8 +410,7 @@ final class NotchHoverPanelControllerTests: XCTestCase {
             isPanelVisible = true
             return true
         }
-        // The host animates the pointer-driven close and keeps plugin ownership
-        // instead of reporting the dismissal as finished.
+        // The host is still animating the close and reports it as unfinished.
         controller.requestMenuBarPanelDismissal = { _ in false }
 
         controller.handlePointerLocation(mouse.value)
@@ -452,7 +451,6 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         var presentations = 0
         controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
         controller.requestMenuBarPanelPresentation = { _ in
-            // The host declines to reverse a close that was a dismissal.
             guard !isClosingByDismissal else { return false }
             presentations += 1
             isPanelVisible = true
@@ -464,7 +462,6 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         waitForScheduledWork()
         XCTAssertEqual(presentations, 1)
 
-        // Escape: the host closes the panel; moving within the trigger must not bring it back.
         isClosingByDismissal = true
         controller.handlePointerLocation(NSPoint(x: Self.triggerPoint.x + 2, y: Self.triggerPoint.y))
         XCTAssertEqual(presentations, 1)
@@ -477,7 +474,6 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         XCTAssertEqual(presentations, 1, "A dismissed panel stays closed while the pointer stays on the island.")
         XCTAssertFalse(controller.snapshot.isPanelVisible)
 
-        // Leaving and coming back opens it again.
         mouse.value = NSPoint(x: 40, y: 40)
         controller.handlePointerLocation(mouse.value)
         mouse.value = Self.triggerPoint
@@ -502,7 +498,6 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         var presentations = 0
         controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
         controller.requestMenuBarPanelPresentation = { _ in
-            // The host refuses to reverse a close that Escape made explicit.
             guard !(isClosing && wasDismissedExplicitly) else { return false }
             presentations += 1
             isPanelVisible = true
@@ -518,7 +513,6 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         waitForScheduledWork()
         XCTAssertEqual(presentations, 1)
 
-        // Moving away starts a close that the pointer alone caused.
         mouse.value = NSPoint(x: 40, y: 40)
         controller.handlePointerLocation(mouse.value)
         waitForScheduledWork()
@@ -545,7 +539,6 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         )
         XCTAssertFalse(controller.snapshot.isPanelVisible)
 
-        // Leaving and coming back opens it again.
         mouse.value = NSPoint(x: 40, y: 40)
         controller.handlePointerLocation(mouse.value)
         mouse.value = Self.triggerPoint

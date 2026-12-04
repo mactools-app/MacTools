@@ -1,12 +1,9 @@
 import AppKit
 import QuartzCore
 
-/// Hosts the menu-bar panel content inside a black surface that grows out of the
-/// camera housing and folds back into it.
-///
-/// The surface is driven by interruptible springs on a display link instead of
-/// fixed-duration Core Animation keyframes, so hovering back in mid-close reverses
-/// the motion from wherever it currently is, with its current velocity.
+/// Hosts the menu-bar panel content inside a surface that grows out of the
+/// camera housing and folds back into it. Interruptible springs on a display
+/// link let a pointer return reverse a close from its current position.
 @MainActor
 final class NotchMenuBarPanel {
     static let minimumFeatureContentHeight: CGFloat = 76
@@ -31,8 +28,7 @@ final class NotchMenuBarPanel {
     private var closeCompletion: (@MainActor () -> Void)?
     private var systemPanelMonitor: DispatchSourceTimer?
     private(set) var isClosing = false
-    /// Why the panel is closing. Only a close because the pointer left can be undone by the pointer
-    /// coming back; Escape, a click elsewhere or a system panel closes it for good.
+    /// Only a pointer-left close can be reversed by hovering back.
     enum CloseReason { case pointerLeft, dismissed }
     private(set) var closeReason: CloseReason?
     /// The latest size asked for while closing, applied if the panel reopens.
@@ -85,7 +81,6 @@ final class NotchMenuBarPanel {
 
     // MARK: - Presentation
 
-    /// Resolves the surface backplate for the appearance the panel is drawn in.
     func configureSurfaceColor(_ provider: @escaping @MainActor (NSAppearance) -> NSColor) {
         morphView.setSurfaceColorProvider(provider)
     }
@@ -161,7 +156,6 @@ final class NotchMenuBarPanel {
         return metrics.screenRect(fromSurfaceRect: rect)
     }
 
-    /// Both header groups must fit in the space beside the camera housing.
     static func headerFitsBesideIsland(tabCount: Int, panelWidth: CGFloat, notchWidth: CGFloat) -> Bool {
         panelWidth >= minimumWidthForHeaderBesideIsland(tabCount: tabCount, notchWidth: notchWidth)
     }
@@ -174,7 +168,6 @@ final class NotchMenuBarPanel {
         return (notchWidth + sideWidth * 2).rounded(.up)
     }
 
-    /// Extra top inset that moves the header from the island's row to just below it.
     static func headerBelowIslandOffset(anchor: CGRect) -> CGFloat {
         let metrics = NotchMorphMetrics(anchor: anchor, contentSize: .zero)
         let belowIsland = metrics.housingOffset + metrics.housingSize.height + NotchMorphMetrics.contentGap
@@ -360,7 +353,6 @@ struct NotchMorphMetrics {
     /// above that to keep the island inside it in every state.
     static let expandedTopInset: CGFloat = 3
     static let contentGap: CGFloat = 4
-    /// Space kept between the header capsules and the island on each side.
     static let islandClearance: CGFloat = 12
     static let bottomInset: CGFloat = 6
     static let expandedCornerRadius: CGFloat = 26
@@ -372,9 +364,7 @@ struct NotchMorphMetrics {
     let housingSize: CGSize
     let collapsedSize: CGSize
     let expandedSize: CGSize
-    /// Distance from the window top (the expanded surface top) to the housing top.
     let housingOffset: CGFloat
-    /// Distance from the window top to the top of the hosted content.
     let contentTopInset: CGFloat
     /// A wide camera cutout reaches the display edge, so the surface grows from
     /// that edge with square top corners instead of floating below it.
@@ -462,8 +452,7 @@ struct NotchMorphMetrics {
 enum NotchSurfacePath {
     /// A rounded rectangle whose corners ease into the straight edges
     /// (continuous curvature) when there is room, and become exact circular
-    /// arcs as the shape approaches a pill. The top corners can use a smaller
-    /// radius, down to square, for a surface that meets the display edge.
+    /// arcs as the shape approaches a pill.
     static func make(in rect: CGRect, radius: CGFloat, topRadius: CGFloat? = nil) -> CGPath {
         let limit = min(rect.width, rect.height) / 2
         let bottom = Corner(radius: radius, limit: limit)
@@ -492,7 +481,6 @@ enum NotchSurfacePath {
         return path
     }
 
-    /// One corner's reach along each edge and its Bézier handle length.
     private struct Corner {
         let extent: CGFloat
         let handle: CGFloat
