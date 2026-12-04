@@ -113,6 +113,7 @@ final class NotchMenuBarPanel {
             render()
         }
         window.ignoresMouseEvents = false
+        window.makeKey()
         setExpanded(true)
     }
 
@@ -134,6 +135,8 @@ final class NotchMenuBarPanel {
         closeReason = reason
         closeCompletion = completion
         window.ignoresMouseEvents = true
+        // Hand typing back to the previously focused window while the panel folds.
+        window.resignKey()
         setExpanded(false)
     }
 

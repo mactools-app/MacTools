@@ -4,6 +4,8 @@
 
 The default trigger matches the Dynamic Island. The side-reach setting extends the trigger into the adjacent menu-bar areas, and when enabled, the lower trigger extends below the island by the configured lower reach. The trigger geometry controls appear only with the Classic style. The panel stays open while the pointer is over the island or inside the panel. It hides after the configured delay once the pointer leaves both. Mirrored secondary displays are ignored.
 
+Escape dismisses the panel for good: a return during the fold does not count, and hovering reopens it only after the pointer has left the trigger. An exit during the fold still counts as that departure. Typing returns to the previously focused window as soon as the fold starts.
+
 By default the plugin and menu-bar icon are enabled, side reach and lower reach are both `0 pt`, the lower trigger is enabled, the show delay is `0.18 s`, the hide delay is `0.28 s`, and the animation speed is `1×`. Existing preferences are preserved on upgrade. A reset restores the defaults. Preferences are stored locally under `notch-hover.*` keys. The plugin requests no permissions and makes no network requests.
 
 Hiding the menu-bar icon only takes effect while the plugin is enabled and a display can host the hover trigger. Disabling, isolating, or removing the plugin restores the icon, and display hot-plugging also restores it when the last Dynamic Island-capable screen disconnects. Menu-bar-anchored panels fall back to a top-right screen anchor while the icon is hidden. Users can still reach the panel and settings by hovering the Dynamic Island.

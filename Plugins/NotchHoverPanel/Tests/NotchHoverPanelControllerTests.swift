@@ -482,6 +482,49 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         XCTAssertEqual(presentations, 2)
     }
 
+    func testLeavingDuringAnExplicitCloseLetsTheNextReturnReopenThePanel() {
+        let mouse = TestState(Self.triggerPoint)
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { [Self.notchScreenSnapshot()] },
+            mouseLocationProvider: { mouse.value }
+        )
+        controller.setShowDelay(0)
+        controller.setHideDelay(1)
+
+        var isPanelVisible = false
+        var isFolding = false
+        var presentations = 0
+        controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
+        controller.requestMenuBarPanelPresentation = { _ in
+            guard !isFolding else { return false }
+            presentations += 1
+            isPanelVisible = true
+            return true
+        }
+        controller.requestMenuBarPanelDismissal = { _ in true }
+
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 1)
+
+        // Escape starts an explicit close, then the pointer leaves during the fold.
+        isFolding = true
+        mouse.value = NSPoint(x: 40, y: 40)
+        controller.handlePointerLocation(mouse.value)
+        XCTAssertEqual(presentations, 1)
+
+        // The fold finishes after the pointer left, so the first return reopens.
+        isFolding = false
+        isPanelVisible = false
+        mouse.value = Self.triggerPoint
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+
+        XCTAssertEqual(presentations, 2)
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+    }
+
     func testExplicitDismissalDuringPointerCloseStaysClosedUntilThePointerLeaves() {
         let mouse = TestState(Self.triggerPoint)
         let controller = NotchHoverPanelController(

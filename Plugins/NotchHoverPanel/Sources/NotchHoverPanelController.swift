@@ -93,6 +93,9 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
     private var ownsPanelPresentation = false
     /// True while this controller's own pointer-left close animates.
     private var dismissingForPointer = false
+    /// Whether the pointer was last seen outside the trigger while the panel was
+    /// on screen. A close that follows such an exit needs no further exit.
+    private var pointerLeftTriggerWhilePresented = false
     /// After a non-pointer close, hovering reopens only once the pointer has left
     /// the trigger and come back.
     private var waitsForTriggerExit = false
@@ -374,6 +377,9 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
 
         let panelFrame = presentedMenuBarPanelScreenFrame?()
         let isInsideTrigger = triggerDisplay != nil
+        if ownsPanelPresentation, isPresentedMenuBarPanelVisible?() == true {
+            pointerLeftTriggerWhilePresented = !isInsideTrigger
+        }
         if waitsForTriggerExit, !isInsideTrigger { waitsForTriggerExit = false }
         let isInsideActiveArea = pointerIsActive(
             point,
@@ -500,6 +506,7 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
 
         ownsPanelPresentation = true
         dismissingForPointer = false
+        pointerLeftTriggerWhilePresented = false
         onStateChange?()
     }
 
@@ -541,13 +548,15 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
 
         ownsPanelPresentation = false
         activeDisplay = nil
+        pointerLeftTriggerWhilePresented = false
         onStateChange?()
     }
 
     private func syncOwnedPanelVisibility() {
         guard ownsPanelPresentation, isPresentedMenuBarPanelVisible?() == false else { return }
-        waitsForTriggerExit = !dismissingForPointer
+        waitsForTriggerExit = !dismissingForPointer && !pointerLeftTriggerWhilePresented
         dismissingForPointer = false
+        pointerLeftTriggerWhilePresented = false
         ownsPanelPresentation = false
         activeDisplay = nil
         cancelScheduledInteractions()
