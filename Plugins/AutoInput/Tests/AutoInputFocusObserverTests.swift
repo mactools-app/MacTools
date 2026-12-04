@@ -32,7 +32,9 @@ final class AutoInputFocusObserverTests: XCTestCase {
         let completed = expectation(description: "Both registrations returned")
         completed.expectedFulfillmentCount = 2
         let currentFailure = expectation(description: "Current permission failure delivered")
-        let backend = BlockingAutoInputRegistration(entered: entered, completed: completed)
+        let backend = BlockingAutoInputRegistration(
+            entered: entered, completed: completed, revokeTrustOnRegistration: 2
+        )
         let runLoop = AutoInputAccessibilityRunLoop()
         let observer = makeObserver(backend: backend, runLoop: runLoop)
         var invalidations = 0
@@ -51,6 +53,38 @@ final class AutoInputFocusObserverTests: XCTestCase {
         await drain(runLoop)
         XCTAssertEqual(invalidations, 1)
         XCTAssertEqual(backend.registrationCount, 2)
+    }
+
+    func testAccessibilityDisabledForOneAppKeepsObservingOtherApps() async {
+        let denied = AutoInputTestApplication(processIdentifier: 101, activationPolicy: .accessory)
+        let foreground = AutoInputTestApplication(processIdentifier: 202)
+        let entered = expectation(description: "Accessory registration started")
+        let completed = expectation(description: "Accessory and foreground registrations returned")
+        completed.expectedFulfillmentCount = 2
+        completed.assertForOverFulfill = false
+        let backend = BlockingAutoInputRegistration(entered: entered, completed: completed)
+        let runLoop = AutoInputAccessibilityRunLoop()
+        let notifications = NotificationCenter()
+        let observer = AccessibilityAutoInputFocusObserver(
+            workspace: AutoInputTestApplications(frontmostApplication: nil, runningApplications: [denied]),
+            notificationCenter: notifications,
+            focusedApplicationProcessIdentifier: { foreground.processIdentifier },
+            registrationBackend: backend,
+            runLoop: runLoop
+        )
+        observer.onAccessibilityInvalidated = { XCTFail("MacTools still has Accessibility permission") }
+        observer.start()
+        defer { backend.release.signal(); observer.stop(); runLoop.shutdown() }
+        await fulfillment(of: [entered], timeout: 5)
+
+        notifications.post(name: NSWorkspace.didActivateApplicationNotification, object: nil,
+            userInfo: [NSWorkspace.applicationUserInfoKey: foreground])
+        backend.release.signal()
+        await fulfillment(of: [completed], timeout: 5)
+        await drain(runLoop)
+
+        XCTAssertEqual(Array(backend.registeredProcessIdentifiers.prefix(2)),
+            [denied.processIdentifier, foreground.processIdentifier])
     }
 
     func testLocalFocusResolutionRemainsOnMainActorWhileRegistrationWaits() async {
@@ -151,54 +185,61 @@ final class AutoInputFocusObserverTests: XCTestCase {
 @MainActor
 private struct AutoInputTestApplications: AutoInputApplicationProviding {
     var frontmostApplication: NSRunningApplication? = .current
-    var runningApplications: [NSRunningApplication] { [] }
+    var runningApplications: [NSRunningApplication] = []
 }
 
 private final class AutoInputTestApplication: NSRunningApplication, @unchecked Sendable {
     private let identifier: pid_t
+    private let policy: NSApplication.ActivationPolicy
 
-    init(processIdentifier: pid_t) {
+    init(processIdentifier: pid_t, activationPolicy: NSApplication.ActivationPolicy = .regular) {
         identifier = processIdentifier
+        policy = activationPolicy
         super.init()
     }
 
     override var processIdentifier: pid_t { identifier }
     override var bundleIdentifier: String? { "test.auto-input.\(identifier)" }
-    override var activationPolicy: NSApplication.ActivationPolicy { .regular }
+    override var activationPolicy: NSApplication.ActivationPolicy { policy }
 }
 
 private final class BlockingAutoInputRegistration: AutoInputAccessibilityRegistering, @unchecked Sendable {
     let release = DispatchSemaphore(value: 0)
-    let isTrusted = true
     private let entered: XCTestExpectation
     private let completed: XCTestExpectation
     private let lock = NSLock()
     private let status: AXError
+    private let revokeTrustOnRegistration: Int?
+    private var trusted = true
     private var registeredPIDs: [pid_t] = []
     private var usedMainThread = false
+    var isTrusted: Bool { lock.withLock { trusted } }
     var registrationCount: Int { lock.withLock { registeredPIDs.count } }
     var registeredProcessIdentifiers: [pid_t] { lock.withLock { registeredPIDs } }
     var ranOnMainThread: Bool { lock.withLock { usedMainThread } }
 
-    init(entered: XCTestExpectation, completed: XCTestExpectation, status: AXError = .apiDisabled) {
+    init(entered: XCTestExpectation, completed: XCTestExpectation, status: AXError = .apiDisabled,
+         revokeTrustOnRegistration: Int? = nil) {
         self.entered = entered
         self.completed = completed
         self.status = status
+        self.revokeTrustOnRegistration = revokeTrustOnRegistration
     }
 
     func register(processIdentifier: pid_t, callback: AXObserverCallback,
                   context: UnsafeMutableRawPointer) -> AutoInputAccessibilityRegistrationResult {
-        let first = lock.withLock {
+        let registration = lock.withLock {
             registeredPIDs.append(processIdentifier)
             usedMainThread = usedMainThread || Thread.isMainThread
-            return registeredPIDs.count == 1
+            return registeredPIDs.count
         }
-        if first {
+        if registration == 1 {
             entered.fulfill()
             // A broken synchronous implementation fails the thread assertion
             // without deadlocking the entire test runner.
             if !Thread.isMainThread { release.wait() }
         }
+        if registration == revokeTrustOnRegistration { lock.withLock { trusted = false } }
         completed.fulfill()
         return .init(status: status)
     }
