@@ -269,6 +269,19 @@ final class AutoInputControllerTests: XCTestCase {
         XCTAssertEqual(fixture.applications.stopCount, 0)
     }
 
+    func testHUDRestartsIfTrustReturnsBeforeInvalidationIsHandled() {
+        let fixture = makeFixture(currentSourceID: "en", accessibilityGranted: true)
+        fixture.store.setInputHUDEnabled(true)
+        fixture.controller.start()
+
+        fixture.focusObserver.invalidateAccessibility()
+
+        XCTAssertTrue(fixture.controller.isAccessibilityGranted)
+        XCTAssertEqual(fixture.focusObserver.startCount, 2)
+        fixture.focusObserver.focus(AutoInputEditableFocus(frame: CGRect(x: 100, y: 200, width: 300, height: 24)))
+        XCTAssertEqual(fixture.hud.presentations.last?.sourceName, "ABC")
+    }
+
     func testKeyboardModeAppliesForRuleWhileAppIsFrontmost() {
         let fixture = makeFixture(currentSourceID: "en")
         fixture.store.upsertRule(makeRule(
