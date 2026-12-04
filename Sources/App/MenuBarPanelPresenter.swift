@@ -1020,6 +1020,7 @@ final class MenuBarPanelPresenter: NSObject {
 
     private func applyCurrentAppearance() {
         let preference = AppAppearancePreference.stored()
+        preference.apply(to: containerController.view)
         if let notchPanel {
             preference.apply(to: notchPanel.window)
             preference.apply(to: hostingController.view)
