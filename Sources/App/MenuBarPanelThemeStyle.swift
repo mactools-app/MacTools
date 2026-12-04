@@ -80,7 +80,7 @@ enum MenuBarPanelThemeResolver {
             name: AppL10n.settings("panelTheme.systemDefault", defaultValue: "系统默认"),
             isSystemDefault: true,
             surfaces: MenuBarPanelThemeStyle.Surfaces(
-                panel: Color(nsColor: .windowBackgroundColor),
+                panel: componentTheme.surfaces.panel,
                 card: componentTheme.surfaces.card,
                 nested: componentTheme.surfaces.nested,
                 nestedMuted: componentTheme.surfaces.nestedMuted,
