@@ -61,6 +61,48 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         XCTAssertEqual(controller.snapshot.panelStyle, .morph)
     }
 
+    func testTriggerGeometrySettingsOnlyAppearForClassicStyle() {
+        let controller = makeController(storage: NotchHoverMemoryStorage())
+        let plugin = NotchHoverPanelPlugin(controller: controller, supportsPanelStyleSelection: true)
+
+        XCTAssertNil(settingsRow(id: "trigger-width", in: plugin))
+        XCTAssertNil(settingsRow(id: "enable-below-trigger", in: plugin))
+        XCTAssertNil(settingsRow(id: "vertical-trigger-reach", in: plugin))
+
+        plugin.handleSettingsAction(.setSelection(controlID: "panel-style", optionID: "classic"))
+
+        XCTAssertNotNil(settingsRow(id: "trigger-width", in: plugin))
+        XCTAssertNotNil(settingsRow(id: "enable-below-trigger", in: plugin))
+        let reachRow = settingsRow(id: "vertical-trigger-reach", in: plugin)
+        XCTAssertEqual(reachRow?.isEnabled, true)
+
+        controller.setEnableBelowTrigger(false)
+        XCTAssertEqual(
+            settingsRow(id: "vertical-trigger-reach", in: plugin)?.isEnabled,
+            false,
+            "The lower reach follows the lower trigger switch."
+        )
+
+        plugin.handleSettingsAction(.setSelection(controlID: "panel-style", optionID: "morph"))
+        XCTAssertNil(settingsRow(id: "trigger-width", in: plugin))
+        XCTAssertNil(settingsRow(id: "enable-below-trigger", in: plugin))
+        XCTAssertNil(settingsRow(id: "vertical-trigger-reach", in: plugin))
+    }
+
+    func testTriggerGeometrySettingsRemainVisibleWithoutPanelStyleSupport() {
+        let plugin = NotchHoverPanelPlugin(
+            controller: makeController(storage: NotchHoverMemoryStorage()),
+            supportsPanelStyleSelection: false
+        )
+
+        XCTAssertNotNil(
+            settingsRow(id: "trigger-width", in: plugin),
+            "Hosts without the style picker only support the Classic presentation."
+        )
+        XCTAssertNotNil(settingsRow(id: "enable-below-trigger", in: plugin))
+        XCTAssertNotNil(settingsRow(id: "vertical-trigger-reach", in: plugin))
+    }
+
     func testAnimationSpeedPreferencePersistsAndClamps() throws {
         let storage = NotchHoverMemoryStorage()
         let controller = makeController(storage: storage)
@@ -524,15 +566,22 @@ final class NotchHoverPanelControllerTests: XCTestCase {
     private static let triggerPointBelowNotch = NSPoint(x: 700, y: 900)
 
     private func panelStyleRow(in plugin: NotchHoverPanelPlugin) -> PluginSettingsRow? {
-        guard case let .form(sections) = plugin.settingsPage?.body,
-              case let .rows(rows) = sections.first?.content else { return nil }
-        return rows.first { $0.id == "panel-style" }
+        settingsRow(id: "panel-style", in: plugin)
     }
 
     private func animationSpeedRow(in plugin: NotchHoverPanelPlugin) -> PluginSettingsRow? {
-        guard case let .form(sections) = plugin.settingsPage?.body,
-              case let .rows(rows) = sections.first?.content else { return nil }
-        return rows.first { $0.id == "animation-speed" }
+        settingsRow(id: "animation-speed", in: plugin)
+    }
+
+    private func settingsRow(id: String, in plugin: NotchHoverPanelPlugin) -> PluginSettingsRow? {
+        guard case let .form(sections) = plugin.settingsPage?.body else { return nil }
+        return sections
+            .compactMap { section -> [PluginSettingsRow]? in
+                guard case let .rows(rows) = section.content else { return nil }
+                return rows
+            }
+            .flatMap { $0 }
+            .first { $0.id == id }
     }
 
     private func waitForScheduledWork() {

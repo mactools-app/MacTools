@@ -131,73 +131,77 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                 )
             ))
         }
+        rows.append(PluginSettingsRow(
+            id: SettingsID.showsMenuBarIcon,
+            title: localization.string(
+                "settings.showsMenuBarIcon.title",
+                defaultValue: "显示菜单栏图标"
+            ),
+            description: localization.string(
+                "settings.showsMenuBarIcon.description",
+                defaultValue: "关闭后隐藏 MacTools 菜单栏图标，可从灵动岛悬浮面板打开面板。"
+            ),
+            systemImage: "menubar.rectangle",
+            isEnabled: snapshot.isEnabled,
+            control: .toggle(isOn: snapshot.showsMenuBarIcon)
+        ))
+        if showsTriggerGeometrySettings(for: snapshot) {
+            rows += [
+                PluginSettingsRow(
+                    id: SettingsID.triggerWidth,
+                    title: localization.string(
+                        "settings.triggerWidth.title",
+                        defaultValue: "触发宽度"
+                    ),
+                    description: localization.string(
+                        "settings.triggerWidth.description",
+                        defaultValue: "灵动岛两侧参与触发的宽度。"
+                    ),
+                    systemImage: "arrow.left.and.right",
+                    isEnabled: snapshot.isEnabled,
+                    control: .slider(
+                        value: snapshot.triggerWidth,
+                        range: NotchHoverGeometry.allowedTriggerWidthRange,
+                        step: NotchHoverGeometry.triggerWidthStep,
+                        valueFormat: PluginSettingsSliderValueFormat(suffix: " pt")
+                    )
+                ),
+                PluginSettingsRow(
+                    id: SettingsID.enableBelowTrigger,
+                    title: localization.string(
+                        "settings.enableBelowTrigger.title",
+                        defaultValue: "启用下方触发"
+                    ),
+                    description: localization.string(
+                        "settings.enableBelowTrigger.description",
+                        defaultValue: "从灵动岛正下方往上移动时也显示面板。"
+                    ),
+                    systemImage: "arrow.up.to.line",
+                    isEnabled: snapshot.isEnabled,
+                    control: .toggle(isOn: snapshot.isBelowTriggerEnabled)
+                ),
+                PluginSettingsRow(
+                    id: SettingsID.verticalTriggerReach,
+                    title: localization.string(
+                        "settings.verticalTriggerReach.title",
+                        defaultValue: "下方触发高度"
+                    ),
+                    description: localization.string(
+                        "settings.verticalTriggerReach.description",
+                        defaultValue: "灵动岛正下方参与触发的区域高度，向上滑动接近灵动岛时也会显示面板。"
+                    ),
+                    systemImage: "arrow.up.to.line",
+                    isEnabled: snapshot.isEnabled && snapshot.isBelowTriggerEnabled,
+                    control: .slider(
+                        value: snapshot.verticalTriggerReach,
+                        range: NotchHoverGeometry.allowedVerticalTriggerReachRange,
+                        step: NotchHoverGeometry.verticalTriggerReachStep,
+                        valueFormat: PluginSettingsSliderValueFormat(suffix: " pt")
+                    )
+                ),
+            ]
+        }
         rows += [
-            PluginSettingsRow(
-                id: SettingsID.showsMenuBarIcon,
-                title: localization.string(
-                    "settings.showsMenuBarIcon.title",
-                    defaultValue: "显示菜单栏图标"
-                ),
-                description: localization.string(
-                    "settings.showsMenuBarIcon.description",
-                    defaultValue: "关闭后隐藏 MacTools 菜单栏图标，可从灵动岛悬浮面板打开面板。"
-                ),
-                systemImage: "menubar.rectangle",
-                isEnabled: snapshot.isEnabled,
-                control: .toggle(isOn: snapshot.showsMenuBarIcon)
-            ),
-            PluginSettingsRow(
-                id: SettingsID.triggerWidth,
-                title: localization.string(
-                    "settings.triggerWidth.title",
-                    defaultValue: "触发宽度"
-                ),
-                description: localization.string(
-                    "settings.triggerWidth.description",
-                    defaultValue: "灵动岛两侧参与触发的宽度。"
-                ),
-                systemImage: "arrow.left.and.right",
-                isEnabled: snapshot.isEnabled,
-                control: .slider(
-                    value: snapshot.triggerWidth,
-                    range: NotchHoverGeometry.allowedTriggerWidthRange,
-                    step: NotchHoverGeometry.triggerWidthStep,
-                    valueFormat: PluginSettingsSliderValueFormat(suffix: " pt")
-                )
-            ),
-            PluginSettingsRow(
-                id: SettingsID.enableBelowTrigger,
-                title: localization.string(
-                    "settings.enableBelowTrigger.title",
-                    defaultValue: "启用下方触发"
-                ),
-                description: localization.string(
-                    "settings.enableBelowTrigger.description",
-                    defaultValue: "从灵动岛正下方往上移动时也显示面板。"
-                ),
-                systemImage: "arrow.up.to.line",
-                isEnabled: snapshot.isEnabled,
-                control: .toggle(isOn: snapshot.isBelowTriggerEnabled)
-            ),
-            PluginSettingsRow(
-                id: SettingsID.verticalTriggerReach,
-                title: localization.string(
-                    "settings.verticalTriggerReach.title",
-                    defaultValue: "下方触发高度"
-                ),
-                description: localization.string(
-                    "settings.verticalTriggerReach.description",
-                    defaultValue: "灵动岛正下方参与触发的区域高度，向上滑动接近灵动岛时也会显示面板。"
-                ),
-                systemImage: "arrow.up.to.line",
-                isEnabled: snapshot.isEnabled && snapshot.isBelowTriggerEnabled,
-                control: .slider(
-                    value: snapshot.verticalTriggerReach,
-                    range: NotchHoverGeometry.allowedVerticalTriggerReachRange,
-                    step: NotchHoverGeometry.verticalTriggerReachStep,
-                    valueFormat: PluginSettingsSliderValueFormat(suffix: " pt")
-                )
-            ),
             PluginSettingsRow(
                 id: SettingsID.showDelay,
                 title: localization.string(
@@ -353,6 +357,13 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
         self.controller = controller ?? NotchHoverPanelController(storage: context.storage)
         self.supportsPanelStyleSelection = supportsPanelStyleSelection
         self.supportsAnimationSpeedControl = supportsAnimationSpeedControl
+    }
+
+    /// Trigger geometry only applies to the Classic presentation. Older hosts
+    /// do not expose the style picker and always use Classic, so keep the
+    /// settings visible there even though the stored style defaults to morph.
+    private func showsTriggerGeometrySettings(for snapshot: NotchHoverPanelSnapshot) -> Bool {
+        !supportsPanelStyleSelection || snapshot.panelStyle == .classic
     }
 
     var rowState: PluginPanelRowState {
