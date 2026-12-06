@@ -43,6 +43,7 @@ NEW_API_MINIMUM_HOSTS = {
     "PluginAppMenuBarIconVisibilityControlling": "2.2.0",
     "PluginMenuBarPanelPresentationRequest": "2.2.0",
     "PluginMenuBarPanelPresenting": "2.2.0",
+    "PluginMenuBarPanelDismissalInProgressProviding": "2.2.5",
     "PluginPanelCompactSwitchProviding": "2.1.0",
     "TrackpadSensorContact": "2.1.0",
     "TrackpadSensorFrame": "2.1.0",

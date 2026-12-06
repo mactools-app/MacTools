@@ -33,6 +33,199 @@ private final class TestState<Value> {
 
 @MainActor
 final class NotchHoverPanelControllerTests: XCTestCase {
+    func testPanelStylePickerChangesPersistedStyle() throws {
+        let storage = NotchHoverMemoryStorage()
+        let controller = makeController(storage: storage)
+        let plugin = NotchHoverPanelPlugin(controller: controller, supportsPanelStyleSelection: true)
+        let row = try XCTUnwrap(panelStyleRow(in: plugin))
+        guard case let .picker(selectionID, options, _) = row.control else {
+            return XCTFail("Panel style should use a picker")
+        }
+        XCTAssertEqual(selectionID, "morph")
+        XCTAssertEqual(options.map(\.id), ["morph", "classic"])
+
+        plugin.handleSettingsAction(.setSelection(controlID: row.id, optionID: "classic"))
+        XCTAssertEqual(controller.snapshot.panelStyle, .classic)
+        XCTAssertEqual(makeController(storage: storage).snapshot.panelStyle, .classic)
+
+        plugin.handleSettingsAction(.setSelection(controlID: row.id, optionID: "morph"))
+        XCTAssertEqual(makeController(storage: storage).snapshot.panelStyle, .morph)
+    }
+
+    func testPanelStylePickerRequiresHostSupport() {
+        let controller = makeController(storage: NotchHoverMemoryStorage())
+        let plugin = NotchHoverPanelPlugin(controller: controller, supportsPanelStyleSelection: false)
+
+        XCTAssertNil(panelStyleRow(in: plugin))
+        plugin.handleSettingsAction(.setSelection(controlID: "panel-style", optionID: "classic"))
+        XCTAssertEqual(controller.snapshot.panelStyle, .morph)
+    }
+
+    func testTriggerGeometrySettingsOnlyAppearForClassicStyle() {
+        let controller = makeController(storage: NotchHoverMemoryStorage())
+        let plugin = NotchHoverPanelPlugin(controller: controller, supportsPanelStyleSelection: true)
+
+        XCTAssertNil(settingsRow(id: "trigger-width", in: plugin))
+        XCTAssertNil(settingsRow(id: "enable-below-trigger", in: plugin))
+        XCTAssertNil(settingsRow(id: "vertical-trigger-reach", in: plugin))
+
+        plugin.handleSettingsAction(.setSelection(controlID: "panel-style", optionID: "classic"))
+
+        XCTAssertNotNil(settingsRow(id: "trigger-width", in: plugin))
+        XCTAssertNotNil(settingsRow(id: "enable-below-trigger", in: plugin))
+        let reachRow = settingsRow(id: "vertical-trigger-reach", in: plugin)
+        XCTAssertEqual(reachRow?.isEnabled, true)
+
+        controller.setEnableBelowTrigger(false)
+        XCTAssertEqual(
+            settingsRow(id: "vertical-trigger-reach", in: plugin)?.isEnabled,
+            false,
+            "The lower reach follows the lower trigger switch."
+        )
+
+        plugin.handleSettingsAction(.setSelection(controlID: "panel-style", optionID: "morph"))
+        XCTAssertNil(settingsRow(id: "trigger-width", in: plugin))
+        XCTAssertNil(settingsRow(id: "enable-below-trigger", in: plugin))
+        XCTAssertNil(settingsRow(id: "vertical-trigger-reach", in: plugin))
+    }
+
+    func testTriggerGeometrySettingsRemainVisibleWithoutPanelStyleSupport() {
+        let plugin = NotchHoverPanelPlugin(
+            controller: makeController(storage: NotchHoverMemoryStorage()),
+            supportsPanelStyleSelection: false
+        )
+
+        XCTAssertNotNil(
+            settingsRow(id: "trigger-width", in: plugin),
+            "Hosts without the style picker only support the Classic presentation."
+        )
+        XCTAssertNotNil(settingsRow(id: "enable-below-trigger", in: plugin))
+        XCTAssertNotNil(settingsRow(id: "vertical-trigger-reach", in: plugin))
+    }
+
+    func testDynamicIslandStyleIgnoresSavedTriggerGeometryUntilClassicIsSelected() {
+        let mouse = TestState(NSPoint.zero)
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { [Self.notchScreenSnapshot()] },
+            mouseLocationProvider: { mouse.value }
+        )
+        let plugin = NotchHoverPanelPlugin(
+            controller: controller,
+            supportsPanelStyleSelection: true
+        )
+        controller.setShowDelay(0)
+        controller.setHideDelay(0.05)
+
+        var isPanelVisible = false
+        var presentations = 0
+        controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
+        controller.requestMenuBarPanelPresentation = { _ in
+            presentations += 1
+            isPanelVisible = true
+            return true
+        }
+        controller.requestMenuBarPanelDismissal = { _ in
+            isPanelVisible = false
+            return true
+        }
+
+        controller.setTriggerWidth(52)
+        controller.setVerticalTriggerReach(72)
+
+        mouse.value = NSPoint(x: 640, y: 960)
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        mouse.value = Self.triggerPointBelowNotch
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(
+            presentations, 0,
+            "The Dynamic Island style must ignore the side and lower trigger extensions."
+        )
+
+        plugin.handleSettingsAction(.setSelection(controlID: "panel-style", optionID: "classic"))
+
+        mouse.value = NSPoint(x: 640, y: 960)
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 1, "Classic keeps the saved side trigger width.")
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+    }
+
+    func testRejectedDismissalDuringEditingDoesNotMarkAPointerClose() {
+        let mouse = TestState(Self.triggerPoint)
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { [Self.notchScreenSnapshot()] },
+            mouseLocationProvider: { mouse.value }
+        )
+        controller.setShowDelay(0)
+        controller.setHideDelay(0.05)
+
+        var isPanelVisible = false
+        var presentations = 0
+        controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
+        controller.isMenuBarPanelDismissalInProgress = { false }
+        controller.requestMenuBarPanelPresentation = { _ in
+            presentations += 1
+            isPanelVisible = true
+            return true
+        }
+        controller.requestMenuBarPanelDismissal = { _ in false }
+
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 1)
+
+        mouse.value = NSPoint(x: 40, y: 40)
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+
+        mouse.value = Self.triggerPoint
+        controller.handlePointerLocation(mouse.value)
+        XCTAssertEqual(
+            presentations, 1,
+            "A close the host declined must not be treated as an in-flight pointer close."
+        )
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+    }
+
+    func testAnimationSpeedPreferencePersistsAndClamps() throws {
+        let storage = NotchHoverMemoryStorage()
+        let controller = makeController(storage: storage)
+        let plugin = NotchHoverPanelPlugin(controller: controller, supportsAnimationSpeedControl: true)
+        let row = try XCTUnwrap(animationSpeedRow(in: plugin))
+        guard case let .slider(value, range, step, _) = row.control else {
+            return XCTFail("Animation speed should use a slider")
+        }
+        XCTAssertEqual(value, 1)
+        XCTAssertEqual(range, 0.5...2.0)
+        XCTAssertEqual(try XCTUnwrap(step), 0.1, accuracy: 0.0001)
+
+        plugin.handleSettingsAction(.setNumber(controlID: row.id, value: 1.5, phase: .committed))
+        XCTAssertEqual(controller.snapshot.animationSpeed, 1.5)
+        XCTAssertEqual(makeController(storage: storage).snapshot.animationSpeed, 1.5)
+
+        controller.setAnimationSpeed(10)
+        XCTAssertEqual(controller.snapshot.animationSpeed, 2, "Out-of-range speeds are clamped.")
+
+        controller.setPanelStyle(.classic)
+        XCTAssertFalse(
+            animationSpeedRow(in: plugin)?.isEnabled ?? true,
+            "The speed only applies to the Dynamic Island style."
+        )
+    }
+
+    func testAnimationSpeedControlRequiresHostSupport() {
+        let controller = makeController(storage: NotchHoverMemoryStorage())
+        let plugin = NotchHoverPanelPlugin(controller: controller, supportsAnimationSpeedControl: false)
+
+        XCTAssertNil(animationSpeedRow(in: plugin))
+        plugin.handleSettingsAction(.setNumber(controlID: "animation-speed", value: 2, phase: .committed))
+        XCTAssertEqual(controller.snapshot.animationSpeed, 1)
+    }
+
     func testMenuBarIconDefaultsToVisibleWithoutOverridingSavedPreferences() {
         for savedPreference: Bool? in [nil, false, true] {
             let storage = NotchHoverMemoryStorage()
@@ -100,6 +293,7 @@ final class NotchHoverPanelControllerTests: XCTestCase {
             screensProvider: { [Self.notchScreenSnapshot()] },
             mouseLocationProvider: { mouse.value }
         )
+        controller.setVerticalTriggerReach(72)
         controller.setShowDelay(0)
         controller.setHideDelay(0.05)
 
@@ -133,15 +327,19 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         let storage = NotchHoverMemoryStorage()
         let controller = makeController(storage: storage)
         controller.setShowsMenuBarIcon(false)
+        controller.setPanelStyle(.classic)
         controller.setEnableBelowTrigger(false)
         controller.setTriggerWidth(NotchHoverGeometry.allowedTriggerWidthRange.upperBound)
         controller.setVerticalTriggerReach(NotchHoverGeometry.allowedVerticalTriggerReachRange.upperBound)
+        controller.setAnimationSpeed(2)
         controller.setShowDelay(0.8)
         controller.setHideDelay(1)
 
         controller.resetToDefaults()
 
         let snapshot = controller.snapshot
+        XCTAssertEqual(snapshot.panelStyle, .morph)
+        XCTAssertEqual(snapshot.animationSpeed, 1)
         XCTAssertTrue(snapshot.isEnabled)
         XCTAssertTrue(snapshot.showsMenuBarIcon)
         XCTAssertTrue(snapshot.isBelowTriggerEnabled)
@@ -244,6 +442,242 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         XCTAssertTrue(controller.snapshot.isPanelVisible)
     }
 
+    func testReturningDuringAnimatedDismissalReopensThePanel() {
+        let mouse = TestState(Self.triggerPoint)
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { [Self.notchScreenSnapshot()] },
+            mouseLocationProvider: { mouse.value }
+        )
+        controller.setShowDelay(0)
+        controller.setHideDelay(0.05)
+
+        var isPanelVisible = false
+        var isClosing = false
+        controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
+        controller.requestMenuBarPanelPresentation = { _ in
+            isPanelVisible = true
+            isClosing = false
+            return true
+        }
+        controller.requestMenuBarPanelDismissal = { animated in
+            isClosing = animated
+            return true
+        }
+
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+
+        mouse.value = NSPoint(x: 40, y: 40)
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertTrue(isClosing)
+
+        mouse.value = Self.triggerPoint
+        controller.handlePointerLocation(mouse.value)
+        XCTAssertFalse(isClosing)
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+    }
+
+    func testPointerReturnRightAfterAHostAnimatedCloseReopensThePanel() {
+        let mouse = TestState(Self.triggerPoint)
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { [Self.notchScreenSnapshot()] },
+            mouseLocationProvider: { mouse.value }
+        )
+        controller.setShowDelay(0)
+        controller.setHideDelay(0.05)
+
+        var isPanelVisible = false
+        var presentations = 0
+        controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
+        controller.requestMenuBarPanelPresentation = { _ in
+            presentations += 1
+            isPanelVisible = true
+            return true
+        }
+        // The host is still animating the close and reports it as unfinished.
+        controller.requestMenuBarPanelDismissal = { _ in false }
+
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 1)
+
+        mouse.value = NSPoint(x: 40, y: 40)
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+
+        // The host finishes folding the panel away just as the pointer returns.
+        isPanelVisible = false
+        mouse.value = Self.triggerPoint
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+
+        XCTAssertEqual(
+            presentations,
+            2,
+            "A pointer return right after a host-animated close should open the panel again."
+        )
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+    }
+
+    func testDismissedPanelStaysClosedUntilThePointerLeavesAndReturns() {
+        let mouse = TestState(Self.triggerPoint)
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { [Self.notchScreenSnapshot()] },
+            mouseLocationProvider: { mouse.value }
+        )
+        controller.setShowDelay(0)
+        controller.setHideDelay(0.05)
+
+        var isPanelVisible = false
+        var isClosingByDismissal = false
+        var presentations = 0
+        controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
+        controller.requestMenuBarPanelPresentation = { _ in
+            guard !isClosingByDismissal else { return false }
+            presentations += 1
+            isPanelVisible = true
+            return true
+        }
+        controller.requestMenuBarPanelDismissal = { _ in true }
+
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 1)
+
+        isClosingByDismissal = true
+        controller.handlePointerLocation(NSPoint(x: Self.triggerPoint.x + 2, y: Self.triggerPoint.y))
+        XCTAssertEqual(presentations, 1)
+        isPanelVisible = false
+        isClosingByDismissal = false
+        controller.handlePointerLocation(NSPoint(x: Self.triggerPoint.x + 4, y: Self.triggerPoint.y))
+        waitForScheduledWork()
+        controller.handlePointerLocation(NSPoint(x: Self.triggerPoint.x + 6, y: Self.triggerPoint.y))
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 1, "A dismissed panel stays closed while the pointer stays on the island.")
+        XCTAssertFalse(controller.snapshot.isPanelVisible)
+
+        mouse.value = NSPoint(x: 40, y: 40)
+        controller.handlePointerLocation(mouse.value)
+        mouse.value = Self.triggerPoint
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 2)
+    }
+
+    func testLeavingDuringAnExplicitCloseLetsTheNextReturnReopenThePanel() {
+        let mouse = TestState(Self.triggerPoint)
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { [Self.notchScreenSnapshot()] },
+            mouseLocationProvider: { mouse.value }
+        )
+        controller.setShowDelay(0)
+        controller.setHideDelay(1)
+
+        var isPanelVisible = false
+        var isFolding = false
+        var presentations = 0
+        controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
+        controller.requestMenuBarPanelPresentation = { _ in
+            guard !isFolding else { return false }
+            presentations += 1
+            isPanelVisible = true
+            return true
+        }
+        controller.requestMenuBarPanelDismissal = { _ in true }
+
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 1)
+
+        // Escape starts an explicit close, then the pointer leaves during the fold.
+        isFolding = true
+        mouse.value = NSPoint(x: 40, y: 40)
+        controller.handlePointerLocation(mouse.value)
+        XCTAssertEqual(presentations, 1)
+
+        // The fold finishes after the pointer left, so the first return reopens.
+        isFolding = false
+        isPanelVisible = false
+        mouse.value = Self.triggerPoint
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+
+        XCTAssertEqual(presentations, 2)
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+    }
+
+    func testExplicitDismissalDuringPointerCloseStaysClosedUntilThePointerLeaves() {
+        let mouse = TestState(Self.triggerPoint)
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { [Self.notchScreenSnapshot()] },
+            mouseLocationProvider: { mouse.value }
+        )
+        controller.setShowDelay(0)
+        controller.setHideDelay(0.05)
+
+        var isPanelVisible = false
+        var isClosing = false
+        var wasDismissedExplicitly = false
+        var presentations = 0
+        controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
+        controller.requestMenuBarPanelPresentation = { _ in
+            guard !(isClosing && wasDismissedExplicitly) else { return false }
+            presentations += 1
+            isPanelVisible = true
+            isClosing = false
+            return true
+        }
+        controller.requestMenuBarPanelDismissal = { animated in
+            isClosing = animated
+            return true
+        }
+
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 1)
+
+        mouse.value = NSPoint(x: 40, y: 40)
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertTrue(isClosing)
+
+        // Escape during the close makes the dismissal explicit.
+        wasDismissedExplicitly = true
+        mouse.value = Self.triggerPoint
+        controller.handlePointerLocation(mouse.value)
+        XCTAssertTrue(isClosing, "The host should not reverse an explicit dismissal.")
+
+        // The close completes while the pointer still rests on the island.
+        isPanelVisible = false
+        isClosing = false
+        wasDismissedExplicitly = false
+        controller.handlePointerLocation(NSPoint(x: Self.triggerPoint.x + 2, y: Self.triggerPoint.y))
+        waitForScheduledWork()
+        controller.handlePointerLocation(NSPoint(x: Self.triggerPoint.x + 4, y: Self.triggerPoint.y))
+        waitForScheduledWork()
+        XCTAssertEqual(
+            presentations,
+            1,
+            "An explicit dismissal stays closed while the pointer stays on the island."
+        )
+        XCTAssertFalse(controller.snapshot.isPanelVisible)
+
+        mouse.value = NSPoint(x: 40, y: 40)
+        controller.handlePointerLocation(mouse.value)
+        mouse.value = Self.triggerPoint
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertEqual(presentations, 2)
+    }
+
     private func makeController(storage: NotchHoverMemoryStorage) -> NotchHoverPanelController {
         NotchHoverPanelController(
             storage: storage,
@@ -254,6 +688,25 @@ final class NotchHoverPanelControllerTests: XCTestCase {
 
     private static let triggerPoint = NSPoint(x: 700, y: 960)
     private static let triggerPointBelowNotch = NSPoint(x: 700, y: 900)
+
+    private func panelStyleRow(in plugin: NotchHoverPanelPlugin) -> PluginSettingsRow? {
+        settingsRow(id: "panel-style", in: plugin)
+    }
+
+    private func animationSpeedRow(in plugin: NotchHoverPanelPlugin) -> PluginSettingsRow? {
+        settingsRow(id: "animation-speed", in: plugin)
+    }
+
+    private func settingsRow(id: String, in plugin: NotchHoverPanelPlugin) -> PluginSettingsRow? {
+        guard case let .form(sections) = plugin.settingsPage?.body else { return nil }
+        return sections
+            .compactMap { section -> [PluginSettingsRow]? in
+                guard case let .rows(rows) = section.content else { return nil }
+                return rows
+            }
+            .flatMap { $0 }
+            .first { $0.id == id }
+    }
 
     private func waitForScheduledWork() {
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))

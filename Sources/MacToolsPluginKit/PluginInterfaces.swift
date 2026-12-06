@@ -189,12 +189,23 @@ public struct PluginMenuBarPanelPresentationRequest {
 public protocol PluginMenuBarPanelPresenting: AnyObject {
     var requestMenuBarPanelPresentation:
         ((PluginMenuBarPanelPresentationRequest) -> Bool)? { get set }
-    /// Returns `true` when the host accepted the dismissal. The host declines
-    /// while the panel layout is being edited, so the plugin keeps ownership
-    /// and can retry once editing concludes.
+    /// Returns `true` when the host has fully accepted the dismissal. The host
+    /// can report `false` for an animated pointer-driven close while it folds
+    /// the panel away, so the plugin keeps ownership and can request
+    /// presentation again if the pointer returns. It also declines while the
+    /// panel layout is being edited, so the plugin can retry once editing ends.
     var requestMenuBarPanelDismissal: ((_ animated: Bool) -> Bool)? { get set }
     var presentedMenuBarPanelScreenFrame: (() -> NSRect?)? { get set }
     var isPresentedMenuBarPanelVisible: (() -> Bool)? { get set }
+}
+
+/// Optional host support for distinguishing an accepted animated dismissal
+/// from one the host declined, such as while panel layout editing is active.
+/// Plugins use this to avoid treating a rejected close as an in-flight one.
+@MainActor
+public protocol PluginMenuBarPanelDismissalInProgressProviding: AnyObject {
+    /// Returns `true` while the host is folding an accepted dismissal away.
+    var isMenuBarPanelDismissalInProgress: (() -> Bool)? { get set }
 }
 
 /// Optional host support for showing or hiding the app's own menu-bar icon.
