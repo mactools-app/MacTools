@@ -116,6 +116,58 @@ final class IPOverviewParserTests: XCTestCase {
         XCTAssertNil(IPOverviewParser.geoInfoFromIP2Location(data, ip: "8.8.8.8"))
     }
 
+    func testIgnoresIP2LocationPlaceholderValues() {
+        let data = """
+        {
+          "ip": "8.8.8.8",
+          "country_code": "US",
+          "country_name": "United States of America",
+          "region_name": "-",
+          "city_name": "",
+          "time_zone": "-",
+          "asn": "-",
+          "as": "-"
+        }
+        """.data(using: .utf8)!
+
+        let info = IPOverviewParser.geoInfoFromIP2Location(data, ip: "8.8.8.8")
+
+        XCTAssertEqual(info?.locationText, "United States of America")
+        XCTAssertEqual(info?.countryCode, "US")
+        XCTAssertNil(info?.region)
+        XCTAssertNil(info?.city)
+        XCTAssertNil(info?.timezone)
+        XCTAssertNil(info?.asn)
+        XCTAssertNil(info?.organization)
+    }
+
+    func testRejectsIP2LocationPayloadWithoutUsableCountryCode() {
+        let data = """
+        {
+          "ip": "10.0.0.1",
+          "country_code": "-",
+          "country_name": "-",
+          "region_name": "-",
+          "city_name": "-",
+          "time_zone": "-",
+          "asn": "-",
+          "as": "-"
+        }
+        """.data(using: .utf8)!
+
+        XCTAssertNil(IPOverviewParser.geoInfoFromIP2Location(data, ip: "10.0.0.1"))
+    }
+
+    func testBuildsIP2LocationURLWithEncodedIPQuery() {
+        let url = IPOverviewGeoSource.ip2location.url(ip: "2001:db8::1")
+
+        XCTAssertEqual(url.host, "api.ip2location.io")
+        XCTAssertEqual(
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+            [URLQueryItem(name: "ip", value: "2001:db8::1")]
+        )
+    }
+
     func testParsesIPAPIGeoPayload() {
         let data = """
         {
