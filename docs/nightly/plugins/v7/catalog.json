@@ -1,6 +1,6 @@
 {
   "catalogID" : "com.ggbond.mactools.plugins",
-  "generatedAt" : "2026-12-02T02:51:29Z",
+  "generatedAt" : "2026-12-06T16:38:35Z",
   "minimumHostVersion" : "1.2.1",
   "pluginKitVersion" : 7,
   "plugins" : [
@@ -236,9 +236,9 @@
       },
       "minimumHostVersion" : "2.2.4",
       "package" : {
-        "sha256" : "3496cefe89cc68cd204686288eb02f82b625c2bb1809bff3379de2038c0e697a",
-        "size" : 553803,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/action-grid.mactoolsplugin.zip"
+        "sha256" : "afe5fdc558ea5e9c15c522c7a05838752a5bb9e6f95052eb2aeff66545862b4c",
+        "size" : 553817,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/action-grid.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -326,7 +326,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -357,7 +357,7 @@
         ]
       },
       "summary" : "在指针附近打开用户配置的常用操作网格。",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -714,9 +714,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "db60dece4ae287da9c764163bb478e353fd252ca20c8c21a04e8c4f0419eef76",
-        "size" : 1025872,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/activity-bar.mactoolsplugin.zip"
+        "sha256" : "4eef6f0ee22944facc85a8a3467055db3f9d6345d551ecbf7d37d0108fc5a60a",
+        "size" : 1025858,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/activity-bar.mactoolsplugin.zip"
       },
       "permissions" : [
         "inputMonitoring"
@@ -811,7 +811,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -842,7 +842,7 @@
         ]
       },
       "summary" : "统计输入、前台应用使用时长和 AI 编程活动",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -1247,9 +1247,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "aed9a69870aacef68976ba50002f592d5ff379bd1bed1ab3b03b4581d41f4587",
-        "size" : 1148661,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/ai-assistant.mactoolsplugin.zip"
+        "sha256" : "76bee3191d7d15da8b23c495062f31e27cd0ea2ad782ee54f1783f78af19a6f1",
+        "size" : 1148675,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/ai-assistant.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -1342,7 +1342,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -1404,7 +1404,7 @@
         ]
       },
       "summary" : "划词调用 AI 翻译、总结、润色等",
-      "version" : "0.114.1"
+      "version" : "0.118.1"
     },
     {
       "capabilities" : {
@@ -1571,9 +1571,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "657e51cc40e5f0944526f44d55bacf4abab1de02d2e563a404d409d07e001427",
-        "size" : 517721,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/ai-usage.mactoolsplugin.zip"
+        "sha256" : "b127aa5688bfb7a03dcc1060114f75af9e7c1c1d629b24781e63d439e7ed52e6",
+        "size" : 517727,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/ai-usage.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -1665,7 +1665,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -1696,7 +1696,7 @@
         ]
       },
       "summary" : "查看 Codex 与 Claude Code 订阅额度和重置时间",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "actions" : {
@@ -1940,9 +1940,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "80b31b05b08aff2d8425ef8e24e4bc876557995acdd4a89b70684afa4beb1d0e",
-        "size" : 351014,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/app-hotkey.mactoolsplugin.zip"
+        "sha256" : "67c8e8c9eedbeb2df47a935d6edcfef872b7d40441296fcdda772aaa698698e3",
+        "size" : 351026,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/app-hotkey.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -2031,7 +2031,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -2062,7 +2062,7 @@
         ]
       },
       "summary" : "为常用应用绑定全局快捷键，快速打开或切换到前台",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -2340,9 +2340,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "cce0c6b555be82de69e0db72709c8e0b79160f79ada17c23e148f4abb989c03a",
-        "size" : 350970,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/app-volume.mactoolsplugin.zip"
+        "sha256" : "042da24ce35096530d299e48d3b19974aee6746f7c48b89ba22d318389dfe9a9",
+        "size" : 350981,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/app-volume.mactoolsplugin.zip"
       },
       "permissions" : [
         "system-audio-recording"
@@ -2433,7 +2433,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -2497,7 +2497,7 @@
         ]
       },
       "summary" : "分别调节正在播放音频的应用音量",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -2857,9 +2857,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "6cc832d65e5d504b354f863db44e8aca2ac5cdb30841ef49b5011577a84c0124",
-        "size" : 141065,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/appearance.mactoolsplugin.zip"
+        "sha256" : "29dccdb39c8bef64742763dc5ee1a23020e462a6d63e5e2573a06a9a7c0c8102",
+        "size" : 141082,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/appearance.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -2948,7 +2948,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -2985,7 +2985,7 @@
         }
       },
       "summary" : "切换系统亮色与深色外观",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -3141,9 +3141,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "96e810d525f299dd16984d6a248baeff5b1314fac04c98e63651c8c4e07811e4",
-        "size" : 475942,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/apple-music-lyrics.mactoolsplugin.zip"
+        "sha256" : "33bf2c953fdc9ccd306f1111fb1f86b855e5334e2c0c24881dfda52a583cd774",
+        "size" : 475949,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/apple-music-lyrics.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -3232,7 +3232,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
           {
@@ -3266,7 +3266,7 @@
         ]
       },
       "summary" : "在屏幕右上角显示毛玻璃效果的 Apple Music 桌面歌词",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -3514,9 +3514,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "cd5f03c1536fda8fb5fc72cb84c224485672941892e1bdc70a248a5fc785c4ad",
-        "size" : 749921,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/apple-shortcuts.mactoolsplugin.zip"
+        "sha256" : "945d0947912f296029d86c4c6e053be0b6d650fb3b6c393061bf64e98b265588",
+        "size" : 749913,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/apple-shortcuts.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -3605,7 +3605,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
           {
@@ -3669,7 +3669,7 @@
         ]
       },
       "summary" : "发现并运行现有的 Apple 快捷指令。",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -3974,9 +3974,9 @@
       },
       "minimumHostVersion" : "2.1.0",
       "package" : {
-        "sha256" : "e77cbee3e350370ae68c4a566a31d31b8ba8d20cf291a21d6911793f5a1ad534",
-        "size" : 100081,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/auto-hide-dock.mactoolsplugin.zip"
+        "sha256" : "602fc4c9ac219082aca246f4ef213ba18b7039f6cb33a42d05a1ba8b9706588d",
+        "size" : 100064,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/auto-hide-dock.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -4064,7 +4064,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -4095,7 +4095,7 @@
         ]
       },
       "summary" : "自动隐藏程序坞，提供更干净的桌面环境",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -4495,9 +4495,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "9ad9d1ce1e5de7419e7d1ac62f1b413cc85dce5303da8d4aa81f2179de725ec7",
-        "size" : 127820,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/auto-hide-menu-bar.mactoolsplugin.zip"
+        "sha256" : "9723b8e9189769cc4b2c3201fcf714b04090b91d555f8a50ae14e040ddeb967b",
+        "size" : 127825,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/auto-hide-menu-bar.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -4585,7 +4585,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -4616,7 +4616,7 @@
         ]
       },
       "summary" : "自动隐藏菜单栏，提供更完整的屏幕显示空间",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -5008,9 +5008,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "30d454490b409286228afe6d5189c97817f448fde05dee779977a1fff0fa0900",
-        "size" : 885113,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/auto-input.mactoolsplugin.zip"
+        "sha256" : "fc186a398c4dd515386357602473d2f5ae71173687b997cd92a874493d48f7ee",
+        "size" : 885114,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/auto-input.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -5099,7 +5099,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -5160,7 +5160,7 @@
         ]
       },
       "summary" : "按应用记住并自动切换输入法",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -5639,9 +5639,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "08ce09990d25aa47fbd400bb6eb6362e4093eaaf224c5790d04f0227087d2e18",
-        "size" : 400714,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/battery-charge-limit.mactoolsplugin.zip"
+        "sha256" : "aa39e29726c7d9e1beaf0c3965231231ea1a0d4ca4df507b6f027d16e7f27184",
+        "size" : 400722,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/battery-charge-limit.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -5730,7 +5730,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -5822,7 +5822,7 @@
         ]
       },
       "summary" : "设置电池充电上限，达到上限后停止充电；不自动恢复，由用户决定何时继续充电",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -5984,9 +5984,9 @@
       },
       "minimumHostVersion" : "2.2.4",
       "package" : {
-        "sha256" : "eb2c4842a8d9d5d6a554c7abe79067e8a59034bcafe3f5130d75e8554b426694",
-        "size" : 737076,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/calendar.mactoolsplugin.zip"
+        "sha256" : "b4123c97811ff128a38d6e7106833edf8c82fe11ebf6e6e836ac56a24c34520b",
+        "size" : 737081,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/calendar.mactoolsplugin.zip"
       },
       "permissions" : [
         "calendarFullAccess",
@@ -6077,7 +6077,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -6139,7 +6139,7 @@
         ]
       },
       "summary" : "查看日期、节假日和系统日程",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -6840,9 +6840,9 @@
       },
       "minimumHostVersion" : "2.2.4",
       "package" : {
-        "sha256" : "39f75c9b8c6bb27f49173958ccdeb15afab6d0d1ca8d58fba99fd1be2b16883f",
-        "size" : 6352775,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/clipboard.mactoolsplugin.zip"
+        "sha256" : "346631226700592db5e190a70ef66581a86311a4e06ce54dd1313621e66b210b",
+        "size" : 6352810,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/clipboard.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -6935,7 +6935,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -7031,7 +7031,7 @@
         }
       },
       "summary" : "搜索历史记录并管理可重复使用的片段和已存项目。",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -7239,9 +7239,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "92c423e0cef32165126c3bafac651e785dda7b7e2d33d300707da67c4ae24006",
-        "size" : 80626,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/clipboard-clear.mactoolsplugin.zip"
+        "sha256" : "75fcc14047efb1cf10d6f200db3283ec6203935ef3f32f68391efc27e6efe934",
+        "size" : 80631,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/clipboard-clear.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -7329,7 +7329,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -7360,7 +7360,7 @@
         ]
       },
       "summary" : "一键清空当前剪贴板内容",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -7598,9 +7598,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "a83d7eb4ddb2dee00d21310fe2c6a6a53834cf07e2d41166351bdec369b75693",
-        "size" : 487935,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/cloudflare-r2.mactoolsplugin.zip"
+        "sha256" : "aa39ca35dff6a614fd774b7bb0bb2ad5aba28657b31d8fe1726ddd0173bcc5da",
+        "size" : 487963,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/cloudflare-r2.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -7691,7 +7691,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -7752,7 +7752,7 @@
         ]
       },
       "summary" : "上传文件到 Cloudflare R2",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -7932,9 +7932,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "16d1c04ae7b114877f49b11e165fae5ca36f4664ccf2062a82462e089f909603",
-        "size" : 1465962,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/com.mactools.plugin.storage-explorer.mactoolsplugin.zip"
+        "sha256" : "087d4616dcf776810059af350425741d9c63764c890130a6cf21ab4f382fba0b",
+        "size" : 1465975,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/com.mactools.plugin.storage-explorer.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -8038,7 +8038,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -8069,7 +8069,7 @@
         ]
       },
       "summary" : "以层级视图直观分析磁盘占用，找出大文件，在审阅确认后移至废纸篓",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "capabilities" : {
@@ -8223,9 +8223,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "5e32ffb09b44c1c2fbb7c632ed812161cd9255c39b4b441c6be9c0a7cbd07777",
-        "size" : 862288,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/container-indicator.mactoolsplugin.zip"
+        "sha256" : "f8e5be9dd3240b48b8cacb2c3f8b45e3313981ce93f4a1308f9bd0e7880735e8",
+        "size" : 862306,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/container-indicator.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -8313,7 +8313,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -8374,7 +8374,7 @@
         ]
       },
       "summary" : "查看并控制 container 服务、容器与虚拟机",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "capabilities" : {
@@ -8530,9 +8530,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "a09a7ff3a9a265442d188744107e3c21a4c249ea8aac87e000c3845f8cfe991e",
-        "size" : 1361688,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/device-battery.mactoolsplugin.zip"
+        "sha256" : "4960ef11acb14d04cb0bc4af0f3e72714f51fd6e95ac733635139cb656c0e1e6",
+        "size" : 1361714,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/device-battery.mactoolsplugin.zip"
       },
       "permissions" : [
         "inputMonitoring"
@@ -8621,7 +8621,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -8652,7 +8652,7 @@
         ]
       },
       "summary" : "查看 Mac、Apple 移动设备、蓝牙外设和雷柏/迈从鼠标电量",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -8902,9 +8902,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "5d9f40485236be966ed22520384eb71749108c13a135188de444e6331415749e",
-        "size" : 1823251,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/disk-clean.mactoolsplugin.zip"
+        "sha256" : "530b5d747add1dc47422f42d738a1aa5e2efc1dcc9e934a72f3eb600dc7ef680",
+        "size" : 1823258,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/disk-clean.mactoolsplugin.zip"
       },
       "permissions" : [
         "full-disk-access"
@@ -9009,7 +9009,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -9040,7 +9040,7 @@
         ]
       },
       "summary" : "扫描系统缓存、开发产物与残留安装包，默认移到废纸篓，执行前校验路径安全",
-      "version" : "3.114.1"
+      "version" : "3.118.1"
     },
     {
       "actions" : {
@@ -9558,9 +9558,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "1fdc62846884125733229c6b2ceab889a2e873a7bd0119d9c233cafbcb243b1b",
-        "size" : 771651,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/display-brightness.mactoolsplugin.zip"
+        "sha256" : "8081fe22cfca97b9e4e5a166c13678ae916e44bcb7b695e2beeee14e4211625b",
+        "size" : 771666,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/display-brightness.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -9648,7 +9648,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -9709,7 +9709,7 @@
         ]
       },
       "summary" : "快速调节每个显示器的亮度",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -9967,9 +9967,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "6f0da58689ad7ccaa8488b86242d0232a7b3bd0588cdde9a548139a346acfb30",
-        "size" : 174450,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/display-resolution.mactoolsplugin.zip"
+        "sha256" : "67ce301e17265eabe4bf2609f1ee7571bcec71b1750ab061c0ecbdc4d3ba40cc",
+        "size" : 174442,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/display-resolution.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -10057,7 +10057,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -10118,7 +10118,7 @@
         ]
       },
       "summary" : "查看并切换每个显示器的分辨率",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -10341,9 +10341,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "ec0894a1f437fc18e270b552d20cef9e1f11f364a211f8c6200558a4b4d6dd5b",
-        "size" : 87313,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/display-sleep.mactoolsplugin.zip"
+        "sha256" : "b6eb93c6ad34c8908d932e00ba9754f9f5a13439524327dcc8941cd7a8ec2033",
+        "size" : 87337,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/display-sleep.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -10431,7 +10431,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -10462,7 +10462,7 @@
         ]
       },
       "summary" : "一键让所有显示器立即进入休眠",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -10756,9 +10756,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "532be12b44ac3e59f9567c78240b8c5a21456bd0cb19ae5818559eca4a5fd375",
-        "size" : 91167,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/display-true-color.mactoolsplugin.zip"
+        "sha256" : "e120776d6dce058a4718736fb9980d34ffebf68a4959e5392f496d4afbd7ea3f",
+        "size" : 91178,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/display-true-color.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -10846,7 +10846,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -10877,7 +10877,7 @@
         ]
       },
       "summary" : "自动调节显示器颜色以适应环境光",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -11171,9 +11171,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "4fdcbb40acf6f301465a21f5db31f8471b11a20efd11a91f2d651402fc9a251c",
-        "size" : 463131,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/display-volume.mactoolsplugin.zip"
+        "sha256" : "c440607ee31b6a01ba8727d5e61fd98a28bb1c53e302d5f0c788d85f46fdeb9b",
+        "size" : 463152,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/display-volume.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -11261,7 +11261,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -11321,7 +11321,7 @@
         ]
       },
       "summary" : "快速调节每个显示器的音量",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "capabilities" : {
@@ -11464,9 +11464,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "88eb9c3950a3570e19d112629cc4ecfd86f3de2d02de2dbfe9d544e858375b3c",
-        "size" : 264886,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/dock-click-minimize.mactoolsplugin.zip"
+        "sha256" : "78c3dd249992cef3d17940f67ce6f785206fc1d079caec99b2c751c49f0ab4b3",
+        "size" : 264896,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/dock-click-minimize.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -11555,7 +11555,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -11617,7 +11617,7 @@
         ]
       },
       "summary" : "点击活跃 App 的程序坞图标即可将其隐藏（如 Windows）。",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -11909,9 +11909,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "6016a6045972e25d2e8021d97415cc7e9c0224fac59e0edf1f71844f84fa7706",
-        "size" : 210568,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/dock-lock.mactoolsplugin.zip"
+        "sha256" : "471ed9b755bc7d06f9f547a777136a8eff409be08cb94f5a93ec6861c790bcfe",
+        "size" : 210579,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/dock-lock.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -11999,7 +11999,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -12060,7 +12060,7 @@
         ]
       },
       "summary" : "防止程序坞在多显示器之间意外移动",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -12243,9 +12243,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "36888e1ec27a1ff08b4d6bc9cb92be244d856d9b23218ee1a3462891766eccde",
-        "size" : 383239,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/duo-status.mactoolsplugin.zip"
+        "sha256" : "4fb186aa4c1cd58a5aa67afd900de805ffe76c81b0768281497505362cd29d88",
+        "size" : 383249,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/duo-status.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -12337,7 +12337,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -12368,7 +12368,7 @@
         ]
       },
       "summary" : "通过独立图标或应用主图标查看电量、网络与输出音量状态",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "actions" : {
@@ -12594,9 +12594,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "1db1ad6f9429ff4581ec2801b865040845d84ae1b6997146df19b55c43c21961",
-        "size" : 161950,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/eject-disk.mactoolsplugin.zip"
+        "sha256" : "509fe6fee4532dda7ff9269fb30dafc5786adc198e5def6bfd543fee8c7367d7",
+        "size" : 161947,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/eject-disk.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -12684,7 +12684,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -12715,7 +12715,7 @@
         ]
       },
       "summary" : "推出所有可移动磁盘",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -12923,9 +12923,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "be82ec4dc583baadd0225a325da71fe010a0e9f7f035e2a36e297047475c1738",
-        "size" : 124815,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/empty-trash.mactoolsplugin.zip"
+        "sha256" : "16972089b5fbd02922ceebd2ed297d5c2fbff72ceee0c6536bbb439c8bbfb44e",
+        "size" : 124832,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/empty-trash.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -13013,7 +13013,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -13044,7 +13044,7 @@
         ]
       },
       "summary" : "清空废纸篓中的所有项目",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -13315,9 +13315,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "af45ab7cb0a10e54b0b17a63e62fc010a990a362cb64cd11f0a75dd70a2aeac4",
-        "size" : 449125,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/fan-control.mactoolsplugin.zip"
+        "sha256" : "9fb7cd9d128eb8a211f7f756cb8d6cddb0d49bf0afeb1383740a1e6ba4331409",
+        "size" : 449139,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/fan-control.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -13405,7 +13405,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -13497,7 +13497,7 @@
         ]
       },
       "summary" : "管理风扇转速预设，支持自动、全速和自定义策略",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -13710,9 +13710,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "40ba91b24ab24a1e6cccc652931162a006921ad646d9e05c43309da8c5431bda",
-        "size" : 330188,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/fix-damaged-app.mactoolsplugin.zip"
+        "sha256" : "17d3c0eef4916ff82fd4731ac7021730c365ed59dd01854264bacc85ff4e2a92",
+        "size" : 330178,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/fix-damaged-app.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -13800,7 +13800,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -13831,7 +13831,7 @@
         ]
       },
       "summary" : "移除隔离属性，解决「已损坏」或「不受信任」提示",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -14120,9 +14120,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "e495c12eac6307b606097384ca2b60eb48ee200a3719c6c89641f4dc8a0a19fd",
-        "size" : 285242,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/hide-notch.mactoolsplugin.zip"
+        "sha256" : "996fdf0a8a818efd9d307a508c8d593bd2d103abe3a1d1d4214ab808485528e8",
+        "size" : 285249,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/hide-notch.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -14210,7 +14210,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -14241,7 +14241,7 @@
         ]
       },
       "summary" : "自动遮挡刘海屏顶部区域",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -14662,9 +14662,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "d351a8e56e44869d50b66875c5c0f6db47bceb68c2f5e73e276151b94f990f22",
-        "size" : 986531,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/homebrew.mactoolsplugin.zip"
+        "sha256" : "df10b0d9859e27b8d7cd14109b366e979872dec49e2738aea087b4e477c04c84",
+        "size" : 986551,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/homebrew.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -14755,7 +14755,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -14816,7 +14816,7 @@
         ]
       },
       "summary" : "管理 Homebrew 包、库仓库并执行系统诊断",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -15147,9 +15147,9 @@
       },
       "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "66177701f088914883890245c2b0bf2c58ec2bd4d1e14a5e6a6f045961cb496c",
-        "size" : 582997,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/input-remapping.mactoolsplugin.zip"
+        "sha256" : "8a8be184bfd0ed7ed040d402614ddedada7ed2f13cb663f7609f79f4681183e0",
+        "size" : 582991,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/input-remapping.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -15238,7 +15238,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -15300,7 +15300,7 @@
         ]
       },
       "summary" : "将输入映射为操作",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -15619,9 +15619,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "1cc1a76a9f6cb4f08ce47a1e7f20a1b752d230778c7a0f4d1bfc5f88690b2720",
-        "size" : 1212230,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/ip-overview.mactoolsplugin.zip"
+        "sha256" : "8257efaffd69999fe54bfc3e3d736c616086bc5d1f8cf3566a3f94d358c377e2",
+        "size" : 1212233,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/ip-overview.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -15742,7 +15742,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -15793,7 +15793,7 @@
         }
       },
       "summary" : "查看出口 IP、本地 IP、归属地与网络测速摘要",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -16201,9 +16201,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "c8afd49d2ed5c70092545fd9aafd1b864f1e94718b2723fb90c3dd2d71149b17",
-        "size" : 395993,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/keep-awake.mactoolsplugin.zip"
+        "sha256" : "5200b2a674fe008bd6e81132aea4cd15fe6df5131da4196b93e7200b972370e5",
+        "size" : 395999,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/keep-awake.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -16292,7 +16292,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -16323,7 +16323,7 @@
         ]
       },
       "summary" : "保持 Mac 唤醒；可选保持屏幕常亮或让屏幕工具继续工作。MacBook 合盖运行要求连接电源",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -16480,9 +16480,9 @@
       },
       "minimumHostVersion" : "2.1.0",
       "package" : {
-        "sha256" : "438c9b218f557049102f5317c03482f7a5dbc25d4cef3aed6380ee5dd4f32c1b",
-        "size" : 656006,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/key-stats.mactoolsplugin.zip"
+        "sha256" : "97e561dc0dd229b481c50d25e4fcd64f8e93c65c582622da07e312f6892e05e9",
+        "size" : 656003,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/key-stats.mactoolsplugin.zip"
       },
       "permissions" : [
         "inputMonitoring"
@@ -16573,7 +16573,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -16604,7 +16604,7 @@
         ]
       },
       "summary" : "统计每个按键与触控板的使用次数，保留近七天数据",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "actions" : {
@@ -17025,9 +17025,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "8f30f2331377cbeaffe410adb098efd15b21d1880b5ef5421cdb797d94d51049",
-        "size" : 897344,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/launch-control.mactoolsplugin.zip"
+        "sha256" : "cb83e4945e58ea49f90e6c1e8b9761492bff36e821c1f93851b296981901a58f",
+        "size" : 897339,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/launch-control.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -17118,7 +17118,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -17149,7 +17149,7 @@
         ]
       },
       "summary" : "查看和管理 launchctl 启动项",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -17408,9 +17408,9 @@
       },
       "minimumHostVersion" : "2.2.4",
       "package" : {
-        "sha256" : "a77787cba3901ac7de8d45c1ea1128b757d9f0971dec5a6bb72112797df9b154",
-        "size" : 1236175,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/launchpad.mactoolsplugin.zip"
+        "sha256" : "475979257fa4acc310909d37dd9287bef189b6532023aee529e212e6f7b6568a",
+        "size" : 1236185,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/launchpad.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -17498,7 +17498,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -17529,7 +17529,7 @@
         ]
       },
       "summary" : "用全局热键或菜单栏打开应用网格，搜索并启动。",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -17740,9 +17740,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "572bfe89e81f3e7fd54e69cb5f97a6a33e919dfa88da7430c67e7d9f789ee23e",
-        "size" : 85358,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/lock-screen.mactoolsplugin.zip"
+        "sha256" : "a18e30fb6b81145d560dea4005da54b8fae464fc890659983fc324652e5a199c",
+        "size" : 85364,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/lock-screen.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -17830,7 +17830,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -17861,7 +17861,7 @@
         ]
       },
       "summary" : "一键立即锁定屏幕，进入密码解锁界面",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -18592,9 +18592,9 @@
       },
       "minimumHostVersion" : "2.2.4",
       "package" : {
-        "sha256" : "e7d51c18fd07f71a380c40d9b5537147af5fcd533bfec7677f9e48aba8532baf",
-        "size" : 2384647,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/mac-settings.mactoolsplugin.zip"
+        "sha256" : "20a251882f3ed62231cc2f276d4a713d6b055195b059a5f4b29208faf2cff4f0",
+        "size" : 2384643,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/mac-settings.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -18707,7 +18707,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -18773,7 +18773,7 @@
         }
       },
       "summary" : "搜索并集中调整当前 Mac 的常用设置",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -19027,9 +19027,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "4c10745810a38d07b70a59ed5d5fbde86768f1c4233b5ef35feb8e70fd4f30e1",
-        "size" : 989530,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/menu-bar-hidden.mactoolsplugin.zip"
+        "sha256" : "8377f16a632aab67f195400ddac718e741e6130416462ac7e65d1c7023ae044d",
+        "size" : 989536,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/menu-bar-hidden.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -19122,7 +19122,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -19184,7 +19184,7 @@
         ]
       },
       "summary" : "菜单栏图标隐藏功能的设置与弹窗界面",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -19486,9 +19486,9 @@
       },
       "minimumHostVersion" : "2.1.0",
       "package" : {
-        "sha256" : "670ce45a0ffcf483fc80ff64ed1d1a093fb2a2cd55e3a966f460dcc265758bb9",
-        "size" : 90779,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/microphone-mute.mactoolsplugin.zip"
+        "sha256" : "b490d591b1c24a1f80567918b76792fe604cb766ab019dd130949ed68577b554",
+        "size" : 90789,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/microphone-mute.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -19576,7 +19576,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -19607,7 +19607,7 @@
         ]
       },
       "summary" : "快速静音或恢复默认麦克风输入",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -19855,9 +19855,9 @@
       },
       "minimumHostVersion" : "2.1.0",
       "package" : {
-        "sha256" : "3a71792bfe75278ad5e1dc4d63fc5ea6655dc37a39504c645f4da94ed1ff4d0e",
-        "size" : 275040,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/middle-click.mactoolsplugin.zip"
+        "sha256" : "bf8f2ca71468e73813ea725c995d347fac5a24a1d5f69bd6ec15fba36e8b4cf8",
+        "size" : 275042,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/middle-click.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -19945,7 +19945,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -20006,7 +20006,7 @@
         ]
       },
       "summary" : "触控板轻点 → 模拟鼠标中键",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -20196,9 +20196,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "28c8a8a55b45520197da1566f3439a49a3ec21b8f4434b087833ada62d08821b",
-        "size" : 338848,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/mouse-enhancer.mactoolsplugin.zip"
+        "sha256" : "8635d288dc3e5085b15bd4798829166c27daef43fa7871bbf5eb3c2d1755be08",
+        "size" : 338852,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/mouse-enhancer.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -20287,7 +20287,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -20349,7 +20349,7 @@
         ]
       },
       "summary" : "分别调整鼠标与触控板的滚动方向",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -20638,9 +20638,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "02e01b0e2bae99ef82f7805b95374baed352f2a6b335abbcb910d02f69f04c74",
-        "size" : 110100,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/night-shift.mactoolsplugin.zip"
+        "sha256" : "e9701ab4222e6bc122bf6cf8aa3384ddcf97c1dada8b726e02d7eb3011869967",
+        "size" : 110104,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/night-shift.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -20729,7 +20729,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -20760,7 +20760,7 @@
         ]
       },
       "summary" : "降低蓝光，使屏幕颜色更暖",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -20852,58 +20852,58 @@
       "localizedMetadata" : {
         "ar" : {
           "displayName" : "لوحة تحويم Dynamic Island",
-          "summary" : "أظهر لوحة MacTools عند تمرير المؤشر بجانب Dynamic Island أو التحرك لأعلى من أسفله."
+          "summary" : "افتح لوحة MacTools عند إبقاء المؤشر فوق Dynamic Island."
         },
         "de" : {
           "displayName" : "Dynamic-Island-Schwebepanel",
-          "summary" : "MacTools-Bedienfeld einblenden, wenn der Zeiger neben der Dynamic Island schwebt oder von direkt darunter nach oben bewegt wird."
+          "summary" : "MacTools-Bedienfeld öffnen, wenn der Zeiger auf der Dynamic Island ruht."
         },
         "en" : {
           "displayName" : "Dynamic Island Hover Panel",
-          "summary" : "Slide out the MacTools panel when the pointer hovers beside the Dynamic Island or moves up from directly below it."
+          "summary" : "Open the MacTools panel when the pointer rests over the Dynamic Island."
         },
         "es" : {
           "displayName" : "Panel al pasar por Dynamic Island",
-          "summary" : "Muestra el panel de MacTools al pasar el puntero junto a Dynamic Island o moverlo hacia arriba desde justo debajo."
+          "summary" : "Abre el panel de MacTools al dejar el puntero sobre Dynamic Island."
         },
         "fr" : {
           "displayName" : "Panneau de survol de Dynamic Island",
-          "summary" : "Affichez le panneau MacTools lorsque le pointeur survole le bord de Dynamic Island ou remonte depuis juste en dessous."
+          "summary" : "Ouvrez le panneau MacTools lorsque le pointeur s’arrête sur Dynamic Island."
         },
         "ja" : {
           "displayName" : "Dynamic Island ホバーパネル",
-          "summary" : "ポインタを Dynamic Island の横に重ねるか、真下から上へ動かすと MacTools パネルを表示します。"
+          "summary" : "ポインタを Dynamic Island の上に置くと MacTools パネルを開きます。"
         },
         "ko" : {
           "displayName" : "Dynamic Island 호버 패널",
-          "summary" : "포인터를 Dynamic Island 옆에 올리거나 바로 아래에서 위로 이동하면 MacTools 패널을 표시합니다."
+          "summary" : "포인터를 Dynamic Island 위에 올리면 MacTools 패널을 엽니다."
         },
         "pt" : {
           "displayName" : "Painel ao passar no Dynamic Island",
-          "summary" : "Mostre o painel do MacTools ao passar o ponteiro ao lado do Dynamic Island ou movê-lo para cima a partir de baixo dele."
+          "summary" : "Abra o painel do MacTools ao deixar o ponteiro sobre o Dynamic Island."
         },
         "ru" : {
           "displayName" : "Панель при наведении на Dynamic Island",
-          "summary" : "Показывать панель MacTools при наведении курсора рядом с Dynamic Island или движении вверх из-под него."
+          "summary" : "Открывать панель MacTools при наведении курсора на Dynamic Island."
         },
         "tr" : {
           "displayName" : "Dynamic Island Üzerine Gelme Paneli",
-          "summary" : "İmleci Dynamic Island'ın yanına getirdiğinizde veya hemen altından yukarı hareket ettirdiğinizde MacTools panelini gösterin."
+          "summary" : "İmleci Dynamic Island'ın üzerinde tuttuğunuzda MacTools panelini açın."
         },
         "zh-Hans" : {
           "displayName" : "灵动岛悬浮面板",
-          "summary" : "鼠标悬停灵动岛两侧，或从灵动岛正下方往上移动时滑出 MacTools 面板"
+          "summary" : "鼠标悬停在灵动岛上时打开 MacTools 面板"
         },
         "zh-Hant" : {
           "displayName" : "靈動島懸浮面板",
-          "summary" : "滑鼠懸停靈動島兩側，或從靈動島正下方往上移動時滑出 MacTools 面板"
+          "summary" : "滑鼠懸停在靈動島上時打開 MacTools 面板"
         }
       },
-      "minimumHostVersion" : "2.2.0",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "85652654289718c77e5c2f36a56ae0b91e5b1fb5656d822238cd97fcebfddf89",
-        "size" : 164366,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/notch-hover-panel.mactoolsplugin.zip"
+        "sha256" : "0507052a687f0c4f8b8ace2a05092d612ed57da2e22218a6169dfaec45ea0d4e",
+        "size" : 171133,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/notch-hover-panel.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -20921,35 +20921,35 @@
           {
             "id" : "primary-use",
             "text" : {
-              "ar" : "أظهر لوحة MacTools عند تمرير المؤشر بجانب Dynamic Island أو التحرك لأعلى من أسفله.",
-              "de" : "MacTools-Bedienfeld einblenden, wenn der Zeiger neben der Dynamic Island schwebt oder von direkt darunter nach oben bewegt wird.",
-              "en" : "Slide out the MacTools panel when the pointer hovers beside the Dynamic Island or moves up from directly below it.",
-              "es" : "Muestra el panel de MacTools al pasar el puntero junto a Dynamic Island o moverlo hacia arriba desde justo debajo.",
-              "fr" : "Affichez le panneau MacTools lorsque le pointeur survole le bord de Dynamic Island ou remonte depuis juste en dessous.",
-              "ja" : "ポインタを Dynamic Island の横に重ねるか、真下から上へ動かすと MacTools パネルを表示します。",
-              "ko" : "포인터를 Dynamic Island 옆에 올리거나 바로 아래에서 위로 이동하면 MacTools 패널을 표시합니다.",
-              "pt" : "Mostre o painel do MacTools ao passar o ponteiro ao lado do Dynamic Island ou movê-lo para cima a partir de baixo dele.",
-              "ru" : "Показывать панель MacTools при наведении курсора рядом с Dynamic Island или движении вверх из-под него.",
-              "tr" : "İmleci Dynamic Island'ın yanına getirdiğinizde veya hemen altından yukarı hareket ettirdiğinizde MacTools panelini gösterin.",
-              "zh-Hans" : "鼠标悬停灵动岛两侧，或从灵动岛正下方往上移动时滑出 MacTools 面板",
-              "zh-Hant" : "滑鼠懸停靈動島兩側，或從靈動島正下方往上移動時滑出 MacTools 面板"
+              "ar" : "افتح لوحة MacTools عند إبقاء المؤشر فوق Dynamic Island.",
+              "de" : "MacTools-Bedienfeld öffnen, wenn der Zeiger auf der Dynamic Island ruht.",
+              "en" : "Open the MacTools panel when the pointer rests over the Dynamic Island.",
+              "es" : "Abre el panel de MacTools al dejar el puntero sobre Dynamic Island.",
+              "fr" : "Ouvrez le panneau MacTools lorsque le pointeur s’arrête sur Dynamic Island.",
+              "ja" : "ポインタを Dynamic Island の上に置くと MacTools パネルを開きます。",
+              "ko" : "포인터를 Dynamic Island 위에 올리면 MacTools 패널을 엽니다.",
+              "pt" : "Abra o painel do MacTools ao deixar o ponteiro sobre o Dynamic Island.",
+              "ru" : "Открывать панель MacTools при наведении курсора на Dynamic Island.",
+              "tr" : "İmleci Dynamic Island'ın üzerinde tuttuğunuzda MacTools panelini açın.",
+              "zh-Hans" : "鼠标悬停在灵动岛上时打开 MacTools 面板",
+              "zh-Hant" : "滑鼠懸停在靈動島上時打開 MacTools 面板"
             }
           }
         ],
         "license" : "GPL-3.0-only",
         "longDescription" : {
-          "ar" : "أظهر لوحة MacTools عند تمرير المؤشر بجانب Dynamic Island أو التحرك لأعلى من أسفله.",
-          "de" : "MacTools-Bedienfeld einblenden, wenn der Zeiger neben der Dynamic Island schwebt oder von direkt darunter nach oben bewegt wird.",
-          "en" : "Slide out the MacTools panel when the pointer hovers beside the Dynamic Island or moves up from directly below it.",
-          "es" : "Muestra el panel de MacTools al pasar el puntero junto a Dynamic Island o moverlo hacia arriba desde justo debajo.",
-          "fr" : "Affichez le panneau MacTools lorsque le pointeur survole le bord de Dynamic Island ou remonte depuis juste en dessous.",
-          "ja" : "ポインタを Dynamic Island の横に重ねるか、真下から上へ動かすと MacTools パネルを表示します。",
-          "ko" : "포인터를 Dynamic Island 옆에 올리거나 바로 아래에서 위로 이동하면 MacTools 패널을 표시합니다.",
-          "pt" : "Mostre o painel do MacTools ao passar o ponteiro ao lado do Dynamic Island ou movê-lo para cima a partir de baixo dele.",
-          "ru" : "Показывать панель MacTools при наведении курсора рядом с Dynamic Island или движении вверх из-под него.",
-          "tr" : "İmleci Dynamic Island'ın yanına getirdiğinizde veya hemen altından yukarı hareket ettirdiğinizde MacTools panelini gösterin.",
-          "zh-Hans" : "鼠标悬停灵动岛两侧，或从灵动岛正下方往上移动时滑出 MacTools 面板",
-          "zh-Hant" : "滑鼠懸停靈動島兩側，或從靈動島正下方往上移動時滑出 MacTools 面板"
+          "ar" : "افتح لوحة MacTools عند إبقاء المؤشر فوق Dynamic Island.",
+          "de" : "MacTools-Bedienfeld öffnen, wenn der Zeiger auf der Dynamic Island ruht.",
+          "en" : "Open the MacTools panel when the pointer rests over the Dynamic Island.",
+          "es" : "Abre el panel de MacTools al dejar el puntero sobre Dynamic Island.",
+          "fr" : "Ouvrez le panneau MacTools lorsque le pointeur s’arrête sur Dynamic Island.",
+          "ja" : "ポインタを Dynamic Island の上に置くと MacTools パネルを開きます。",
+          "ko" : "포인터를 Dynamic Island 위에 올리면 MacTools 패널을 엽니다.",
+          "pt" : "Abra o painel do MacTools ao deixar o ponteiro sobre o Dynamic Island.",
+          "ru" : "Открывать панель MacTools при наведении курсора на Dynamic Island.",
+          "tr" : "İmleci Dynamic Island'ın üzerinde tuttuğunuzda MacTools panelini açın.",
+          "zh-Hans" : "鼠标悬停在灵动岛上时打开 MacTools 面板",
+          "zh-Hant" : "滑鼠懸停在靈動島上時打開 MacTools 面板"
         },
         "publisher" : "MacTools",
         "screenshots" : [
@@ -20992,7 +20992,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -21022,8 +21022,8 @@
 
         ]
       },
-      "summary" : "鼠标悬停灵动岛两侧，或从灵动岛正下方往上移动时滑出 MacTools 面板",
-      "version" : "2.114.1"
+      "summary" : "鼠标悬停在灵动岛上时打开 MacTools 面板",
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -21233,9 +21233,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "7020a952bc1019414092d6dec616db22a1b092f2fc48000920c0da3aec5da36a",
-        "size" : 224941,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/physical-clean-mode.mactoolsplugin.zip"
+        "sha256" : "2615a35278f779b8fa52511b855cdf75179f531edc39117b0467656abb01e0db",
+        "size" : 224940,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/physical-clean-mode.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -21323,7 +21323,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -21384,7 +21384,7 @@
         ]
       },
       "summary" : "屏幕全黑并临时禁用键盘输入",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -21524,9 +21524,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "6c27c0a763d64b3b9d63cf82e406467faf3b5ce23042508a3d66d27026f8b7b0",
-        "size" : 548464,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/power-status.mactoolsplugin.zip"
+        "sha256" : "73fb444553527eec7e0b96a0251a3d9a158341fb8fd07d87f945ae0dd2951bce",
+        "size" : 548479,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/power-status.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -21615,7 +21615,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -21646,7 +21646,7 @@
         ]
       },
       "summary" : "实时查看系统功耗、电池状态和充电信息",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "actions" : {
@@ -21866,9 +21866,9 @@
       },
       "minimumHostVersion" : "2.2.4",
       "package" : {
-        "sha256" : "767197bd9b141000531cf98374fc911bfa85dcd6c4d2a8cd16de021d05845a6c",
-        "size" : 230398,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/quit-apps.mactoolsplugin.zip"
+        "sha256" : "2a8e7e6ea42570dba379ecdccc07db29e752b50cdf71f74ff773217eff521b18",
+        "size" : 230391,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/quit-apps.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -21956,7 +21956,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -21987,7 +21987,7 @@
         ]
       },
       "summary" : "选择并退出正在运行的应用，或一键退出全部",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -22124,9 +22124,9 @@
       },
       "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "59a9eb78992647793160aaba8dc44c88d0880668ca46209fea8bd9ffe0d2ec42",
-        "size" : 417359,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/quit-protection.mactoolsplugin.zip"
+        "sha256" : "0a8d657ef6d73a06caf0ea8c81d1e5a0880db1a5b340279620d4d568ac6803b1",
+        "size" : 417381,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/quit-protection.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -22217,7 +22217,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -22279,7 +22279,7 @@
         ]
       },
       "summary" : "确认快捷键后再退出应用，防止误操作。",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "capabilities" : {
@@ -22507,9 +22507,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "2e65b072e479bbe7b67189e24bc5810a5b326db054fed8a359a3bd84324269f5",
-        "size" : 319382,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/right-click.mactoolsplugin.zip"
+        "sha256" : "31f361cb4adcc12f51dad21f5ccb986cbf38983b02983faae94cefb4bda83670",
+        "size" : 319357,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/right-click.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -22598,7 +22598,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -22659,7 +22659,7 @@
         ]
       },
       "summary" : "为 Finder 右键菜单添加新建文件夹和路径复制",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -22898,9 +22898,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "391fce3a499533381c6ac091cf1a52bba3eb686101a2a6cdbf5cd01806ce5be7",
-        "size" : 675323,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/saved-scripts.mactoolsplugin.zip"
+        "sha256" : "de1e2d1232033e813f0ef78465f57597bf8eead7eea96c0ff9f44c13cf52f49c",
+        "size" : 675326,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/saved-scripts.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -22993,7 +22993,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -23024,7 +23024,7 @@
         ]
       },
       "summary" : "保存并运行 AppleScript 和 Shell 脚本。",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -23403,9 +23403,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "e4c0dcc801047f6f3a2189f978cfbf006a74a303f1fab748459060100883f969",
-        "size" : 984981,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/screenshot.mactoolsplugin.zip"
+        "sha256" : "add7aa424c222ac5d4b86ff77dfd5e125c2de34a121dcb8b384acb24f0c99c16",
+        "size" : 985746,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/screenshot.mactoolsplugin.zip"
       },
       "permissions" : [
         "screen-recording"
@@ -23531,7 +23531,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -23596,7 +23596,7 @@
         }
       },
       "summary" : "区域和窗口截图、标注、文字与二维码识别、贴图、滚动截图和录屏。",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "actions" : {
@@ -23960,9 +23960,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "2d7cbafad4722d3bc9991f5757e02e31a910f79cdad35ecc8749d918b43c9710",
-        "size" : 611737,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/sidecar.mactoolsplugin.zip"
+        "sha256" : "52e52a4f5203dee342443138f94b49b42877617ce368de25f4fa1980ae2dab06",
+        "size" : 611755,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/sidecar.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -24050,7 +24050,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -24111,7 +24111,7 @@
         ]
       },
       "summary" : "连接附近可用的 Sidecar 显示器作为扩展显示器",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -24316,9 +24316,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "a2c6b6794f0a50e60153de718d462c3f05f99bb442ea2caa600b74b8ac3cfb58",
-        "size" : 236943,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/siri.mactoolsplugin.zip"
+        "sha256" : "afb290fb58aa7f35f8779765fa610481eb5a97c2b53d8dae21bd95e3071056e3",
+        "size" : 236940,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/siri.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -24407,7 +24407,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
           {
@@ -24441,7 +24441,7 @@
         ]
       },
       "summary" : "从命令面板向 Siri 发送消息",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "actions" : {
@@ -24732,9 +24732,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "0b7b6276c10e8810fec55257041eea620c39984e86fd246488cb7bd497801eef",
-        "size" : 93192,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/stage-manager.mactoolsplugin.zip"
+        "sha256" : "d1602261420878c23623cf8fccb04aead5bae4439188a095f07da984e90b7881",
+        "size" : 93202,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/stage-manager.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -24822,7 +24822,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -24853,7 +24853,7 @@
         ]
       },
       "summary" : "开启台前调度，集中显示当前窗口并把其他窗口收纳到侧边",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -25089,9 +25089,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "62c577707148c8f64a7586ad08c657a43e6aaad62edd01122a58718698b81104",
-        "size" : 655228,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/system-data.mactoolsplugin.zip"
+        "sha256" : "462f6e125607c130e186ba631d08d4d756573bc9dc54d3c5c9683cecd3eaf9d4",
+        "size" : 655223,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/system-data.mactoolsplugin.zip"
       },
       "permissions" : [
         "full-disk-access"
@@ -25181,7 +25181,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -25212,7 +25212,7 @@
         ]
       },
       "summary" : "分类汇总 macOS 系统数据的真实占用，在 Finder 中快速定位",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "actions" : {
@@ -25501,9 +25501,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "e7d6df2fb83ca6193949341b049af8c66fe44cf1b9b21f268466c432a341f8db",
-        "size" : 97676,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/system-mute.mactoolsplugin.zip"
+        "sha256" : "f27e8d2962e6eb97880e240d5fb15f73b728862dfabbc37bc0128db6db8af7cb",
+        "size" : 97688,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/system-mute.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -25592,7 +25592,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -25623,7 +25623,7 @@
         ]
       },
       "summary" : "快速静音或恢复系统音频输出",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -25998,9 +25998,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "4334953a8ade5e339af4c8e8b95805039d2ef5b1d2378f52242f6fad37cd8c64",
-        "size" : 118820,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/system-power.mactoolsplugin.zip"
+        "sha256" : "caf53a6d7795685c79484161b83a0c96ffda17bdd19fb3719216b5f19065574a",
+        "size" : 118813,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/system-power.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -26091,7 +26091,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -26122,7 +26122,7 @@
         ]
       },
       "summary" : "让 Mac 睡眠、退出登录、重新启动或关机",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -26373,9 +26373,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "ab7295ffe50ee5b310cc4d9a34449bcc9c643b2d83e474c5bba4185f936fcb7b",
-        "size" : 592646,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/system-soft-restart.mactoolsplugin.zip"
+        "sha256" : "fd6a1dc8bf8688aa7bd2a4fea83450d243e53b71373a4fcb92305b00ab48709c",
+        "size" : 592648,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/system-soft-restart.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -26463,7 +26463,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -26494,7 +26494,7 @@
         ]
       },
       "summary" : "重启 macOS 用户服务，尝试恢复常见运行时异常",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -26804,9 +26804,9 @@
       },
       "minimumHostVersion" : "2.2.4",
       "package" : {
-        "sha256" : "54bbfc0ac58b461e07462cb6d67fd99aa8ca19f93b713a6198ae13edbb2f7f8a",
-        "size" : 1787315,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/system-status.mactoolsplugin.zip"
+        "sha256" : "01112a316d43d4578040fe338f64959646fc0bdf8c90084e567c794cee919694",
+        "size" : 1787336,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/system-status.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -26909,7 +26909,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -26940,7 +26940,7 @@
         ]
       },
       "summary" : "实时查看系统状态",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -27132,9 +27132,9 @@
       },
       "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "e9163317d98beee45ff7c75827f80a760f00b37a06d68cad8cc4676512315386",
-        "size" : 1654894,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/trackpad-gestures.mactoolsplugin.zip"
+        "sha256" : "b6ed816f73c4661acff5f2dbf9a3a0d0e4231e1bac23b7d857d3c4f5ed16a77f",
+        "size" : 1654904,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/trackpad-gestures.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -27223,7 +27223,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -27285,7 +27285,7 @@
         ]
       },
       "summary" : "将自定义触控板手势映射为 MacTools 操作、快捷键或中键点击",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -27424,9 +27424,9 @@
       },
       "minimumHostVersion" : "2.1.0",
       "package" : {
-        "sha256" : "3b03717f20910a5ee3b0e37a1ba30e649491b3be0c4d8cd3e67bc58fa77d051e",
-        "size" : 434996,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/trackpad-scale.mactoolsplugin.zip"
+        "sha256" : "76248cf3553cb5930c3536e6d17d5506ed899f9bf5a25940f86bfe779eb1600b",
+        "size" : 434987,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/trackpad-scale.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -27514,7 +27514,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -27575,7 +27575,7 @@
         ]
       },
       "summary" : "用内置 Force Touch 触控板估算小物件重量（实验性）",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "actions" : {
@@ -27891,9 +27891,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "fd407e15759f6cbd182524634a249f3b609f4bf31f2e05f8ae59640ac7e1adb9",
-        "size" : 992788,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/translator.mactoolsplugin.zip"
+        "sha256" : "be5d10efda027b59b67979af1171687442bbf7d0b7d48db8b10057df2a811e69",
+        "size" : 992789,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/translator.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -27988,7 +27988,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -28051,7 +28051,7 @@
         ]
       },
       "summary" : "划词与截图快捷键翻译",
-      "version" : "1.114.1"
+      "version" : "1.118.1"
     },
     {
       "actions" : {
@@ -29316,9 +29316,9 @@
       },
       "minimumHostVersion" : "2.2.4",
       "package" : {
-        "sha256" : "5a05aaa21a732172534ed422ccdb38a60d17446545690053a4c72ef526f0053f",
-        "size" : 23230448,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/voice-control.mactoolsplugin.zip"
+        "sha256" : "a0e3392c2d192b4241c7c64b77be5107d54f0bfcbc472922cb9db9530ee9d3b9",
+        "size" : 23230450,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/voice-control.mactoolsplugin.zip"
       },
       "permissions" : [
         "microphone",
@@ -29421,7 +29421,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -29483,7 +29483,7 @@
         ]
       },
       "summary" : "通过语音对话控制已启用的 MacTools 功能",
-      "version" : "0.114.1"
+      "version" : "0.118.1"
     },
     {
       "actions" : {
@@ -32174,9 +32174,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "8fc506a4851054207cfb22fe7eca72c2fc08cb2aae925924e0e27a7407015312",
-        "size" : 1132119,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/window-layouts.mactoolsplugin.zip"
+        "sha256" : "37b69899cf9638a8ef27a8cbfe8d7b5369eea905db8fe6917fee8b29fbc8cb6c",
+        "size" : 1132121,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/window-layouts.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -32265,7 +32265,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -32326,7 +32326,7 @@
         ]
       },
       "summary" : "移动聚焦窗口并调整其大小",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -32651,9 +32651,9 @@
       },
       "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "d3fb7373a1af8a8c05ac656b2995b4770cf9e83d8d7a4b4940ca8f53f8cdbfff",
-        "size" : 1654299,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/window-switcher.mactoolsplugin.zip"
+        "sha256" : "fe5e10571043bf43aa84ec8fd8ff09bf54ca16b7871fb3d8e463d881900b972b",
+        "size" : 1654314,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/window-switcher.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -32744,7 +32744,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -32823,7 +32823,7 @@
         }
       },
       "summary" : "用可配置快捷键快速切换正在运行的窗口",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "actions" : {
@@ -33060,9 +33060,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "8eea6659e2f59ca8d8ab8bcd94ccc5323851752c000c8eaab8ff20b86d2e63af",
-        "size" : 557872,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/xcode-clean.mactoolsplugin.zip"
+        "sha256" : "4b7cea63b551740c2f36d5a04cebd56cb55619bc188b2119468752c0bc18be65",
+        "size" : 557882,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/xcode-clean.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -33151,7 +33151,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -33182,7 +33182,7 @@
         ]
       },
       "summary" : "分类清理 Xcode DerivedData、设备支持、归档与缓存",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     },
     {
       "capabilities" : {
@@ -33361,9 +33361,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "bb737dd7eebaca64a993664adf0058b1a399e1e823a52545c60ef46fb4c1fac9",
-        "size" : 508142,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-114-1/zsh-config.mactoolsplugin.zip"
+        "sha256" : "d6bac32d4d74544312698868cdff242b6091145fcf5078d88df43da3c7567ed3",
+        "size" : 508149,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/nightly-118-1/zsh-config.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -33467,7 +33467,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-114-1",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/nightly-118-1",
       "requirements" : {
         "applications" : [
 
@@ -33498,7 +33498,7 @@
         ]
       },
       "summary" : "快速编辑 ~/.zshrc 等 zsh 配置文件，支持内联编辑和常用片段快速插入",
-      "version" : "2.114.1"
+      "version" : "2.118.1"
     }
   ],
   "revoked" : [
@@ -33507,6 +33507,6 @@
   "schemaVersion" : 3,
   "signature" : {
     "algorithm" : "ed25519",
-    "value" : "AWuWfwwNAEX8zsIcKkXbKLc1xocmJ/ad9hDF60CwihlPGtGPYW2rhmmh48UqZ65kFptpH3oLX0Yz7KaaECWHBQ=="
+    "value" : "hu9g+GWQIT4WNEly/5UsI8Pk+wlHHN7z1DDTtOFt2rDcrO6wu+3n2VHNlJuup7fMwalwFytNNU3Eb2mdDpyuDA=="
   }
 }
