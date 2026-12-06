@@ -764,7 +764,7 @@ private final class AutoInputFocusObservationSession: @unchecked Sendable {
         )
         guard status == .success else {
             observation.resetFocusedElement()
-            return .init(focus: nil, accessibilityInvalidated: status == .apiDisabled || !AXIsProcessTrusted())
+            return .init(focus: nil, accessibilityInvalidated: !AXIsProcessTrusted())
         }
         guard let focusedValue,
               CFGetTypeID(focusedValue) == AXUIElementGetTypeID() else {
@@ -840,7 +840,8 @@ private final class AutoInputFocusObservationSession: @unchecked Sendable {
         application: AutoInputObservedApplication,
         isAccessory: Bool
     ) {
-        if status == .apiDisabled || !registrationBackend.isTrusted {
+        // An individual app can reject Accessibility calls while MacTools is still trusted.
+        if !registrationBackend.isTrusted {
             accessibilityWasInvalidated()
             return
         }
