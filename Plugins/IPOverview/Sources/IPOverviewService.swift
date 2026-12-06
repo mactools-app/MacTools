@@ -303,6 +303,10 @@ struct IPOverviewService: IPOverviewProviding {
                     if let info = IPOverviewParser.geoInfoFromInternetData(data, ip: ip) {
                         return info
                     }
+                case .ip2location:
+                    if let info = IPOverviewParser.geoInfoFromIP2Location(data, ip: ip) {
+                        return info
+                    }
                 }
             } catch {
                 continue
@@ -579,6 +583,7 @@ enum IPOverviewGeoSource: CaseIterable {
     case ipwhois
     case ipapi
     case internetdata
+    case ip2location
 
     func url(ip: String) -> URL {
         switch self {
@@ -588,6 +593,8 @@ enum IPOverviewGeoSource: CaseIterable {
             return URL(string: "https://ipapi.co/\(ip)/json/")!
         case .internetdata:
             return URL(string: "https://api.internetdata.io/\(ip)")!
+        case .ip2location:
+            return URL(string: "https://api.ip2location.io/?ip=\(ip)")!
         }
     }
 
@@ -603,6 +610,8 @@ enum IPOverviewGeoSource: CaseIterable {
             return URL(string: "https://ipapi.co/\(ip)/json/")!
         case .internetdata:
             return URL(string: "https://api.internetdata.io/\(ip)")!
+        case .ip2location:
+            return URL(string: "https://api.ip2location.io/?ip=\(ip)")!
         }
     }
 }
@@ -806,6 +815,36 @@ enum IPOverviewParser {
             isProxy: nil,
             isHosting: isHosting,
             source: "internetdata.io"
+        )
+    }
+
+    static func geoInfoFromIP2Location(_ data: Data, ip: String) -> IPOverviewGeoInfo? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["error"] == nil,
+              object["country_code"] is String else {
+            return nil
+        }
+
+        let organization = object["as"] as? String
+        let asn = (object["asn"] as? String)?.nilIfEmpty
+        return IPOverviewGeoInfo(
+            ip: ip,
+            country: object["country_name"] as? String,
+            countryCode: object["country_code"] as? String,
+            region: object["region_name"] as? String,
+            city: object["city_name"] as? String,
+            isp: nil,
+            organization: organization,
+            asn: asn.map { $0.hasPrefix("AS") ? $0 : "AS\($0)" },
+            timezone: object["time_zone"] as? String,
+            networkType: IPOverviewNetworkType.infer(
+                organization: organization,
+                isp: nil,
+                isHosting: nil
+            ),
+            isProxy: nil,
+            isHosting: nil,
+            source: "ip2location.io"
         )
     }
 }
