@@ -27,6 +27,7 @@ final class NotchMenuBarPanel {
     private var lastFrameTimestamp: CFTimeInterval?
     private var closeCompletion: (@MainActor () -> Void)?
     private var systemPanelMonitor: DispatchSourceTimer?
+    private var systemPanelWatch: (detector: NotchSystemPanelDetector, onPresentation: @MainActor () -> Void)?
     private(set) var isClosing = false
     /// Only a pointer-left close can be reversed by hovering back.
     enum CloseReason { case pointerLeft, dismissed }
@@ -115,9 +116,13 @@ final class NotchMenuBarPanel {
         window.ignoresMouseEvents = false
         window.makeKey()
         setExpanded(true)
+        startWatchingForSystemPanel()
     }
 
     func dismiss(animated: Bool, reason: CloseReason = .dismissed, completion: @escaping @MainActor () -> Void) {
+        // The panel is going away; no further system-panel checks are needed,
+        // and a pointer-driven reopen reinstalls the watch.
+        stopWatchingForSystemPanel()
         guard animated else {
             stopDisplayLink()
             isClosing = true
@@ -142,6 +147,7 @@ final class NotchMenuBarPanel {
 
     func detachContent() {
         stopWatchingForSystemPanel()
+        systemPanelWatch = nil
         stopDisplayLink()
         window.orderOut(nil)
         morphView.releaseContent()
@@ -246,21 +252,33 @@ final class NotchMenuBarPanel {
 
     func watchForSystemPanel(_ detector: NotchSystemPanelDetector,
                              onPresentation: @escaping @MainActor () -> Void) {
+        systemPanelWatch = (detector, onPresentation)
+        startWatchingForSystemPanel()
+    }
+
+    private func startWatchingForSystemPanel() {
+        guard systemPanelMonitor == nil, let watch = systemPanelWatch else { return }
         // Spotlight can take keyboard input without sending this panel a key-window
-        // notification. Check only while the panel is on screen, off the UI thread.
+        // notification. Check only while the panel is on screen, off the UI thread,
+        // and keep the cadence light because the panel can stay open for a while.
+        let detector = watch.detector
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-        timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100),
-                       leeway: .milliseconds(20))
+        timer.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(500),
+                       leeway: .milliseconds(120))
         timer.setEventHandler { @Sendable [weak self] in
             guard detector.isVisible else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.systemPanelMonitor != nil else { return }
-                self.stopWatchingForSystemPanel()
-                onPresentation()
+                self?.handleSystemPanelVisibility()
             }
         }
         systemPanelMonitor = timer
         timer.activate()
+    }
+
+    private func handleSystemPanelVisibility() {
+        guard systemPanelMonitor != nil, let watch = systemPanelWatch else { return }
+        stopWatchingForSystemPanel()
+        watch.onPresentation()
     }
 
     private func stopWatchingForSystemPanel() {

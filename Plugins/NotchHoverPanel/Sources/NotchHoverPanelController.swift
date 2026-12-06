@@ -21,10 +21,12 @@ protocol NotchHoverPanelControlling: AnyObject, PluginMenuBarPanelPresenting,
     PluginAppMenuBarIconVisibilityControlling {
     var onStateChange: (() -> Void)? { get set }
     var snapshot: NotchHoverPanelSnapshot { get }
+    var isMenuBarPanelDismissalInProgress: (() -> Bool)? { get set }
 
     func activate()
     func deactivate()
     func refresh()
+    func setPanelStyleSelectionSupported(_ supported: Bool)
     func setEnabled(_ isEnabled: Bool)
     func setShowsMenuBarIcon(_ showsMenuBarIcon: Bool)
     func setPanelStyle(_ style: NotchHoverPanelStyle)
@@ -73,6 +75,7 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
     var requestMenuBarPanelDismissal: ((_ animated: Bool) -> Bool)?
     var presentedMenuBarPanelScreenFrame: (() -> NSRect?)?
     var isPresentedMenuBarPanelVisible: (() -> Bool)?
+    var isMenuBarPanelDismissalInProgress: (() -> Bool)?
     var requestAppMenuBarIconVisibility: ((Bool) -> Void)?
 
     private let storage: any PluginStorage
@@ -106,6 +109,9 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
     private var screenObserver: NSObjectProtocol?
     private var menuTrackingObservers: [NSObjectProtocol] = []
     private var menuTrackingCount = 0
+    /// The host only offers the style picker on builds that can morph the panel.
+    /// Older hosts always use the Classic presentation, so saved geometry applies.
+    private var supportsPanelStyleSelection = false
 
     init(
         storage: any PluginStorage,
@@ -286,7 +292,14 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
     func setPanelStyle(_ style: NotchHoverPanelStyle) {
         guard style != NotchHoverPanelStyle.stored(in: storage) else { return }
         storage.set(style.rawValue, forKey: NotchHoverPanelStyle.storageKey)
+        refreshDisplays()
         onStateChange?()
+    }
+
+    func setPanelStyleSelectionSupported(_ supported: Bool) {
+        guard supportsPanelStyleSelection != supported else { return }
+        supportsPanelStyleSelection = supported
+        refreshDisplays()
     }
 
     func setAnimationSpeed(_ speed: Double) {
@@ -396,9 +409,10 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
             }
             if ownsPanelPresentation,
                let activeDisplay,
-               isPresentedMenuBarPanelVisible?() == true {
-                // Cancel any in-flight hide animation when the pointer returns. A
-                // refused reversal stays closed until the pointer leaves and enters again.
+               isPresentedMenuBarPanelVisible?() == true,
+               dismissingForPointer {
+                // Reverse only a pointer-driven close; an already-open panel
+                // needs no new presentation request.
                 _ = requestMenuBarPanelPresentation?(
                     PluginMenuBarPanelPresentationRequest(anchorRect: activeDisplay.notchFrame)
                 )
@@ -525,10 +539,10 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
             panelFrame: presentedMenuBarPanelScreenFrame?()
         ) else { return }
 
-        dismissOwnedPanel(animated: true)
+        dismissOwnedPanel(animated: true, forPointer: true)
     }
 
-    private func dismissOwnedPanel(animated: Bool) {
+    private func dismissOwnedPanel(animated: Bool, forPointer: Bool = false) {
         guard ownsPanelPresentation else { return }
         cancelScheduledInteractions()
 
@@ -536,12 +550,18 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
         // edited) must not clear ownership, otherwise a later pointer update
         // cannot retry or cancel the close.
         let accepted = requestMenuBarPanelDismissal?(animated) ?? true
-        // The host may still be animating the close, so record the pointer cause
-        // even when it reports that the dismissal is not finished yet.
-        guard accepted || animated else { return }
-        // Keep ownership while the host animates closed so a pointer moving
-        // back onto the island can reverse the transition.
-        if animated, isEnabled, isPresentedMenuBarPanelVisible?() == true {
+        if !accepted {
+            // A `false` result means either that the host is still folding an
+            // accepted animated close or that it declined the request.
+            if let isHostClosing = isMenuBarPanelDismissalInProgress {
+                guard isHostClosing() else { return }
+            } else {
+                guard animated else { return }
+            }
+        }
+        // Keep ownership while the host animates a pointer-driven close so the
+        // pointer can move back onto the island and reverse it.
+        if forPointer, animated, isEnabled, isPresentedMenuBarPanelVisible?() == true {
             dismissingForPointer = true
             return
         }
@@ -566,11 +586,13 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
     // MARK: - Environment
 
     private func refreshDisplays() {
+        let appliesClassicGeometry = !supportsPanelStyleSelection
+            || NotchHoverPanelStyle.stored(in: storage) == .classic
         displays = NotchHoverGeometry.displays(
             from: screensProvider(),
-            triggerWidth: CGFloat(triggerWidth),
-            verticalTriggerReach: CGFloat(verticalTriggerReach),
-            enableBelowTrigger: enableBelowTrigger
+            triggerWidth: appliesClassicGeometry ? CGFloat(triggerWidth) : 0,
+            verticalTriggerReach: appliesClassicGeometry ? CGFloat(verticalTriggerReach) : 0,
+            enableBelowTrigger: appliesClassicGeometry ? enableBelowTrigger : false
         )
         // Keep the active display aligned with the refreshed trigger inventory so
         // removing the lower trigger while the panel is open does not keep it

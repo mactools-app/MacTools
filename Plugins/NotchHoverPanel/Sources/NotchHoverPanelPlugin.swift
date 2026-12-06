@@ -24,7 +24,7 @@ private struct NotchHoverPanelPluginProvider: PluginProvider {
 
 @MainActor
 final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
-    PluginAppMenuBarIconVisibilityControlling {
+    PluginMenuBarPanelDismissalInProgressProviding, PluginAppMenuBarIconVisibilityControlling {
     private enum SettingsID {
         static let section = "hover"
         static let enabled = "enabled"
@@ -336,6 +336,11 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
         set { controller.isPresentedMenuBarPanelVisible = newValue }
     }
 
+    var isMenuBarPanelDismissalInProgress: (() -> Bool)? {
+        get { controller.isMenuBarPanelDismissalInProgress }
+        set { controller.isMenuBarPanelDismissalInProgress = newValue }
+    }
+
     var requestAppMenuBarIconVisibility: ((Bool) -> Void)? {
         get { controller.requestAppMenuBarIconVisibility }
         set { controller.requestAppMenuBarIconVisibility = newValue }
@@ -357,6 +362,7 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
         self.controller = controller ?? NotchHoverPanelController(storage: context.storage)
         self.supportsPanelStyleSelection = supportsPanelStyleSelection
         self.supportsAnimationSpeedControl = supportsAnimationSpeedControl
+        self.controller.setPanelStyleSelectionSupported(supportsPanelStyleSelection)
     }
 
     /// Trigger geometry only applies to the Classic presentation. Older hosts

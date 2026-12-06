@@ -197,6 +197,9 @@ final class MenuBarStatusItemController: NSObject {
         pluginHost.anchoredMenuBarPanelVisibilityProvider = { [weak self] in
             self?.panelPresenter.isAnyPanelShown ?? false
         }
+        pluginHost.anchoredMenuBarPanelDismissalInProgressProvider = { [weak self] in
+            self?.panelPresenter.isAnchoredPanelDismissalInProgress ?? false
+        }
         pluginHost.appPresentationHandler = { [weak self, weak windowRouter] request in
             switch MenuBarStatusItemPresentationAction(request: request) {
             case let .composeActionInput(item):

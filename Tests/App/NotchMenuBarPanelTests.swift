@@ -1,10 +1,39 @@
 import AppKit
 import CoreGraphics
+import SwiftUI
 import XCTest
 @testable import MacTools
 
 @MainActor
 final class NotchMenuBarPanelTests: XCTestCase {
+    func testSystemDefaultPanelBackgroundStaysTheSharedWindowColor() {
+        let style = MenuBarPanelThemeResolver.resolve(
+            definition: nil,
+            colorScheme: .dark,
+            contrast: .standard
+        )
+
+        XCTAssertEqual(
+            NSColor(style.surfaces.panel).usingColorSpace(.sRGB),
+            NSColor.windowBackgroundColor.usingColorSpace(.sRGB),
+            "Shared system-default surfaces must keep the native window background."
+        )
+    }
+
+    func testNotchMorphSurfaceOnlyDarkensTheSystemDefaultBackplate() {
+        let system = MenuBarPanelThemeResolver.resolve(
+            definition: nil,
+            colorScheme: .dark,
+            contrast: .standard
+        )
+
+        XCTAssertEqual(MenuBarPanelPresenter.notchSurfaceColor(for: system, isDark: true), .black)
+        XCTAssertEqual(
+            MenuBarPanelPresenter.notchSurfaceColor(for: system, isDark: false).usingColorSpace(.sRGB),
+            NSColor.windowBackgroundColor.usingColorSpace(.sRGB)
+        )
+    }
+
     func testWideNotchNeedsRoomForActionsEvenWithOneTab() {
         XCTAssertFalse(NotchMenuBarPanel.headerFitsBesideIsland(tabCount: 1, panelWidth: 316, notchWidth: 180))
         XCTAssertTrue(NotchMenuBarPanel.headerFitsBesideIsland(tabCount: 1, panelWidth: 350, notchWidth: 180))

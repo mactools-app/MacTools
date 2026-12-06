@@ -317,9 +317,7 @@ public struct PluginComponentTheme: Sendable {
 
         return PluginComponentTheme(
             surfaces: SurfacePalette(
-                // Near-black in dark mode so panel content reads like the
-                // system notch surface; light mode keeps the native window background.
-                panel: colorScheme == .dark ? .black : Color(nsColor: .windowBackgroundColor),
+                panel: Color(nsColor: .windowBackgroundColor),
                 card: adaptiveTint.opacity(
                     Opacity.cardTint(colorScheme: colorScheme, contrast: contrast)
                 ),

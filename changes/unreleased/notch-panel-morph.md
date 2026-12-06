@@ -3,4 +3,4 @@ release: app
 type: changed
 ---
 
-The notch panel morphs in and out, placing controls beside or below the camera housing as space allows. It respects Reduce Motion.
+The notch panel can morph out of the Dynamic Island, respect Reduce Motion, and follow the selected panel theme. Escape returns keyboard focus to the previous window, and a pointer return reverses a pointer-driven close.

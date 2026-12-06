@@ -409,6 +409,12 @@ final class MenuBarPanelPresenter: NSObject {
         notchPanel != nil || popover.isShown
     }
 
+    /// `true` while an accepted anchored dismissal is still animating.
+    var isAnchoredPanelDismissalInProgress: Bool {
+        if let notchPanel { return notchPanel.isClosing }
+        return classicHoverRestingFrame != nil
+    }
+
     private var presentedWindow: NSWindow? {
         notchPanel?.window ?? popover.contentViewController?.view.window
     }
@@ -1041,8 +1047,17 @@ final class MenuBarPanelPresenter: NSObject {
                     ? .increased
                     : .standard
             )
-            return NSColor(style.surfaces.panel)
+            return Self.notchSurfaceColor(for: style, isDark: isDark)
         }
+    }
+
+    /// The morph surface reads like the system notch in dark mode. Other host
+    /// surfaces keep the native window background.
+    static func notchSurfaceColor(for style: MenuBarPanelThemeStyle, isDark: Bool) -> NSColor {
+        if style.isSystemDefault, isDark {
+            return .black
+        }
+        return NSColor(style.surfaces.panel)
     }
 
     private func setPopoverHeight(_ baseHeight: CGFloat) {

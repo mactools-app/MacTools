@@ -199,6 +199,15 @@ public protocol PluginMenuBarPanelPresenting: AnyObject {
     var isPresentedMenuBarPanelVisible: (() -> Bool)? { get set }
 }
 
+/// Optional host support for distinguishing an accepted animated dismissal
+/// from one the host declined, such as while panel layout editing is active.
+/// Plugins use this to avoid treating a rejected close as an in-flight one.
+@MainActor
+public protocol PluginMenuBarPanelDismissalInProgressProviding: AnyObject {
+    /// Returns `true` while the host is folding an accepted dismissal away.
+    var isMenuBarPanelDismissalInProgress: (() -> Bool)? { get set }
+}
+
 /// Optional host support for showing or hiding the app's own menu-bar icon.
 /// The host ignores requests from inactive plugins and restores the icon when
 /// the plugin deactivates, is disabled, or is removed.

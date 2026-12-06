@@ -411,6 +411,7 @@ final class PluginHost: ObservableObject {
     var anchoredMenuBarPanelDismissalHandler: ((_ animated: Bool) -> Bool)?
     var anchoredMenuBarPanelFrameProvider: (() -> NSRect?)?
     var anchoredMenuBarPanelVisibilityProvider: (() -> Bool)?
+    var anchoredMenuBarPanelDismissalInProgressProvider: (() -> Bool)?
     private let preferencesBackupStore: any PreferencesBackupApplicationStoring
     private let automaticPreferencesBackupCoordinator: AutomaticPreferencesBackupCoordinator?
     private let cloudPreferencesSyncCoordinator: CloudPreferencesSyncCoordinator?
@@ -3523,6 +3524,11 @@ final class PluginHost: ObservableObject {
                     self?.anchoredMenuBarPanelVisibilityProvider?() ?? false
                 }
             }
+            if let dismissalInProgress = plugin as? any PluginMenuBarPanelDismissalInProgressProviding {
+                dismissalInProgress.isMenuBarPanelDismissalInProgress = { [weak self] in
+                    self?.anchoredMenuBarPanelDismissalInProgressProvider?() ?? false
+                }
+            }
             if let appIconVisibility = plugin as? any PluginAppMenuBarIconVisibilityControlling {
                 appIconVisibility.requestAppMenuBarIconVisibility = { [weak self] isVisible in
                     self?.setAppMenuBarIconVisibility(isVisible, for: pluginID)
@@ -4954,6 +4960,8 @@ final class PluginHost: ObservableObject {
             anchoredPanelPresenting.presentedMenuBarPanelScreenFrame = nil
             anchoredPanelPresenting.isPresentedMenuBarPanelVisible = nil
         }
+        (plugin as? any PluginMenuBarPanelDismissalInProgressProviding)?
+            .isMenuBarPanelDismissalInProgress = nil
         (plugin as? any PluginAppMenuBarIconVisibilityControlling)?
             .requestAppMenuBarIconVisibility = nil
         clearAppMenuBarIconVisibilityRequest(for: pluginID)
