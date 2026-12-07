@@ -29,6 +29,19 @@ final class IncrementalEncryptedClipboardHistoryStore:
         // Earlier drafts could mark a fallback-derived swatch as checked. Their literals
         // are only migration candidates until verified with the current state field.
         var richTextColorVerificationState: ClipboardRichTextColorVerificationState?
+        // Keep the original state value readable by earlier plugin builds.
+        var richTextColorVerifiedInRepresentationOrder: Bool?
+        var colorVerificationState: ClipboardRichTextColorVerificationState? {
+            get {
+                ClipboardRichTextColorVerificationState.fromStorage(
+                    richTextColorVerificationState, usesRepresentationOrder: richTextColorVerifiedInRepresentationOrder
+                )
+            }
+            set {
+                richTextColorVerificationState = newValue?.storageValue
+                richTextColorVerifiedInRepresentationOrder = newValue == .verified ? true : nil
+            }
+        }
         var textCharacterCount: Int?
         var textLineCount: Int?
         var isSearchTextTruncated: Bool?
@@ -55,7 +68,7 @@ final class IncrementalEncryptedClipboardHistoryStore:
             payloadDigest = item.payloadDigest
             allowsRichTextImport = item.allowsRichTextImport
             richTextColorLiteral = item.storedRichTextColorLiteral
-            richTextColorVerificationState = item.richTextColorVerificationState
+            colorVerificationState = item.richTextColorVerificationState
             textCharacterCount = item.textCharacterCount
             textLineCount = item.textLineCount
             isSearchTextTruncated = item.isSearchTextTruncated
@@ -481,7 +494,7 @@ final class IncrementalEncryptedClipboardHistoryStore:
             savedMetadata: metadata.savedMetadata,
             source: metadata.source,
             richTextColorLiteral: metadata.richTextColorLiteral,
-            richTextColorVerificationState: metadata.richTextColorVerificationState,
+            richTextColorVerificationState: metadata.colorVerificationState,
             payloadLoader: { [weak self] in
                 guard let self else {
                     throw ClipboardHistoryPayloadAccessError.unavailable

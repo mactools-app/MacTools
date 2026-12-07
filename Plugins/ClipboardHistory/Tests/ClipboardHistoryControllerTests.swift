@@ -319,6 +319,49 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         XCTAssertEqual(try verified.loadPayload(), payload)
     }
 
+    func testHTMLColorVerificationRetriesOnceAfterHelperTimeoutWithoutRecopy() async throws {
+        let helperURL = try XCTUnwrap(ClipboardPasteboardReaderProcessTests.helperURL)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let launcher = directory.appendingPathComponent("clipboard-reader")
+        let marker = directory.appendingPathComponent("first-launch")
+        let source = """
+            #!/bin/sh
+            if [ ! -f "$2" ]; then
+                touch "$2"
+                exec /bin/sleep 15
+            fi
+            exec "$1" --verify-html-colors
+            """
+        try source.write(to: launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
+        let reader = ClipboardPasteboardReaderProcess(
+            helperURL: { launcher }, helperArguments: [helperURL.path, marker.path], requestTimeout: .seconds(2)
+        )
+        let fixture = makeFixture(htmlColorReader: reader)
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<b>#ABCDEF</b>".utf8)),
+        ])])
+        fixture.pasteboard.simulateCopy(payload)
+        fixture.controller.processPasteboardChange()
+        let published = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertEqual(published.richTextColorVerificationState, .pending)
+        XCTAssertEqual(try published.loadPayload(), payload)
+
+        await fixture.controller.waitForRichTextColorVerificationForTesting()
+        let verified = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertEqual(verified.id, published.id)
+        XCTAssertEqual(verified.richTextColorLiteral, "#ABCDEF")
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: verified.searchIndex, query: "#ABCDEF"))
+        let launchCount = await reader.launchCountForTesting
+        XCTAssertEqual(launchCount, 2)
+    }
+
     func testRichTextWithEmbeddedHexRemainsAFormattedDocument() async throws {
         let fixture = makeFixture()
         fixture.controller.start()
@@ -370,6 +413,51 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         let didCopy = await fixture.controller.copyItem(id: item.id)
         XCTAssertTrue(didCopy)
         XCTAssertEqual(fixture.pasteboard.lastWrittenPayload, payload)
+    }
+
+    func testPreferredRichTextColorSurvivesAnOversizedAlternateAndRepairsDraftHistory() async throws {
+        let preferred = ClipboardStoredRepresentation(
+            typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8)
+        )
+        let padding = String(repeating: "x", count: 132 * 1_024)
+        let alternate = ClipboardStoredRepresentation(
+            typeIdentifier: ClipboardRepresentationType.html, data: Data("<!--\(padding)--><b>#112233</b>".utf8)
+        )
+        let fallback = "Design token coral"
+        let plain = ClipboardStoredRepresentation(typeIdentifier: ClipboardRepresentationType.plainText, data: Data(fallback.utf8))
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [preferred, alternate, plain])])
+        let draftItem = ClipboardHistoryItem(
+            id: UUID(), text: fallback, capturedAt: Date(), sourceApplication: nil,
+            kind: .richText, payloadByteCount: payload.byteCount, filterContentKinds: payload.filterContentKinds,
+            fileURLs: [], representationTypeIdentifiers: payload.metadataRepresentationTypeIdentifiers,
+            payloadDigest: ClipboardHistoryItem.digest(payload), allowsRichTextImport: false,
+            textCharacterCount: fallback.count, textLineCount: 1, isSearchTextTruncated: false,
+            isPinned: false, lastUsedAt: nil, imageSearchText: nil, hasCompletedImageTextIndexing: false,
+            richTextColorVerificationState: .legacyVerified, payloadLoader: { payload }
+        )
+        let fixture = makeFixture(initialItems: [draftItem])
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+        await fixture.controller.waitForRichTextColorVerificationForTesting()
+
+        let repaired = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertEqual(repaired.id, draftItem.id)
+        XCTAssertEqual(repaired.richTextColorLiteral, "#FF6600")
+        XCTAssertTrue(repaired.allowsRichTextImport)
+        let preview = await ClipboardRichTextPreviewLoader.load(for: repaired, fallbackText: repaired.previewFallbackText)
+        guard case .formatted = preview else { return XCTFail("The preferred RTF should appear in the formatted preview") }
+        XCTAssertEqual(try repaired.loadPayload(), payload)
+
+        let oversizedPreferred = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [alternate, preferred, plain])])
+        fixture.pasteboard.simulateCopy(oversizedPreferred)
+        fixture.controller.processPasteboardChange()
+        await fixture.controller.waitForCaptureProcessingForTesting()
+        await fixture.controller.waitForRichTextColorVerificationForTesting()
+        let skipped = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertTrue(skipped.hasCheckedRichTextColor)
+        XCTAssertNil(skipped.richTextColorLiteral)
+        XCTAssertEqual(try skipped.loadPayload(), oversizedPreferred)
     }
 
     func testRichTextWithSeveralPasteboardItemsDoesNotUseSearchTextAsAColor() async throws {

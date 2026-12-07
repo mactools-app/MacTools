@@ -65,7 +65,9 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         XCTAssertEqual(loaded.previewFallbackText, "Design token coral")
         XCTAssertTrue(ClipboardHistorySearch.matches(index: loaded.searchIndex, query: "design token coral"))
         XCTAssertTrue(ClipboardHistorySearch.matches(index: loaded.searchIndex, query: "#f608"))
-        XCTAssertEqual(ClipboardColorValue.literal(for: loaded)?.hex, "#FF660088")
+        let swatchHex = try XCTUnwrap(ClipboardColorValue.literal(for: loaded)?.hex)
+        XCTAssertEqual(swatchHex, "#FF660088")
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: loaded.searchIndex, query: swatchHex))
         XCTAssertEqual(try loaded.loadPayload(), payload)
     }
 

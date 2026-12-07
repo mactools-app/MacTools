@@ -2090,7 +2090,12 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         }
         let htmlReader = pasteboard.htmlColorReader
         richTextColorVerificationTask = Task(priority: .utility) { [weak self] in
-            let verified = await Self.verifyRichTextColor(for: item, htmlReader: htmlReader)
+            let verified = await Self.verifyRichTextColor(for: item, htmlReader: htmlReader) { @MainActor [weak self] in
+                guard let self, self.isLoaded, !self.isMutatingItems, self.errorMessage == nil else { return false }
+                return self.items.contains {
+                    $0.id == item.id && $0.payloadDigest == item.payloadDigest && $0.needsRichTextColorVerification
+                }
+            }
             guard !Task.isCancelled else { return }
             self?.finishRichTextColorVerification(id: item.id, verified: verified)
         }
@@ -2098,16 +2103,27 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
 
     private nonisolated static func verifyRichTextColor(
         for item: ClipboardHistoryItem,
-        htmlReader: ClipboardPasteboardReaderProcess?
+        htmlReader: ClipboardPasteboardReaderProcess?,
+        canRetry: @MainActor @Sendable () -> Bool
     ) async -> ClipboardHistoryItem? {
         guard !Task.isCancelled, let payload = try? await item.loadPayloadAsync() else { return nil }
         defer { item.discardCachedPayloadIfReloadable() }
-        guard case let .checked(literal) = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
-        else { return nil }
+        var verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
+        if verification == .retryableFailure {
+            do { try await Task.sleep(for: .milliseconds(250)) }
+            catch { return nil }
+            guard await canRetry() else { return nil }
+            verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
+        }
+        guard case let .checked(literal) = verification else { return nil }
         // An earlier draft overwrote this summary. Its stored literal is only a migration hint.
         let restoredText = item.needsRichTextSearchSummaryRecovery ? payload.searchableText : nil
         var verified = item
-        verified.setRichTextColor(literal, restoringSearchText: restoredText)
+        verified.setRichTextColor(
+            literal,
+            allowsRichTextImport: ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload),
+            restoringSearchText: restoredText
+        )
         return verified
     }
 

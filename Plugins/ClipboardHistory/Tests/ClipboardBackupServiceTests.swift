@@ -155,6 +155,7 @@ final class ClipboardBackupServiceTests: XCTestCase {
         let record = ClipboardBackupRecord(table: .items, id: current.id, metadata: metadata, payload: encodedPayload)
         var legacyMetadata = try XCTUnwrap(JSONSerialization.jsonObject(with: metadata) as? [String: Any])
         legacyMetadata.removeValue(forKey: "richTextColorVerificationState")
+        legacyMetadata.removeValue(forKey: "richTextColorVerifiedInRepresentationOrder")
         legacyMetadata["hasCheckedRichTextColor"] = true
         legacyMetadata["richTextColorLiteral"] = "#FF6600"
         legacyMetadata["text"] = "#FF6600"
@@ -162,7 +163,8 @@ final class ClipboardBackupServiceTests: XCTestCase {
         legacy.metadata = try JSONSerialization.data(withJSONObject: legacyMetadata)
 
         for merged in [try legacy.merging(record).history, try record.merging(legacy).history] {
-            XCTAssertEqual(merged.richTextColorVerificationState, .verified)
+            XCTAssertEqual(merged.colorVerificationState, .verified)
+            XCTAssertEqual(merged.richTextColorVerificationState?.rawValue, "verified")
             XCTAssertNil(merged.richTextColorLiteral)
             XCTAssertEqual(merged.text, "Design token coral")
         }

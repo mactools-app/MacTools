@@ -113,12 +113,14 @@ struct ClipboardBackupRecord: Codable, Sendable {
             if value.kind == .richText {
                 // A verified negative is a result. Keep the literal and its verification state
                 // together, with the original search summary from the same record.
-                switch (value.richTextColorVerificationState, old.richTextColorVerificationState) {
-                case (.verified, _), (.pending, .pending), (.pending, nil):
+                switch (value.colorVerificationState, old.colorVerificationState) {
+                case (.verified, _), (.legacyVerified, .legacyVerified), (.legacyVerified, .pending),
+                     (.legacyVerified, nil), (.pending, .pending), (.pending, nil):
                     break
-                case (_, .verified), (nil, .pending):
+                case (_, .verified), (.pending, .legacyVerified), (nil, .legacyVerified), (nil, .pending):
                     value.richTextColorLiteral = old.richTextColorLiteral
-                    value.richTextColorVerificationState = old.richTextColorVerificationState
+                    value.colorVerificationState = old.colorVerificationState
+                    value.allowsRichTextImport = old.allowsRichTextImport
                     value.text = old.text
                     value.textCharacterCount = old.textCharacterCount
                     value.textLineCount = old.textLineCount
