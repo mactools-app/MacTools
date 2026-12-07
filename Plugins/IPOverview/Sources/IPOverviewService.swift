@@ -303,6 +303,10 @@ struct IPOverviewService: IPOverviewProviding {
                     if let info = IPOverviewParser.geoInfoFromInternetData(data, ip: ip) {
                         return info
                     }
+                case .ip2location:
+                    if let info = IPOverviewParser.geoInfoFromIP2Location(data, ip: ip) {
+                        return info
+                    }
                 }
             } catch {
                 continue
@@ -579,6 +583,7 @@ enum IPOverviewGeoSource: CaseIterable {
     case ipwhois
     case ipapi
     case internetdata
+    case ip2location
 
     func url(ip: String) -> URL {
         switch self {
@@ -588,6 +593,8 @@ enum IPOverviewGeoSource: CaseIterable {
             return URL(string: "https://ipapi.co/\(ip)/json/")!
         case .internetdata:
             return URL(string: "https://api.internetdata.io/\(ip)")!
+        case .ip2location:
+            return Self.ip2locationURL(ip: ip)
         }
     }
 
@@ -603,7 +610,15 @@ enum IPOverviewGeoSource: CaseIterable {
             return URL(string: "https://ipapi.co/\(ip)/json/")!
         case .internetdata:
             return URL(string: "https://api.internetdata.io/\(ip)")!
+        case .ip2location:
+            return Self.ip2locationURL(ip: ip)
         }
+    }
+
+    private static func ip2locationURL(ip: String) -> URL {
+        var components = URLComponents(string: "https://api.ip2location.io/")!
+        components.queryItems = [URLQueryItem(name: "ip", value: ip)]
+        return components.url!
     }
 }
 
@@ -807,5 +822,45 @@ enum IPOverviewParser {
             isHosting: isHosting,
             source: "internetdata.io"
         )
+    }
+
+    static func geoInfoFromIP2Location(_ data: Data, ip: String) -> IPOverviewGeoInfo? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["error"] == nil,
+              let countryCode = ip2locationValue(object["country_code"]) else {
+            return nil
+        }
+
+        let organization = ip2locationValue(object["as"])
+        let asn = ip2locationValue(object["asn"])
+        return IPOverviewGeoInfo(
+            ip: ip,
+            country: ip2locationValue(object["country_name"]),
+            countryCode: countryCode,
+            region: ip2locationValue(object["region_name"]),
+            city: ip2locationValue(object["city_name"]),
+            isp: nil,
+            organization: organization,
+            asn: asn.map { $0.hasPrefix("AS") ? $0 : "AS\($0)" },
+            timezone: ip2locationValue(object["time_zone"]),
+            networkType: IPOverviewNetworkType.infer(
+                organization: organization,
+                isp: nil,
+                isHosting: nil
+            ),
+            isProxy: nil,
+            isHosting: nil,
+            source: "ip2location.io"
+        )
+    }
+
+    /// IP2Location.io returns "-" (or an empty string) for fields it has no data for.
+    private static func ip2locationValue(_ value: Any?) -> String? {
+        guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              text != "-" else {
+            return nil
+        }
+
+        return text.nilIfEmpty
     }
 }
