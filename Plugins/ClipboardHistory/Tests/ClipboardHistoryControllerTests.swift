@@ -223,6 +223,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
 
         fixture.pasteboard.simulateCopy(payload)
         fixture.controller.processPasteboardChange()
+        await fixture.controller.waitForCaptureProcessingForTesting()
 
         let item = try XCTUnwrap(fixture.controller.items.first)
         XCTAssertEqual(item.payload, payload)
@@ -240,13 +241,19 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         defer { fixture.controller.stop() }
         await waitUntilLoaded(fixture.controller)
 
+        let padding = String(repeating: "x", count: 70 * 1_024)
         let representations: [[ClipboardStoredRepresentation]] = [
             [.init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8))],
             [.init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<b>&#35;FF6600</b>".utf8))],
             [
                 .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<a href='https://example.com'>#FF6600</a>".utf8)),
-                .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("#FF6600".utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("https://example.com".utf8)),
                 .init(typeIdentifier: ClipboardRepresentationType.url, data: Data("https://example.com".utf8)),
+            ],
+            [
+                .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1{\\*\\comment \(padding)}\\b #FF6600}".utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<!--\(padding)--><b>#FF6600</b>".utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data(" ".utf8)),
             ],
         ]
         for (index, representations) in representations.enumerated() {
@@ -276,6 +283,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
 
         let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
             .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 Brand color: \\b #FF6600}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("#FF6600".utf8)),
         ])])
         fixture.pasteboard.simulateCopy(payload)
         fixture.controller.processPasteboardChange()
@@ -287,13 +295,40 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         XCTAssertNil(ClipboardColorValue.literal(for: item))
     }
 
+    func testRichTextWithSeveralPasteboardItemsDoesNotUseSearchTextAsAColor() async throws {
+        let fixture = makeFixture()
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+
+        let payload = ClipboardHistoryPayload(pasteboardItems: [
+            .init(representations: [
+                .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("#FF6600".utf8)),
+            ]),
+            .init(representations: [
+                .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 Additional content}".utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data(" ".utf8)),
+            ]),
+        ])
+        fixture.pasteboard.simulateCopy(payload)
+        fixture.controller.processPasteboardChange()
+        await fixture.controller.waitForCaptureProcessingForTesting()
+
+        let item = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertFalse(ClipboardHistoryContentFilter.color.matches(item))
+        XCTAssertNil(ClipboardColorValue.literal(for: item))
+    }
+
     func testCopyingNewestLegacyRichTextColorUpdatesItsExistingEntry() async throws {
         let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
             .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("#FF6600".utf8)),
         ])])
         let legacyItem = ClipboardHistoryItem(
             id: UUID(), payload: payload, capturedAt: Date(), sourceApplication: nil, isPinned: false, lastUsedAt: nil
         )
+        XCTAssertEqual(legacyItem.text, "#FF6600")
         XCTAssertFalse(ClipboardHistoryContentFilter.color.matches(legacyItem))
         let fixture = makeFixture(initialItems: [legacyItem])
         fixture.controller.start()

@@ -87,7 +87,7 @@ struct ClipboardBackupRecord: Codable, Sendable {
         return record
     }
 
-    /// Equal payloads retain membership, tags, OCR state and the most recent editable metadata.
+    /// Equal payloads retain membership, tags, derived metadata and the most recent editable metadata.
     func merging(_ local: Self) throws -> Self {
         var record = self
         switch table {
@@ -110,6 +110,15 @@ struct ClipboardBackupRecord: Codable, Sendable {
             }
             value.imageSearchText = value.imageSearchText ?? old.imageSearchText
             value.hasCompletedImageTextIndexing = (value.hasCompletedImageTextIndexing ?? false) || (old.hasCompletedImageTextIndexing ?? false)
+            if value.kind == .richText,
+               ClipboardRichTextColorDetection.validatedLiteral(value.richTextColorLiteral) == nil,
+               let color = ClipboardRichTextColorDetection.validatedLiteral(old.richTextColorLiteral) {
+                value.richTextColorLiteral = color
+                value.text = color
+                value.textCharacterCount = color.count
+                value.textLineCount = 1
+                value.isSearchTextTruncated = false
+            }
             record.metadata = try JSONEncoder().encode(value)
         case .saved_items:
             let incoming = try snippet

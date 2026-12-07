@@ -36,8 +36,11 @@ struct ClipboardColorValue: Equatable, Sendable {
     }
 
     static func literal(for item: ClipboardHistoryItem) -> Self? {
-        guard item.kind == .plainText || item.kind == .richText else { return nil }
-        return Self(hex: item.text)
+        switch item.kind {
+        case .plainText: Self(hex: item.text)
+        case .richText: item.richTextColorLiteral.flatMap(Self.init(hex:))
+        default: nil
+        }
     }
 
     static func decodeNative(_ data: Data) -> Self? {

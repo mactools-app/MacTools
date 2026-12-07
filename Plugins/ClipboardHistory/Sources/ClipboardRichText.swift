@@ -59,38 +59,40 @@ enum ClipboardRichText {
 }
 
 enum ClipboardRichTextColorDetection {
-    static func literal(in payload: ClipboardHistoryPayload, importedText: String? = nil) -> String? {
-        guard payload.pasteboardItems.count == 1, payload.kind == .richText,
-              let text = plainText(in: payload) ?? importedText,
-              ClipboardColorValue(hex: text) != nil else { return nil }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func literal(in payload: ClipboardHistoryPayload, formattedText: String?) -> String? {
+        guard payload.pasteboardItems.count == 1, payload.kind == .richText else { return nil }
+        return validatedLiteral(formattedText ?? payload.plainText)
+    }
+
+    static func validatedLiteral(_ text: String?) -> String? {
+        guard let literal = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              ClipboardColorValue(hex: literal) != nil else { return nil }
+        return literal
     }
 
     static func needsImport(_ payload: ClipboardHistoryPayload) -> Bool {
         payload.pasteboardItems.count == 1
             && payload.kind == .richText
-            && payload.byteCount <= ClipboardRichTextPreviewPolicy.maximumFormattedByteCount
             && ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload)
-            && plainText(in: payload) == nil
     }
 
     static func importTextIfNeeded(from payload: ClipboardHistoryPayload) async -> String? {
-        guard !Task.isCancelled, needsImport(payload) else { return nil }
-        let text: String?
-        if payload.representations.contains(where: { $0.typeIdentifier == ClipboardRepresentationType.html }) {
-            // AppKit's HTML importer synchronizes with WebKit on the main thread.
-            text = await MainActor.run {
-                guard !Task.isCancelled else { return nil }
-                return ClipboardRichText.attributedString(for: payload)?.string
+        guard needsImport(payload) else { return nil }
+        for representation in payload.representations {
+            guard !Task.isCancelled else { return nil }
+            let text: String?
+            if representation.typeIdentifier == ClipboardRepresentationType.html {
+                // AppKit's HTML importer synchronizes with WebKit on the main thread.
+                text = await MainActor.run {
+                    guard !Task.isCancelled else { return nil }
+                    return ClipboardRichText.attributedString(for: representation)?.string
+                }
+            } else {
+                text = ClipboardRichText.attributedString(for: representation)?.string
             }
-        } else {
-            text = ClipboardRichText.attributedString(for: payload)?.string
+            if let text { return text }
         }
-        return literal(in: payload, importedText: text)
-    }
-
-    private static func plainText(in payload: ClipboardHistoryPayload) -> String? {
-        payload.plainTexts.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return nil
     }
 }
 

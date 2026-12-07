@@ -109,6 +109,35 @@ final class ClipboardBackupServiceTests: XCTestCase {
         }
     }
 
+    func testMergingOlderBackupPreservesValidatedColorForTheSameRichTextClip() throws {
+        let source = try Fixture(), destination = try Fixture()
+        let id = UUID()
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8)),
+        ])])
+        let legacy = ClipboardHistoryItem(
+            id: id, payload: payload, capturedAt: Date(timeIntervalSince1970: 100),
+            sourceApplication: nil, isPinned: false, lastUsedAt: nil
+        )
+        let captured = ClipboardHistoryItem(
+            id: id, payload: payload, capturedAt: Date(timeIntervalSince1970: 200),
+            sourceApplication: nil, isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#FF6600"
+        )
+        try source.history.save([legacy])
+        try destination.history.save([captured])
+        _ = try source.service.backUp(to: source.archive, password: password, scope: full)
+        let preview = try destination.service.preview(url: source.archive, password: password)
+        try destination.service.commit(preview)
+
+        let stored = try destination.history.load()
+        XCTAssertEqual(stored.map(\.id), [id])
+        let restored = try XCTUnwrap(stored.first)
+        XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(restored))
+        XCTAssertEqual(ClipboardColorValue.literal(for: restored)?.hex, "#FF6600")
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: restored.searchIndex, query: "#FF6600"))
+        XCTAssertEqual(try restored.loadPayload(), payload)
+    }
+
     func testConflictingIDsPreserveBothAndDuplicateSnippetBodiesRemainDistinct() throws {
         let source = try Fixture(), destination = try Fixture()
         let id = UUID()

@@ -1415,7 +1415,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                     $0.isInHistory && !self.pendingDeletedItemIDs.contains($0.id)
                 })
                 let worker = Task.detached(priority: .userInitiated) {
-                    let importedColorLiteral = await ClipboardRichTextColorDetection.importTextIfNeeded(from: payload)
+                    let formattedText = await ClipboardRichTextColorDetection.importTextIfNeeded(from: payload)
                     return ClipboardCapturePolicy.evaluatePayload(
                         payload,
                         sourceApplication: source.application,
@@ -1423,7 +1423,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                         newestItem: newestItem,
                         now: capturedAt,
                         source: source,
-                        importedColorLiteral: importedColorLiteral
+                        formattedText: formattedText
                     )
                 }
                 let decision = await withTaskCancellationHandler {
