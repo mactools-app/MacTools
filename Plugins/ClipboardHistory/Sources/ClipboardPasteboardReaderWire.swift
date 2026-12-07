@@ -9,6 +9,9 @@ struct ClipboardPasteboardReaderRequest: Codable, Sendable {
         case semanticText
         case completeSnapshot
         case verifyHTMLColor
+        case renderHTMLPreview
+
+        var usesHTMLImport: Bool { self == .verifyHTMLColor || self == .renderHTMLPreview }
     }
 
     let kind: Kind
@@ -101,6 +104,8 @@ enum ClipboardPasteboardReaderWire {
     static let maximumTotalRepresentationCount = 4_096
     static let maximumSnapshotPasteboardItemCount = 64
     static let maximumHTMLByteCount = 128 * 1_024
+    static let maximumHTMLPreviewCharacterCount = 12_000
+    static let maximumHTMLPreviewByteCount = 1_024 * 1_024
     static let maximumRequestFrameByteCount = 64 * 1_024
     static let maximumHTMLRequestFrameByteCount = maximumHTMLByteCount + maximumRequestFrameByteCount
     static let ignoredProducerTypes: Set<String> = [
@@ -139,9 +144,12 @@ enum ClipboardPasteboardReaderWire {
     ]
 
     static func read(_ request: ClipboardPasteboardReaderRequest) -> ClipboardPasteboardReaderResponse {
-        if request.kind == .verifyHTMLColor {
+        if request.kind.usesHTMLImport {
             guard let html = request.html, html.count <= maximumHTMLByteCount else { return .status(.oversized) }
             guard let imported = ClipboardHTMLImport.attributedString(from: html) else { return .status(.empty) }
+            if request.kind == .renderHTMLPreview {
+                return htmlPreview(from: imported, maximumByteCount: request.maximumByteCount)
+            }
             let candidate = imported.string.trimmingCharacters(in: .whitespacesAndNewlines)
             return .init(status: .payload, items: [], formattedText: candidate.utf8.count <= 9 ? candidate : nil)
         }
@@ -214,6 +222,28 @@ enum ClipboardPasteboardReaderWire {
         }
         guard !storedItems.isEmpty else { return .status(.empty) }
         return ClipboardPasteboardReaderResponse(status: .payload, items: storedItems, sourceHint: sourceHint)
+    }
+
+    private static func htmlPreview(
+        from imported: NSAttributedString,
+        maximumByteCount: Int
+    ) -> ClipboardPasteboardReaderResponse {
+        if imported.length <= maximumHTMLPreviewCharacterCount,
+           let rendered = try? imported.data(
+            from: NSRange(location: 0, length: imported.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
+           ), rendered.count <= min(maximumByteCount, maximumHTMLPreviewByteCount) {
+            return .init(status: .payload, items: [
+                .init(representations: [.init(typeIdentifier: "com.apple.flat-rtfd", data: rendered)]),
+            ])
+        }
+        // Preserve a short visible fallback even for producers that publish only HTML.
+        let prefix = imported.string.utf16.prefix(maximumHTMLPreviewCharacterCount)
+        let text = String(decoding: prefix, as: UTF16.self)
+        return .init(
+            status: .oversized, items: [],
+            formattedText: imported.length > maximumHTMLPreviewCharacterCount ? text + "…" : text
+        )
     }
 
     private static func readSourceHint(

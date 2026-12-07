@@ -914,16 +914,20 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         refreshSearchIndex()
     }
 
-    mutating func setRichTextColor(
-        _ literal: String?, allowsRichTextImport: Bool, restoringSearchText: String?
-    ) {
+    mutating func repairRichTextSearchSummary(_ originalText: String) {
+        guard needsRichTextSearchSummaryRecovery else { return }
+        text = String(originalText.prefix(Self.maximumSearchableCharacterCount))
+        textCharacterCount = originalText.count
+        textLineCount = Self.lineCount(originalText)
+        isSearchTextTruncated = textCharacterCount > Self.maximumSearchableCharacterCount
+        storedRichTextColorLiteral = nil
+        richTextColorVerificationState = .pending
+        refreshSemanticTraits()
+        refreshSearchIndex()
+    }
+
+    mutating func setRichTextColor(_ literal: String?, allowsRichTextImport: Bool) {
         guard kind == .richText else { return }
-        if let restoringSearchText {
-            text = String(restoringSearchText.prefix(Self.maximumSearchableCharacterCount))
-            textCharacterCount = restoringSearchText.count
-            textLineCount = Self.lineCount(restoringSearchText)
-            isSearchTextTruncated = textCharacterCount > Self.maximumSearchableCharacterCount
-        }
         storedRichTextColorLiteral = ClipboardRichTextColorDetection.validatedLiteral(literal)
         richTextColorVerificationState = .verified
         self.allowsRichTextImport = allowsRichTextImport
@@ -931,16 +935,18 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         refreshSearchIndex()
     }
 
-    mutating func applyRichTextColorMetadata(from verifiedItem: Self) {
-        guard !hasCheckedRichTextColor, verifiedItem.hasCheckedRichTextColor,
-              payloadDigest == verifiedItem.payloadDigest else { return }
-        text = verifiedItem.text
-        textCharacterCount = verifiedItem.textCharacterCount
-        textLineCount = verifiedItem.textLineCount
-        isSearchTextTruncated = verifiedItem.isSearchTextTruncated
-        storedRichTextColorLiteral = verifiedItem.richTextColorLiteral
-        richTextColorVerificationState = verifiedItem.richTextColorVerificationState
-        allowsRichTextImport = verifiedItem.allowsRichTextImport
+    mutating func applyRichTextColorMetadata(from updatedItem: Self) {
+        guard !hasCheckedRichTextColor, payloadDigest == updatedItem.payloadDigest,
+              updatedItem.hasCheckedRichTextColor
+                || (needsRichTextSearchSummaryRecovery && updatedItem.richTextColorVerificationState == .pending)
+        else { return }
+        text = updatedItem.text
+        textCharacterCount = updatedItem.textCharacterCount
+        textLineCount = updatedItem.textLineCount
+        isSearchTextTruncated = updatedItem.isSearchTextTruncated
+        storedRichTextColorLiteral = updatedItem.richTextColorLiteral
+        richTextColorVerificationState = updatedItem.richTextColorVerificationState
+        allowsRichTextImport = updatedItem.allowsRichTextImport
         refreshSemanticTraits()
         refreshSearchIndex()
     }

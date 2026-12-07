@@ -79,6 +79,67 @@ final class ClipboardRichTextPreviewCacheTests: XCTestCase {
         XCTAssertTrue(isSimplified)
     }
 
+    func testHTMLPreviewHelperRetainsLinksAndFallsBackForOversizedFormattedOutput() async throws {
+        let helperURL = try XCTUnwrap(ClipboardPasteboardReaderProcessTests.helperURL)
+        let reader = ClipboardPasteboardReaderProcess.htmlPreviewReader { helperURL }
+        defer { reader.stopImmediately() }
+        let cache = ClipboardRichTextPreviewCache(htmlReader: reader)
+        let link = "https://example.com/"
+        let linkedHTML = htmlItem("<a href=\"\(link)\">Linked title</a>", fallback: "Plain alternative")
+        guard case let .formatted(document) = await cache.preview(for: linkedHTML) else {
+            return XCTFail("Expected the rendered HTML preview")
+        }
+        let rendered = document.text(for: .light)
+        XCTAssertEqual(String(rendered.characters).trimmingCharacters(in: .whitespacesAndNewlines), "Linked title")
+        XCTAssertTrue(rendered.runs.contains { $0.link?.absoluteString == link })
+
+        let rows = String(repeating: "<tr><td>Ordinary text</td><td>Another entry</td></tr>", count: 2_200)
+        let alternate = ClipboardStoredRepresentation(
+            typeIdentifier: ClipboardRepresentationType.rtf,
+            data: Data(("{\\rtf1 " + String(repeating: "Large alternate", count: 10_000) + "}").utf8)
+        )
+        let table = htmlItem("<table>\(rows)</table>", fallback: "Table alternative", alternate: alternate)
+        guard case let .plainText(text, isSimplified: true) = await cache.preview(for: table) else {
+            return XCTFail("Expected the simplified table preview")
+        }
+        XCTAssertEqual(text, "Table alternative")
+        let launchCount = await reader.launchCountForTesting
+        XCTAssertEqual(launchCount, 1)
+    }
+
+    func testPreviewSwatchIsSuppressedWhenSimplifiedTextShowsADifferentHex() async throws {
+        let actualColor = try XCTUnwrap(ClipboardColorValue(hex: "#FF6600"))
+        let rtf = "{\\rtf1 #FF6600" + String(repeating: "\\par ", count: 12_001) + "}"
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data(rtf.utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("#1499C3".utf8)),
+        ])])
+        let selected = ClipboardHistoryItem(
+            id: UUID(), payload: payload, capturedAt: .now, sourceApplication: nil, isPinned: false,
+            lastUsedAt: nil, richTextColorLiteral: "#FF6600", richTextColorVerificationState: .verified
+        )
+        let result = await ClipboardRichTextPreviewCache().preview(for: selected)
+        guard case let .plainText(text, isSimplified: true) = result else {
+            return XCTFail("Expected the plain-text alternative")
+        }
+        XCTAssertEqual(text, "#1499C3")
+        XCTAssertFalse(result.showsSwatch(actualColor))
+    }
+
+    private func htmlItem(
+        _ html: String, fallback: String, alternate: ClipboardStoredRepresentation? = nil
+    ) -> ClipboardHistoryItem {
+        var formats = [
+            ClipboardStoredRepresentation(typeIdentifier: ClipboardRepresentationType.html, data: Data(html.utf8)),
+            ClipboardStoredRepresentation(typeIdentifier: ClipboardRepresentationType.plainText, data: Data(fallback.utf8)),
+        ]
+        if let alternate { formats.append(alternate) }
+        return ClipboardHistoryItem(
+            id: UUID(), payload: .init(pasteboardItems: [.init(representations: formats)]),
+            capturedAt: .now, sourceApplication: nil, isPinned: false, lastUsedAt: nil
+        )
+    }
+
     private func item(_ text: String, id: UUID = UUID()) -> ClipboardHistoryItem {
         ClipboardHistoryItem(id: id, text: text, capturedAt: .now,
             sourceApplication: nil, isPinned: false, lastUsedAt: nil)

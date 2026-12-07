@@ -320,25 +320,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
     }
 
     func testHTMLColorVerificationRetriesOnceAfterHelperTimeoutWithoutRecopy() async throws {
-        let helperURL = try XCTUnwrap(ClipboardPasteboardReaderProcessTests.helperURL)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let launcher = directory.appendingPathComponent("clipboard-reader")
-        let marker = directory.appendingPathComponent("first-launch")
-        let source = """
-            #!/bin/sh
-            if [ ! -f "$2" ]; then
-                touch "$2"
-                exec /bin/sleep 15
-            fi
-            exec "$1" --verify-html-colors
-            """
-        try source.write(to: launcher, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
-        let reader = ClipboardPasteboardReaderProcess(
-            helperURL: { launcher }, helperArguments: [helperURL.path, marker.path], requestTimeout: .seconds(2)
-        )
+        let reader = try makeHTMLReader(failingFirstLaunches: 1)
         let fixture = makeFixture(htmlColorReader: reader)
         fixture.controller.start()
         defer { fixture.controller.stop() }
@@ -360,6 +342,82 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         XCTAssertTrue(ClipboardHistorySearch.matches(index: verified.searchIndex, query: "#ABCDEF"))
         let launchCount = await reader.launchCountForTesting
         XCTAssertEqual(launchCount, 2)
+    }
+
+    func testDraftSearchTextIsPersistedBeforeHelperRecoveryAndItsColorRetries() async throws {
+        let reader = try makeHTMLReader(failingFirstLaunches: 2)
+        let sourceText = "Design token coral"
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<b>#FF6600</b>".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data(sourceText.utf8)),
+        ])])
+        let draft = ClipboardHistoryItem(
+            id: UUID(), text: "#FF6600", capturedAt: .now, sourceApplication: nil,
+            kind: .richText, payloadByteCount: payload.byteCount, filterContentKinds: payload.filterContentKinds,
+            fileURLs: [], representationTypeIdentifiers: payload.metadataRepresentationTypeIdentifiers,
+            payloadDigest: ClipboardHistoryItem.digest(payload), allowsRichTextImport: true,
+            textCharacterCount: 7, textLineCount: 1, isSearchTextTruncated: false, isPinned: false,
+            lastUsedAt: nil, imageSearchText: nil, hasCompletedImageTextIndexing: false,
+            richTextColorLiteral: "#FF6600", payloadLoader: { payload }
+        )
+        let fixture = makeFixture(initialItems: [draft], htmlColorReader: reader)
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+
+        let repaired = await waitUntil {
+            fixture.persistence.savedItems.first?.text == sourceText
+        }
+        XCTAssertTrue(repaired)
+        XCTAssertFalse(try XCTUnwrap(fixture.controller.items.first).hasCheckedRichTextColor)
+
+        await fixture.controller.waitForRichTextColorVerificationForTesting()
+        let afterFailure = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertEqual(afterFailure.richTextColorVerificationState, .pending)
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: afterFailure.searchIndex, query: sourceText))
+        let failedLaunches = await reader.launchCountForTesting
+        XCTAssertEqual(failedLaunches, 2)
+
+        fixture.pasteboard.simulateCopy(ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<b>#00BBAA</b>".utf8)),
+        ])]))
+        fixture.controller.processPasteboardChange()
+        await fixture.controller.waitForRichTextColorVerificationForTesting()
+
+        XCTAssertEqual(fixture.controller.items.first?.richTextColorLiteral, "#00BBAA")
+        let recovered = try XCTUnwrap(fixture.controller.items.first { $0.id == draft.id })
+        XCTAssertEqual(recovered.richTextColorLiteral, "#FF6600")
+        XCTAssertEqual(recovered.text, sourceText)
+        XCTAssertEqual(try recovered.loadPayload(), payload)
+        let totalLaunches = await reader.launchCountForTesting
+        XCTAssertEqual(totalLaunches, 3)
+    }
+
+    private func makeHTMLReader(failingFirstLaunches failedLaunches: Int) throws -> ClipboardPasteboardReaderProcess {
+        let helperURL = try XCTUnwrap(ClipboardPasteboardReaderProcessTests.helperURL)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let launcher = directory.appendingPathComponent("clipboard-reader")
+        let counterFile = directory.appendingPathComponent("failed-launches")
+        let source = """
+            #!/bin/sh
+            count=0
+            if [ -f "$2" ]; then
+                read -r count < "$2"
+            fi
+            if [ "$count" -lt "$3" ]; then
+                printf '%s\\n' "$((count + 1))" > "$2"
+                exec /bin/sleep 15
+            fi
+            exec "$1" --verify-html-colors
+            """
+        try source.write(to: launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
+        return ClipboardPasteboardReaderProcess(
+            helperURL: { launcher }, helperArguments: [helperURL.path, counterFile.path, String(failedLaunches)],
+            requestTimeout: .seconds(2)
+        )
     }
 
     func testRichTextWithEmbeddedHexRemainsAFormattedDocument() async throws {

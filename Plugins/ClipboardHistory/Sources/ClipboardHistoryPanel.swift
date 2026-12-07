@@ -2374,7 +2374,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
     private var positionSaveTask: Task<Void, Never>?
     private let previewCache = ClipboardEmbeddedPreviewCache()
     private let rowThumbnailCache = ClipboardEmbeddedPreviewCache.rowThumbnails()
-    private let richTextPreviewCache = ClipboardRichTextPreviewCache()
+    private let richTextPreviewCache: ClipboardRichTextPreviewCache
     private var itemSubscriptions = Set<AnyCancellable>()
     private var keyMonitor: Any?
     private var needsFilterRefreshOnActivation = false
@@ -2413,6 +2413,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         self.savedLibraryController = savedLibraryController
         self.itemShortcutStore = itemShortcutStore
         self.previewPasteboard = previewPasteboard
+        self.richTextPreviewCache = ClipboardRichTextPreviewCache(htmlReader: previewPasteboard.htmlPreviewReader)
         self.localization = localization
         self.onIgnoreNextCopy = onIgnoreNextCopy
         self.onManualClipboardWrite = onManualClipboardWrite
@@ -2625,6 +2626,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
 
     private func updatePreviewVisibility(_ showsPreview: Bool) {
         if !showsPreview {
+            previewPasteboard.htmlPreviewReader?.stopImmediately()
             previewCache.cancelPendingLoads()
             richTextPreviewCache.invalidatePendingLoad()
         }
@@ -2719,6 +2721,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         savePendingPanelPosition()
         model.cancelPresentationPreparation()
         model.resetPreviewPresentation()
+        previewPasteboard.htmlPreviewReader?.stopImmediately()
         if discardsPreviews {
             previewCache.removeAll()
             rowThumbnailCache.removeAll()
@@ -2747,6 +2750,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         windowSnapCoordinator.cancelDragging()
         savePendingPanelPosition()
         model.resetPreviewPresentation()
+        previewPasteboard.htmlPreviewReader?.stopImmediately()
         previewCache.cancelPendingLoads()
         rowThumbnailCache.cancelPendingLoads()
         richTextPreviewCache.invalidatePendingLoad()
@@ -3851,7 +3855,7 @@ struct ClipboardRichTextPreviewView: View {
     var isActive = true
     var availableWidth: CGFloat = 0
     @State private var retryID: UInt = 0
-    @State private var preview: ClipboardRichTextPreviewResult?
+    @State private var loadedPreview: (key: ClipboardRichTextPreviewKey, result: ClipboardRichTextPreviewResult)?
     @Environment(\.colorScheme) private var appColorScheme
     @State private var canvasSelection = ClipboardRichTextCanvasSelection()
 
@@ -3859,8 +3863,16 @@ struct ClipboardRichTextPreviewView: View {
         canvasSelection.resolved(for: ClipboardRichTextCanvas(colorScheme: appColorScheme))
     }
 
+    private var preview: ClipboardRichTextPreviewResult? {
+        guard let loadedPreview, loadedPreview.key == ClipboardRichTextPreviewKey(item) else { return nil }
+        return loadedPreview.result
+    }
+
     var body: some View {
-        let color = ClipboardColorValue.literal(for: item)
+        let key = ClipboardRichTextPreviewKey(item)
+        let color = ClipboardColorValue.literal(for: item).flatMap { color in
+            preview?.showsSwatch(color) == true ? color : nil
+        }
         let isBesideText = color != nil && availableWidth >= Self.minimumSideBySideWidth
         let layout = isBesideText
             ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
@@ -3880,24 +3892,24 @@ struct ClipboardRichTextPreviewView: View {
         }
         .onChange(of: item.id) { _, _ in canvasSelection = ClipboardRichTextCanvasSelection() }
         .onChange(of: resetID) { _, _ in canvasSelection = ClipboardRichTextCanvasSelection() }
-        .task(id: ClipboardPreviewRequestID(key: ClipboardEmbeddedPreviewKey(item), retry: retryID,
+        .task(id: ClipboardPreviewRequestID(key: key, retry: retryID,
                                             presentation: resetID, isActive: isActive)) {
-            preview = nil
+            loadedPreview = nil
             guard isActive else { return }
             if let cached = cache?.cachedPreview(for: item) {
-                preview = cached
+                loadedPreview = (key, cached)
                 return
             }
             guard await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
             let fallbackText = item.previewFallbackText
-            let loadedPreview: ClipboardRichTextPreviewResult
+            let result: ClipboardRichTextPreviewResult
             if let cache {
-                loadedPreview = await cache.preview(for: item)
+                result = await cache.preview(for: item)
             } else {
-                loadedPreview = await ClipboardRichTextPreviewLoader.load(for: item, fallbackText: fallbackText)
+                result = await ClipboardRichTextPreviewLoader.load(for: item, fallbackText: fallbackText)
             }
             guard !Task.isCancelled else { return }
-            preview = loadedPreview
+            loadedPreview = (key, result)
         }
     }
 
@@ -4213,7 +4225,7 @@ struct ClipboardHistoryPanelView: View {
         previewPasteboard: any ClipboardPasteboardAccess,
         previewCache: ClipboardEmbeddedPreviewCache = ClipboardEmbeddedPreviewCache(),
         rowThumbnailCache: ClipboardEmbeddedPreviewCache = .rowThumbnails(),
-        richTextPreviewCache: ClipboardRichTextPreviewCache = ClipboardRichTextPreviewCache(),
+        richTextPreviewCache: ClipboardRichTextPreviewCache? = nil,
         onCopyAndClose: @escaping (UUID) -> Void,
         onPasteAndClose: @escaping (UUID, Bool) -> Void,
         onIgnoreNextCopy: @escaping () -> Void,
@@ -4255,7 +4267,7 @@ struct ClipboardHistoryPanelView: View {
         self.previewPasteboard = previewPasteboard
         self.previewCache = previewCache
         self.rowThumbnailCache = rowThumbnailCache
-        self.richTextPreviewCache = richTextPreviewCache
+        self.richTextPreviewCache = richTextPreviewCache ?? ClipboardRichTextPreviewCache(htmlReader: previewPasteboard.htmlPreviewReader)
         self.onCopyAndClose = onCopyAndClose
         self.onPasteAndClose = onPasteAndClose
         self.onIgnoreNextCopy = onIgnoreNextCopy

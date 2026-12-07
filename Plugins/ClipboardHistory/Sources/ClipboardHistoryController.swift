@@ -37,6 +37,7 @@ final class SystemClipboardCopyEventMonitor: ClipboardCopyEventMonitoring {
 @MainActor
 protocol ClipboardPasteboardAccess: AnyObject {
     nonisolated var htmlColorReader: ClipboardPasteboardReaderProcess? { get }
+    nonisolated var htmlPreviewReader: ClipboardPasteboardReaderProcess? { get }
     var changeCount: Int { get }
     var captureComplexityIsWithinLimits: Bool { get }
     var requiresAsynchronousPayloadRead: Bool { get }
@@ -82,6 +83,7 @@ struct ClipboardPasteboardCaptureReadResult: Sendable {
 
 extension ClipboardPasteboardAccess {
     nonisolated var htmlColorReader: ClipboardPasteboardReaderProcess? { nil }
+    nonisolated var htmlPreviewReader: ClipboardPasteboardReaderProcess? { nil }
     var captureComplexityIsWithinLimits: Bool { true }
     var requiresAsynchronousPayloadRead: Bool { false }
     func readPlainText() -> String? { nil }
@@ -160,6 +162,7 @@ final class GeneralClipboardPasteboard: ClipboardPasteboardAccess {
     private nonisolated let pasteboardName: NSPasteboard.Name
     private nonisolated let payloadReader: ClipboardPasteboardReaderProcess
     nonisolated let htmlColorReader: ClipboardPasteboardReaderProcess?
+    nonisolated let htmlPreviewReader: ClipboardPasteboardReaderProcess?
 
     nonisolated var payloadReaderForTesting: ClipboardPasteboardReaderProcess { payloadReader }
 
@@ -180,6 +183,7 @@ final class GeneralClipboardPasteboard: ClipboardPasteboardAccess {
         self.payloadReader = payloadReader ?? ClipboardPasteboardReaderProcess(helperURL: helperURL)
         // HTML import must not hold up pasteboard snapshots or reads for other actions.
         self.htmlColorReader = .htmlColorReader(helperURL: helperURL)
+        self.htmlPreviewReader = .htmlPreviewReader(helperURL: helperURL)
     }
 
     var changeCount: Int { pasteboard.changeCount }
@@ -788,7 +792,17 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
     private var retentionTimer: Timer?
     private var loadTask: Task<Void, Never>?
     private var richTextColorVerificationTask: Task<Void, Never>?
-    private var pendingRichTextColorItemIDs = Set<UUID>()
+    private enum RichTextColorWork: Equatable {
+        case queued
+        case waitingForHTMLHelper
+        case retryAfterRecovery
+    }
+    private enum RichTextColorOutcome: Sendable {
+        case unchecked
+        case waitForHTMLHelper
+        case verified(ClipboardHistoryItem, htmlHelperResponded: Bool)
+    }
+    private var richTextColorWork: [UUID: RichTextColorWork] = [:]
     private var imageIndexingTask: Task<Void, Never>?
     private var imageIndexBatchContinuationTask: Task<Void, Never>?
     private var continuesBackgroundImageIndexing = false
@@ -1035,6 +1049,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         loadTask?.cancel()
         loadTask = nil
         cancelRichTextColorVerification()
+        pasteboard.htmlPreviewReader?.stopImmediately()
         cancelPendingCaptureProcessing()
         cancelPendingPasteboardPayloadRead()
         cancelImageIndexing()
@@ -2072,79 +2087,117 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
     }
 
     private func enqueueRichTextColorVerification(for candidates: [ClipboardHistoryItem]) {
-        pendingRichTextColorItemIDs.formUnion(
-            candidates.lazy.filter(\.needsRichTextColorVerification).map(\.id)
-        )
+        for item in candidates where item.needsRichTextColorVerification {
+            if richTextColorWork[item.id] == nil || richTextColorWork[item.id] == .waitingForHTMLHelper {
+                richTextColorWork[item.id] = .queued
+            }
+        }
         startNextRichTextColorVerification()
     }
 
     private func startNextRichTextColorVerification() {
-        guard richTextColorVerificationTask == nil, !pendingRichTextColorItemIDs.isEmpty,
+        guard richTextColorVerificationTask == nil,
+              richTextColorWork.values.contains(where: { $0 != .waitingForHTMLHelper }),
               isLoaded, !isMutatingItems, errorMessage == nil else { return }
         // Prefer the newest surviving capture over older items queued at startup.
         guard let item = items.first(where: {
-            pendingRichTextColorItemIDs.contains($0.id) && $0.needsRichTextColorVerification
+            guard let work = richTextColorWork[$0.id] else { return false }
+            return work != .waitingForHTMLHelper && $0.needsRichTextColorVerification
         }) else {
-            pendingRichTextColorItemIDs.removeAll()
+            let liveIDs = Set(items.map(\.id))
+            richTextColorWork = richTextColorWork.filter { $0.value == .waitingForHTMLHelper && liveIDs.contains($0.key) }
             return
         }
         let htmlReader = pasteboard.htmlColorReader
+        let canRetryImmediately = richTextColorWork[item.id] == .queued
         richTextColorVerificationTask = Task(priority: .utility) { [weak self] in
-            let verified = await Self.verifyRichTextColor(for: item, htmlReader: htmlReader) { @MainActor [weak self] in
+            let outcome = await Self.verifyRichTextColor(for: item, htmlReader: htmlReader) { @MainActor [weak self] repaired in
+                guard !Task.isCancelled, let self else { return }
+                self.publishRichTextColorMetadata(repaired)
+            } canRetry: { @MainActor [weak self] in
+                guard canRetryImmediately else { return false }
                 guard let self, self.isLoaded, !self.isMutatingItems, self.errorMessage == nil else { return false }
                 return self.items.contains {
                     $0.id == item.id && $0.payloadDigest == item.payloadDigest && $0.needsRichTextColorVerification
                 }
             }
             guard !Task.isCancelled else { return }
-            self?.finishRichTextColorVerification(id: item.id, verified: verified)
+            self?.finishRichTextColorVerification(id: item.id, outcome: outcome)
         }
     }
 
     private nonisolated static func verifyRichTextColor(
         for item: ClipboardHistoryItem,
         htmlReader: ClipboardPasteboardReaderProcess?,
+        didRepairSummary: @MainActor @Sendable (ClipboardHistoryItem) -> Void,
         canRetry: @MainActor @Sendable () -> Bool
-    ) async -> ClipboardHistoryItem? {
-        guard !Task.isCancelled, let payload = try? await item.loadPayloadAsync() else { return nil }
+    ) async -> RichTextColorOutcome {
+        guard !Task.isCancelled, let payload = try? await item.loadPayloadAsync(),
+              !Task.isCancelled else { return .unchecked }
         defer { item.discardCachedPayloadIfReloadable() }
+        var verified = item
+        if verified.needsRichTextSearchSummaryRecovery {
+            verified.repairRichTextSearchSummary(payload.searchableText)
+            await didRepairSummary(verified)
+        }
         var verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
-        if verification == .retryableFailure {
+        if verification == .retryableFailure, await canRetry() {
             do { try await Task.sleep(for: .milliseconds(250)) }
-            catch { return nil }
-            guard await canRetry() else { return nil }
+            catch { return .unchecked }
+            guard await canRetry() else { return .unchecked }
             verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
         }
-        guard case let .checked(literal) = verification else { return nil }
-        // An earlier draft overwrote this summary. Its stored literal is only a migration hint.
-        let restoredText = item.needsRichTextSearchSummaryRecovery ? payload.searchableText : nil
-        var verified = item
+        if verification == .retryableFailure { return .waitForHTMLHelper }
+        guard case let .checked(literal, helperResponded) = verification else { return .unchecked }
         verified.setRichTextColor(
             literal,
-            allowsRichTextImport: ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload),
-            restoringSearchText: restoredText
+            allowsRichTextImport: ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload)
         )
-        return verified
+        return .verified(verified, htmlHelperResponded: helperResponded)
     }
 
-    private func finishRichTextColorVerification(id: UUID, verified: ClipboardHistoryItem?) {
+    private func finishRichTextColorVerification(id: UUID, outcome: RichTextColorOutcome) {
         richTextColorVerificationTask = nil
-        pendingRichTextColorItemIDs.remove(id)
+        let work = richTextColorWork.removeValue(forKey: id)
         defer { startNextRichTextColorVerification() }
-        guard !isMutatingItems, errorMessage == nil, let verified,
-              let index = items.firstIndex(where: { $0.id == id && $0.payloadDigest == verified.payloadDigest }),
+        guard !isMutatingItems, errorMessage == nil else { return }
+        switch outcome {
+        case .unchecked:
+            break
+        case .waitForHTMLHelper:
+            if work == .queued, items.contains(where: { $0.id == id && $0.needsRichTextColorVerification }) {
+                let liveIDs = Set(items.map(\.id))
+                richTextColorWork = richTextColorWork.filter { liveIDs.contains($0.key) }
+                richTextColorWork[id] = .waitingForHTMLHelper
+            }
+        case let .verified(verified, helperResponded):
+            if helperResponded {
+                // A healthy response wakes deferred entries once. Failed recovery
+                // attempts leave the queue, so a bad clip cannot start a retry loop.
+                for (itemID, work) in richTextColorWork where work == .waitingForHTMLHelper {
+                    richTextColorWork[itemID] = .retryAfterRecovery
+                }
+            }
+            publishRichTextColorMetadata(verified)
+        }
+    }
+
+    private func publishRichTextColorMetadata(_ metadata: ClipboardHistoryItem) {
+        guard isLoaded, !isMutatingItems, errorMessage == nil,
+              let index = items.firstIndex(where: { $0.id == metadata.id && $0.payloadDigest == metadata.payloadDigest }),
               items[index].needsRichTextColorVerification else { return }
         var updated = items
-        updated[index].applyRichTextColorMetadata(from: verified)
-        publishItems(updated, changedIDs: [id])
-        persistCurrentItems(changedIDs: [id])
+        updated[index].applyRichTextColorMetadata(from: metadata)
+        guard updated[index] != items[index] else { return }
+        publishItems(updated, changedIDs: [metadata.id])
+        persistCurrentItems(changedIDs: [metadata.id])
         notifyChanged(reschedulesRetention: false)
     }
 
     private func cancelRichTextColorVerification() {
         richTextColorVerificationTask?.cancel()
         richTextColorVerificationTask = nil
-        pendingRichTextColorItemIDs.removeAll()
+        richTextColorWork.removeAll()
         pasteboard.htmlColorReader?.stopImmediately()
     }
 

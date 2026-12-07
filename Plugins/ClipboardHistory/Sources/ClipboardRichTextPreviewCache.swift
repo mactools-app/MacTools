@@ -1,5 +1,15 @@
 import Foundation
 
+struct ClipboardRichTextPreviewKey: Hashable {
+    let item: ClipboardEmbeddedPreviewKey
+    let fallbackText: String
+
+    init(_ item: ClipboardHistoryItem) {
+        self.item = ClipboardEmbeddedPreviewKey(item)
+        fallbackText = item.previewFallbackText
+    }
+}
+
 /// Reuses a few bounded previews, including their prepared light and dark colors.
 /// Never retains source payloads or failed reads, so Retry always attempts a fresh import.
 @MainActor
@@ -11,17 +21,21 @@ final class ClipboardRichTextPreviewCache {
 
     private let maximumCount: Int
     private let loader: (ClipboardHistoryItem) async -> ClipboardRichTextPreviewResult
-    private var entries: [ClipboardEmbeddedPreviewKey: Entry] = [:]
+    private var entries: [ClipboardRichTextPreviewKey: Entry] = [:]
     private var access: UInt64 = 0
-    private var pendingKey: ClipboardEmbeddedPreviewKey?
+    private var pendingKey: ClipboardRichTextPreviewKey?
     private var generation: UInt64 = 0
     private var memoryPressureSource: DispatchSourceMemoryPressure?
 
-    init(maximumCount: Int = 4, loader: @escaping (ClipboardHistoryItem) async -> ClipboardRichTextPreviewResult = {
-        await ClipboardRichTextPreviewLoader.load(for: $0, fallbackText: $0.previewFallbackText)
-    }) {
+    init(
+        maximumCount: Int = 4,
+        htmlReader: ClipboardPasteboardReaderProcess? = nil,
+        loader: ((ClipboardHistoryItem) async -> ClipboardRichTextPreviewResult)? = nil
+    ) {
         self.maximumCount = max(0, maximumCount)
-        self.loader = loader
+        self.loader = loader ?? {
+            await ClipboardRichTextPreviewLoader.load(for: $0, fallbackText: $0.previewFallbackText, htmlReader: htmlReader)
+        }
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
             Task { @MainActor [weak self] in self?.removeAll() }
@@ -33,7 +47,7 @@ final class ClipboardRichTextPreviewCache {
     deinit { memoryPressureSource?.cancel() }
 
     func cachedPreview(for item: ClipboardHistoryItem) -> ClipboardRichTextPreviewResult? {
-        let key = ClipboardEmbeddedPreviewKey(item)
+        let key = ClipboardRichTextPreviewKey(item)
         guard var entry = entries[key] else { return nil }
         access &+= 1
         entry.access = access
@@ -45,7 +59,7 @@ final class ClipboardRichTextPreviewCache {
         guard !Task.isCancelled else { return .unavailable }
         invalidatePendingLoad()
         if let cached = cachedPreview(for: item) { return cached }
-        let key = ClipboardEmbeddedPreviewKey(item)
+        let key = ClipboardRichTextPreviewKey(item)
         let request = generation
         pendingKey = key
         let loaded = await loader(item)
@@ -59,8 +73,8 @@ final class ClipboardRichTextPreviewCache {
     }
 
     func retain(where isValid: (ClipboardEmbeddedPreviewKey) -> Bool) {
-        entries = entries.filter { isValid($0.key) }
-        if let pendingKey, !isValid(pendingKey) { invalidatePendingLoad() }
+        entries = entries.filter { isValid($0.key.item) }
+        if let pendingKey, !isValid(pendingKey.item) { invalidatePendingLoad() }
     }
 
     func invalidatePendingLoad() {
@@ -73,10 +87,10 @@ final class ClipboardRichTextPreviewCache {
         entries.removeAll()
     }
 
-    private func insert(_ result: ClipboardRichTextPreviewResult, for key: ClipboardEmbeddedPreviewKey) {
+    private func insert(_ result: ClipboardRichTextPreviewResult, for key: ClipboardRichTextPreviewKey) {
         guard maximumCount > 0 else { return }
         // Each imported document is already bounded by the rich-text preview policy.
-        entries = entries.filter { $0.key.itemID != key.itemID }
+        entries = entries.filter { $0.key.item.itemID != key.item.itemID }
         if entries.count >= maximumCount,
            let oldest = entries.min(by: { $0.value.access < $1.value.access })?.key {
             entries.removeValue(forKey: oldest)

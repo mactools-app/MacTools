@@ -77,6 +77,10 @@ actor ClipboardPasteboardReaderProcess {
         Self(helperURL: helperURL, helperArguments: ["--verify-html-colors"], requestTimeout: .seconds(2))
     }
 
+    static func htmlPreviewReader(helperURL: @escaping @Sendable () -> URL?) -> Self {
+        Self(helperURL: helperURL, helperArguments: ["--render-html-preview"], requestTimeout: .seconds(2))
+    }
+
     func read(_ request: ClipboardPasteboardReaderRequest) async throws -> ClipboardPasteboardReaderResponse {
         let operationGeneration = terminationHandle.launchGeneration()
         await acquireRequestSlot()

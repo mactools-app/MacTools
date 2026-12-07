@@ -179,7 +179,8 @@ if let pasteboardNameValue = argumentValue(after: "--large-data-owner"),
     exit(0)
 }
 
-let readsHTMLColors = CommandLine.arguments.contains("--verify-html-colors")
+let importsHTML = CommandLine.arguments.contains("--verify-html-colors")
+    || CommandLine.arguments.contains("--render-html-preview")
 let defaultMemoryHeadroom = UInt64(384 * 1_024 * 1_024)
 let memoryHeadroom = argumentValue(after: "--memory-headroom-byte-count")
     .flatMap(UInt64.init) ?? defaultMemoryHeadroom
@@ -187,7 +188,7 @@ let memoryHeadroom = argumentValue(after: "--memory-headroom-byte-count")
 // its resident memory watchdog, request size, and the parent's request deadline.
 guard memoryHeadroom >= 8 * 1_024 * 1_024,
       memoryHeadroom <= 1_024 * 1_024 * 1_024,
-      readsHTMLColors || installAddressSpaceGrowthLimit(additionalByteCount: memoryHeadroom),
+      importsHTML || installAddressSpaceGrowthLimit(additionalByteCount: memoryHeadroom),
       let maximumPhysicalFootprint = maximumResidentMemoryFootprint(
           additionalByteCount: memoryHeadroom
       ) else {
@@ -226,7 +227,7 @@ while maximumRequests.map({ completedRequestCount < $0 }) ?? true {
     do {
         let requestData = try ClipboardPasteboardReaderWire.readFrame(
             from: input,
-            maximumByteCount: readsHTMLColors
+            maximumByteCount: importsHTML
                 ? ClipboardPasteboardReaderWire.maximumHTMLRequestFrameByteCount
                 : ClipboardPasteboardReaderWire.maximumRequestFrameByteCount
         )
@@ -234,7 +235,7 @@ while maximumRequests.map({ completedRequestCount < $0 }) ?? true {
             ClipboardPasteboardReaderRequest.self,
             from: requestData
         )
-        guard readsHTMLColors == (request.kind == .verifyHTMLColor) else { break }
+        guard importsHTML == request.kind.usesHTMLImport else { break }
         let watchdog = ResidentMemoryWatchdog(
             maximumPhysicalFootprint: maximumPhysicalFootprint,
             stateFilePath: watchdogStateFilePath
