@@ -170,6 +170,42 @@ final class ClipboardBackupServiceTests: XCTestCase {
         }
     }
 
+    func testDraftBackupMergeAndExportKeepTheLegacyPlainTextFlagCorrect() throws {
+        let source = try Fixture(), destination = try Fixture()
+        let oversizedHTML = "<b>#ABCDEF</b><!--" + String(repeating: "x", count: 128 * 1_024) + "-->"
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 #ABCDEF}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.html, data: Data(oversizedHTML.utf8)),
+        ])])
+        let item = ClipboardHistoryItem(id: UUID(), payload: payload, capturedAt: .now,
+            sourceApplication: nil, isPinned: false, lastUsedAt: nil,
+            richTextColorLiteral: "#ABCDEF", richTextColorVerificationState: .verified)
+        var draft = ClipboardBackupRecord.History(item: item)
+        draft.allowsRichTextImport = true
+        draft.allowsPreferredRichTextImport = nil
+        let encodedPayload = PropertyListEncoder()
+        encodedPayload.outputFormat = .binary
+        let writer = try ClipboardBackupArchive.Writer(url: source.archive, password: password)
+        try writer.append(.init(table: .items, id: item.id, metadata: JSONEncoder().encode(draft),
+            payload: encodedPayload.encode(payload)))
+        try writer.finish(.init(scope: full, records: 1, history: 1, payloadBytes: Int64(payload.byteCount)))
+        try destination.history.save([item])
+
+        let preview = try destination.service.preview(url: source.archive, password: password)
+        try destination.service.commit(preview)
+        let key = SymmetricKey(data: try XCTUnwrap(destination.keyStore.currentKey))
+        let database = try ClipboardBackupDatabase(url: destination.url, key: key)
+        let merged = try XCTUnwrap(database.lookup(table: .items, id: item.id))
+        XCTAssertEqual(try merged.history.allowsRichTextImport, false)
+
+        _ = try destination.service.backUp(to: destination.archive, password: password, scope: full)
+        _ = try ClipboardBackupArchive.read(url: destination.archive, password: password) { record in
+            XCTAssertEqual(try record.history.allowsRichTextImport, false)
+            XCTAssertEqual(try record.history.allowsPreferredRichTextImport, true)
+            XCTAssertEqual(try PropertyListDecoder().decode(ClipboardHistoryPayload.self, from: record.payload), payload)
+        }
+    }
+
     func testConflictingIDsPreserveBothAndDuplicateSnippetBodiesRemainDistinct() throws {
         let source = try Fixture(), destination = try Fixture()
         let id = UUID()

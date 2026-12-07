@@ -103,9 +103,9 @@ final class ClipboardBackupService: @unchecked Sendable {
                 guard let record = try original.selected(
                     scope: scope, excludingSavedMetadata: excludingSavedMetadata[original.id]
                 ) else { return }
-                let counts = try record.validate(maximumItemBytes: maximumItemBytes)
+                let counts = try record.validated(maximumItemBytes: maximumItemBytes)
                 try checkpoint?("encrypting")
-                try writer.append(record)
+                try writer.append(counts.record)
                 manifest.records += 1
                 manifest.history += counts.history
                 manifest.saved += counts.saved
@@ -139,10 +139,10 @@ final class ClipboardBackupService: @unchecked Sendable {
         let manifest = try incoming.transaction {
             try ClipboardBackupArchive.read(url: url, password: password, maximumItemBytes: maximumItemBytes) { record in
                 try checkpoint?("validating")
-                let value = try record.validate(maximumItemBytes: maximumItemBytes)
+                let value = try record.validated(maximumItemBytes: maximumItemBytes)
                 // Reject repeated stable IDs even across record types; never silently overwrite staging.
                 try incoming.execute("INSERT INTO seen VALUES (?1)", text: record.id.uuidString)
-                try incoming.put(record)
+                try incoming.put(value.record)
                 counts.records += 1
                 counts.history += value.history
                 counts.saved += value.saved
@@ -180,7 +180,7 @@ final class ClipboardBackupService: @unchecked Sendable {
         var manifest = ClipboardBackupManifest(scope: ClipboardBackupScope(history: true, saved: true, snippets: true))
         var missing = 0
         try incoming.forEach { record in
-            let counts = try record.validate(maximumItemBytes: maximumItemBytes)
+            let counts = try record.validated(maximumItemBytes: maximumItemBytes)
             manifest.records += 1
             manifest.history += counts.history
             manifest.saved += counts.saved

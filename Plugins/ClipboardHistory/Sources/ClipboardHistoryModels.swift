@@ -698,7 +698,8 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
     private(set) var semanticTraits: Set<ClipboardHistorySemanticTrait>
     let payloadDigest: Data
     private(set) var allowsRichTextImport: Bool
-    let allowsPlainTextRichImport: Bool
+    /// Nil while an older row's eligibility still needs to be checked against its payload.
+    private(set) var allowsPlainTextRichImport: Bool?
     private(set) var textCharacterCount: Int
     private(set) var textLineCount: Int
     private(set) var isSearchTextTruncated: Bool
@@ -845,7 +846,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         searchIndex: ClipboardHistorySearchIndex? = nil,
         payloadDigest: Data,
         allowsRichTextImport: Bool,
-        allowsPlainTextRichImport: Bool? = nil,
+        allowsPlainTextRichImport: Bool?,
         textCharacterCount: Int,
         textLineCount: Int,
         isSearchTextTruncated: Bool,
@@ -890,7 +891,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         )
         self.payloadDigest = payloadDigest
         self.allowsRichTextImport = allowsRichTextImport
-        self.allowsPlainTextRichImport = allowsPlainTextRichImport ?? allowsRichTextImport
+        self.allowsPlainTextRichImport = allowsPlainTextRichImport
         self.textCharacterCount = textCharacterCount
         self.textLineCount = textLineCount
         self.isSearchTextTruncated = isSearchTextTruncated || text.count > Self.maximumSearchableCharacterCount
@@ -937,6 +938,10 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         self.allowsRichTextImport = allowsRichTextImport
         refreshSemanticTraits()
         refreshSearchIndex()
+    }
+
+    mutating func setPlainTextRichImportEligibility(_ allowed: Bool) {
+        allowsPlainTextRichImport = allowed
     }
 
     mutating func applyRichTextColorMetadata(from updatedItem: Self) {

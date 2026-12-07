@@ -1,5 +1,7 @@
+import AppKit
 import CryptoKit
 import Foundation
+import MacToolsPluginKit
 import SQLite3
 import XCTest
 @testable import ClipboardHistoryPlugin
@@ -71,7 +73,8 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         XCTAssertEqual(try loaded.loadPayload(), payload)
     }
 
-    func testOlderRichTextRowsUsePlainTextImportBoundsAfterReload() throws {
+    @MainActor
+    func testOlderRichTextRowsResolvePlainTextEligibilityOnDemandAndPersistIt() async throws {
         let fixture = try makeFixture()
         let limit = ClipboardRichTextInterpretation.maximumFormattedByteCount
         let html = "<b>#123ABC</b><!--" + String(repeating: "h", count: limit * 3 / 4) + "-->"
@@ -106,12 +109,36 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         }
 
         let reopened = IncrementalEncryptedClipboardHistoryStore(databaseURL: fixture.databaseURL, keyStore: fixture.keyStore)
-        let loaded = Dictionary(uniqueKeysWithValues: try reopened.load().map { ($0.id, $0) })
+        let suite = "ClipboardEligibilityTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = ClipboardHistorySettingsStore(storage: UserDefaultsPluginStorage(pluginID: "test", userDefaults: defaults))
+        let privateBoard = NSPasteboard.withUniqueName()
+        defer { privateBoard.releaseGlobally() }
+        let controller = ClipboardHistoryController(settings: settings,
+            pasteboard: GeneralClipboardPasteboard(pasteboard: privateBoard), persistence: reopened, monitoringInterval: 60)
+        controller.start()
+        defer { if controller.isLoaded { controller.stop() } }
+        for _ in 0..<100 where !controller.isLoaded { try await Task.sleep(for: .milliseconds(10)) }
+        let loaded = Dictionary(uniqueKeysWithValues: controller.items.map { ($0.id, $0) })
         for (item, expectedAvailability) in zip(items, expectedAvailability) {
             let restored = try XCTUnwrap(loaded[item.id])
             XCTAssertNil(restored.payload)
             XCTAssertTrue(restored.mayHaveImportableRichText)
-            XCTAssertEqual(ClipboardPlainTextConversion.isAvailable(for: restored), expectedAvailability)
+            XCTAssertNil(restored.allowsPlainTextRichImport)
+            XCTAssertFalse(ClipboardPlainTextConversion.isAvailable(for: restored))
+            await controller.resolvePlainTextRichImportEligibility(for: restored)
+            let resolved = try XCTUnwrap(controller.items.first { $0.id == restored.id })
+            XCTAssertEqual(ClipboardPlainTextConversion.isAvailable(for: resolved), expectedAvailability)
+            XCTAssertNil(resolved.payload)
+        }
+        controller.stop() // Flush the metadata writes before opening a new store.
+        let persisted = try IncrementalEncryptedClipboardHistoryStore(databaseURL: fixture.databaseURL, keyStore: fixture.keyStore).load()
+        let byID = Dictionary(uniqueKeysWithValues: persisted.map { ($0.id, $0) })
+        for (item, expectedAvailability) in zip(items, expectedAvailability) {
+            let resolved = try XCTUnwrap(byID[item.id])
+            XCTAssertEqual(resolved.allowsPlainTextRichImport, expectedAvailability)
+            XCTAssertNil(resolved.payload)
         }
     }
 

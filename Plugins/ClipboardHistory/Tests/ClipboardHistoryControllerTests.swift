@@ -356,6 +356,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
             kind: .richText, payloadByteCount: payload.byteCount, filterContentKinds: payload.filterContentKinds,
             fileURLs: [], representationTypeIdentifiers: payload.metadataRepresentationTypeIdentifiers,
             payloadDigest: ClipboardHistoryItem.digest(payload), allowsRichTextImport: true,
+            allowsPlainTextRichImport: true,
             textCharacterCount: 7, textLineCount: 1, isSearchTextTruncated: false, isPinned: false,
             lastUsedAt: nil, imageSearchText: nil, hasCompletedImageTextIndexing: false,
             richTextColorLiteral: "#FF6600", payloadLoader: { payload }
@@ -548,6 +549,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
             kind: .richText, payloadByteCount: payload.byteCount, filterContentKinds: payload.filterContentKinds,
             fileURLs: [], representationTypeIdentifiers: payload.metadataRepresentationTypeIdentifiers,
             payloadDigest: ClipboardHistoryItem.digest(payload), allowsRichTextImport: false,
+            allowsPlainTextRichImport: false,
             textCharacterCount: fallback.count, textLineCount: 1, isSearchTextTruncated: false,
             isPinned: false, lastUsedAt: nil, imageSearchText: nil, hasCompletedImageTextIndexing: false,
             richTextColorVerificationState: .legacyVerified, payloadLoader: { payload }
@@ -630,6 +632,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
             filterContentKinds: draftPayload.filterContentKinds, fileURLs: [],
             representationTypeIdentifiers: draftPayload.metadataRepresentationTypeIdentifiers,
             payloadDigest: ClipboardHistoryItem.digest(draftPayload), allowsRichTextImport: true,
+            allowsPlainTextRichImport: true,
             textCharacterCount: 7, textLineCount: 1, isSearchTextTruncated: false, isPinned: false,
             lastUsedAt: nil, imageSearchText: nil, hasCompletedImageTextIndexing: false,
             richTextColorLiteral: "#00FF66", payloadLoader: { draftPayload }

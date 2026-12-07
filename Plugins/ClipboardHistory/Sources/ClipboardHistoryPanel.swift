@@ -1089,6 +1089,15 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             }
             return
         }
+        applyItems(items, revision: revision, changedIDs: changedIDs, knownChanges: knownChanges)
+    }
+
+    private func applyItems(
+        _ items: [ClipboardHistoryItem],
+        revision: UInt64?,
+        changedIDs: Set<UUID>? = nil,
+        knownChanges: [ClipboardHistoryMutation.Change]? = nil
+    ) {
         invalidateFilterRefreshForSourceMutation()
         let changes: [ClipboardHistoryMutation.Change]
         let hasKnownPositions = items.count == allItems.count && changedIDs?.allSatisfy({ id in
@@ -1150,7 +1159,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
         // Indexed pages update synchronously. Publish their final order once instead of
         // first publishing stale positions, then moving the same rows a second time.
-        if mode != .snippets, (isSearching || changesResults),
+        if mode != .snippets, changesResults,
            query.isEmpty, contentFilter == .all, semanticFilter == .any,
            presentationIndex != nil {
             scheduleSearch(debounced: false)
@@ -1165,11 +1174,8 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
         if immediatelyReconciled != visibleItems { visibleItems = immediatelyReconciled }
         guard mode != .snippets else { return }
-        if isSearching || changesResults {
+        if changesResults {
             scheduleSearch(debounced: false)
-        } else {
-            let updated = visibleItems.map { changedByID[$0.id] ?? $0 }
-            if updated != visibleItems { visibleItems = updated }
         }
     }
 
@@ -1211,6 +1217,10 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             startPresentationPreparation(with: sources)
             return
         }
+        applySavedItems(items, revision: revision)
+    }
+
+    private func applySavedItems(_ items: [ClipboardSavedItem], revision: UInt64?) {
         invalidateFilterRefreshForSourceMutation()
         guard items != allSavedItems else {
             currentSavedRevision = revision ?? currentSavedRevision
@@ -1325,6 +1335,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     func cancelPresentationPreparation() {
+        let sources = pendingPresentationSources
         pendingPresentationSources = nil
         pendingPresentationFilters = nil
         pendingSnippetRevealID = nil
@@ -1334,8 +1345,18 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         filterRefreshGeneration &+= 1
         filterRefreshTask?.cancel()
         filterRefreshTask = nil
+        searchGeneration &+= 1
+        searchTask?.cancel()
+        searchTask = nil
         searchProgressTask?.cancel()
+        isSearching = false
         showsSearchProgress = false
+        if let sources {
+            // Dismissing the panel cancels the presentation, but later narrow updates
+            // still assume that all earlier source updates have been applied.
+            applyItems(sources.history, revision: currentHistoryRevision)
+            applySavedItems(sources.saved, revision: currentSavedRevision)
+        }
         isPreparingPresentation = false
     }
 
@@ -2218,7 +2239,11 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                 worker.cancel()
             }
             guard !Task.isCancelled, let self, generation == self.searchGeneration else { return }
-            var displayedItems = result.items
+            // Metadata-only updates can land while the worker searches its snapshot.
+            var displayedItems = result.items.map { item in
+                guard !result.snippetIDs.contains(item.id), let position = itemIndexByID[item.id] else { return item }
+                return allItems[position]
+            }
             var snippetIDs = result.snippetIDs
             let anchor = matchingPresentationAnchor(query: .init(query))
             if let anchor,
@@ -4491,6 +4516,9 @@ struct ClipboardHistoryPanelView: View {
         .onChange(of: model.actionContext) { _, _ in
             if model.isActionPalettePresented { onRefreshActionPalette(actionMenuEntries()) }
         }
+        .onChange(of: selectedItem.map(ClipboardPlainTextConversion.isAvailable(for:))) { _, _ in
+            if model.isActionPalettePresented { onRefreshActionPalette(actionMenuEntries()) }
+        }
         .onChange(of: model.isSearching) { _, _ in
             if model.isActionPalettePresented { onRefreshActionPalette(actionMenuEntries()) }
         }
@@ -5162,6 +5190,13 @@ struct ClipboardHistoryPanelView: View {
                 }
         )
         .help(ClipboardHistoryTimestampFormatting.exactString(for: item.capturedAt, locale: locale))
+        .task(id: ClipboardPreviewRequestID(key: ClipboardEmbeddedPreviewKey(item),
+            presentation: model.previewResetRevision,
+            isActive: model.isPreviewPresentationActive && item.allowsPlainTextRichImport == nil)) {
+            guard model.isPreviewPresentationActive, item.allowsPlainTextRichImport == nil,
+                  await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
+            await controller.resolvePlainTextRichImportEligibility(for: item)
+        }
         .contextMenu {
             Button(localization.string("panel.footer.paste", defaultValue: "粘贴")) {
                 pastePanelItem(item.id, asPlainText: false)

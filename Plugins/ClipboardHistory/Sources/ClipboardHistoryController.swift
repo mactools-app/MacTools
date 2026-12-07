@@ -1739,6 +1739,24 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         return isAvailable
     }
 
+    func resolvePlainTextRichImportEligibility(for item: ClipboardHistoryItem) async {
+        guard isLoaded, !isMutatingItems, errorMessage == nil,
+              let current = items.first(where: { $0.id == item.id && $0.payloadDigest == item.payloadDigest }),
+              current.allowsPlainTextRichImport == nil else { return }
+        let generation = storageGeneration
+        guard let payload = try? await current.loadPayloadAsync() else { return }
+        defer { current.discardCachedPayloadIfReloadable() }
+        guard !Task.isCancelled, storageGeneration == generation, isLoaded, !isMutatingItems, errorMessage == nil,
+              let index = items.firstIndex(where: { $0.id == item.id && $0.payloadDigest == item.payloadDigest }),
+              items[index].allowsPlainTextRichImport == nil else { return }
+
+        var updated = items
+        updated[index].setPlainTextRichImportEligibility(ClipboardRichTextInterpretation.allowsPlainTextRichImport(payload))
+        publishItems(updated, changedIDs: [item.id])
+        persistCurrentItems(changedIDs: [item.id])
+        notifyChanged(reschedulesRetention: false)
+    }
+
     func releasePayloadIfReloadable(id: UUID?) {
         guard let id, let item = items.first(where: { $0.id == id }) else { return }
         item.discardCachedPayloadIfReloadable()

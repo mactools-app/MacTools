@@ -328,7 +328,7 @@ enum ClipboardPlainTextConversion {
         switch item.kind {
         case .richText:
             !item.text.isEmpty
-                || item.allowsPlainTextRichImport
+                || item.allowsPlainTextRichImport == true
         case .image:
             !(item.imageSearchText ?? "").isEmpty
         case .files:

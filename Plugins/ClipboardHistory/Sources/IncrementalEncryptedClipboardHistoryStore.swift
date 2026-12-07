@@ -27,6 +27,16 @@ final class IncrementalEncryptedClipboardHistoryStore:
         var allowsRichTextImport: Bool? // Legacy readers require every rich representation to be bounded.
         var allowsPreferredRichTextImport: Bool?
         var allowsPlainTextRichImport: Bool?
+        var plainTextRichImportEligibility: Bool? {
+            if let allowsPlainTextRichImport { return allowsPlainTextRichImport }
+            // Older drafts could store preferred eligibility under the legacy key. A later
+            // metadata write also omits that key while eligibility is still unresolved.
+            if kind == .richText, (allowsRichTextImport ?? allowsPreferredRichTextImport) == true,
+               payloadByteCount > ClipboardRichTextInterpretation.maximumFormattedByteCount {
+                return nil
+            }
+            return allowsRichTextImport ?? false
+        }
         var richTextColorLiteral: String?
         // Earlier drafts could mark a fallback-derived swatch as checked. Their literals
         // are only migration candidates until verified with the current state field.
@@ -155,7 +165,7 @@ final class IncrementalEncryptedClipboardHistoryStore:
                     key: key,
                     authenticatedID: id
                 )
-                var metadata: StoredMetadata
+                let metadata: StoredMetadata
                 do {
                     metadata = try JSONDecoder().decode(StoredMetadata.self, from: metadataData)
                 } catch {
@@ -163,14 +173,6 @@ final class IncrementalEncryptedClipboardHistoryStore:
                 }
                 guard metadata.id == id else {
                     throw ClipboardHistoryStoreError.authenticationFailed
-                }
-                // Earlier drafts wrote preferred eligibility to the legacy field. An older build
-                // can retain that flag while dropping the newer metadata during a last-use update.
-                if metadata.kind == .richText, metadata.allowsPlainTextRichImport == nil,
-                   metadata.allowsRichTextImport == true,
-                   metadata.payloadByteCount > ClipboardRichTextInterpretation.maximumFormattedByteCount {
-                    let payload = try? readPayload(id: id, key: key, database: database)
-                    metadata.allowsPlainTextRichImport = payload.map(ClipboardRichTextInterpretation.allowsPlainTextRichImport) ?? false
                 }
                 let item = makeItem(metadata: metadata)
                 loaded.append(item)
@@ -495,7 +497,7 @@ final class IncrementalEncryptedClipboardHistoryStore:
             hasSinglePlainTextRepresentation: metadata.hasSinglePlainTextRepresentation,
             payloadDigest: metadata.payloadDigest,
             allowsRichTextImport: metadata.allowsPreferredRichTextImport ?? metadata.allowsRichTextImport ?? false,
-            allowsPlainTextRichImport: metadata.allowsPlainTextRichImport ?? metadata.allowsRichTextImport,
+            allowsPlainTextRichImport: metadata.plainTextRichImportEligibility,
             textCharacterCount: metadata.textCharacterCount ?? metadata.text.count,
             textLineCount: metadata.textLineCount ?? Self.lineCount(metadata.text),
             isSearchTextTruncated: metadata.isSearchTextTruncated ?? false,

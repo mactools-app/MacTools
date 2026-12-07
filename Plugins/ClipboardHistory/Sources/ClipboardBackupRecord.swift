@@ -14,7 +14,7 @@ struct ClipboardBackupRecord: Codable, Sendable {
     var history: History { get throws { try JSONDecoder().decode(History.self, from: metadata) } }
     var snippet: Snippet { get throws { try JSONDecoder().decode(Snippet.self, from: metadata) } }
 
-    func validate(maximumItemBytes: Int) throws -> (history: Int, saved: Int, snippets: Int, bytes: Int, missing: [String]) {
+    func validated(maximumItemBytes: Int) throws -> (record: Self, history: Int, saved: Int, snippets: Int, bytes: Int, missing: [String]) {
         guard metadata.count <= 1_024 * 1_024, payload.count <= maximumItemBytes * 2 + 1_024 * 1_024 else {
             throw ClipboardBackupError.limitExceeded
         }
@@ -24,12 +24,24 @@ struct ClipboardBackupRecord: Codable, Sendable {
         let missing = decoded.fileURLs.filter { !$0.isFileURL || !FileManager.default.fileExists(atPath: $0.path) }.map(\.path)
         switch table {
         case .items:
-            let value = try history
+            var value = try history
             guard value.id == id, value.payloadDigest == digest, value.payloadByteCount == decoded.byteCount,
                   value.kind == decoded.kind, (value.isInHistory ?? true) || value.savedMetadata != nil else {
                 throw ClipboardBackupError.invalidArchive
             }
-            return ((value.isInHistory ?? true) ? 1 : 0, value.savedMetadata == nil ? 0 : 1, 0, decoded.byteCount, missing)
+            var record = self
+            if value.kind == .richText {
+                let plainTextEligibility = ClipboardRichTextInterpretation.allowsPlainTextRichImport(decoded)
+                let preferredEligibility = ClipboardRichTextInterpretation.allowsFormattedImport(decoded)
+                if value.allowsRichTextImport != plainTextEligibility || value.allowsPlainTextRichImport != plainTextEligibility
+                    || value.allowsPreferredRichTextImport != preferredEligibility {
+                    value.allowsRichTextImport = plainTextEligibility
+                    value.allowsPlainTextRichImport = plainTextEligibility
+                    value.allowsPreferredRichTextImport = preferredEligibility
+                    record.metadata = try JSONEncoder().encode(value)
+                }
+            }
+            return (record, (value.isInHistory ?? true) ? 1 : 0, value.savedMetadata == nil ? 0 : 1, 0, decoded.byteCount, missing)
         case .saved_items:
             let value = try snippet
             guard value.id == id, value.savedKind == .snippet, value.payloadDigest == digest,
@@ -37,7 +49,7 @@ struct ClipboardBackupRecord: Codable, Sendable {
                   value.keyword == ClipboardSavedItem.normalizedKeyword(value.keyword) else {
                 throw ClipboardBackupError.invalidArchive
             }
-            return (0, 0, 1, decoded.byteCount, missing)
+            return (self, 0, 0, 1, decoded.byteCount, missing)
         }
     }
 
@@ -113,6 +125,7 @@ struct ClipboardBackupRecord: Codable, Sendable {
             if value.kind == .richText {
                 value.allowsPlainTextRichImport = value.allowsPlainTextRichImport ?? old.allowsPlainTextRichImport
                 value.allowsPreferredRichTextImport = value.allowsPreferredRichTextImport ?? old.allowsPreferredRichTextImport
+                value.allowsRichTextImport = value.allowsPlainTextRichImport ?? value.allowsRichTextImport
                 // A verified negative is a result. Keep the literal and its verification state
                 // together, with the original search summary from the same record.
                 switch (value.colorVerificationState, old.colorVerificationState) {
@@ -122,7 +135,6 @@ struct ClipboardBackupRecord: Codable, Sendable {
                 case (_, .verified), (.pending, .legacyVerified), (nil, .legacyVerified), (nil, .pending):
                     value.richTextColorLiteral = old.richTextColorLiteral
                     value.colorVerificationState = old.colorVerificationState
-                    value.allowsRichTextImport = value.allowsPlainTextRichImport ?? old.allowsRichTextImport
                     value.text = old.text
                     value.textCharacterCount = old.textCharacterCount
                     value.textLineCount = old.textLineCount
