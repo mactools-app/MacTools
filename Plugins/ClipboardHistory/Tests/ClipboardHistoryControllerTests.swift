@@ -295,6 +295,37 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         XCTAssertNil(ClipboardColorValue.literal(for: item))
     }
 
+    func testSkippedRichTextImportKeepsPlainFallbackWithoutClassifyingAColor() async throws {
+        let fixture = makeFixture()
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+
+        let padding = String(repeating: "x", count: 132 * 1_024)
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf,
+                  data: Data("{\\rtf1{\\*\\comment \(padding)}Brand color: #FF6600}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("#FF6600".utf8)),
+        ])])
+        fixture.pasteboard.simulateCopy(payload)
+        fixture.controller.processPasteboardChange()
+        await fixture.controller.waitForCaptureProcessingForTesting()
+
+        let item = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertEqual(item.kind, .richText)
+        XCTAssertFalse(ClipboardHistoryContentFilter.color.matches(item))
+        XCTAssertNil(ClipboardColorValue.literal(for: item))
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: item.searchIndex, query: "#FF6600"))
+        let preview = await ClipboardRichTextPreviewLoader.load(for: item, fallbackText: item.text)
+        guard case let .plainText(text, isSimplified: true) = preview else {
+            return XCTFail("Expected the simplified preview to use the plain-text fallback")
+        }
+        XCTAssertEqual(text, "#FF6600")
+        let didCopy = await fixture.controller.copyItem(id: item.id)
+        XCTAssertTrue(didCopy)
+        XCTAssertEqual(fixture.pasteboard.lastWrittenPayload, payload)
+    }
+
     func testRichTextWithSeveralPasteboardItemsDoesNotUseSearchTextAsAColor() async throws {
         let fixture = makeFixture()
         fixture.controller.start()

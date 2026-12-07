@@ -61,7 +61,8 @@ enum ClipboardRichText {
 enum ClipboardRichTextColorDetection {
     static func literal(in payload: ClipboardHistoryPayload, formattedText: String?) -> String? {
         guard payload.pasteboardItems.count == 1, payload.kind == .richText else { return nil }
-        return validatedLiteral(formattedText ?? payload.plainText)
+        // The plain-text alternative may differ from the formatted selection.
+        return validatedLiteral(formattedText)
     }
 
     static func validatedLiteral(_ text: String?) -> String? {
