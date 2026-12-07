@@ -20,7 +20,8 @@ final class ClipboardRichTextPreviewCache {
     }
 
     private let maximumCount: Int
-    private let loader: (ClipboardHistoryItem) async -> ClipboardRichTextPreviewResult
+    private let loader: (ClipboardHistoryItem) async -> ClipboardRichTextPreviewLoader.LoadResult
+    private let publishColorMetadata: ((ClipboardHistoryItem) -> Void)?
     private var entries: [ClipboardRichTextPreviewKey: Entry] = [:]
     private var access: UInt64 = 0
     private var pendingKey: ClipboardRichTextPreviewKey?
@@ -30,11 +31,16 @@ final class ClipboardRichTextPreviewCache {
     init(
         maximumCount: Int = 4,
         htmlReader: ClipboardPasteboardReaderProcess? = nil,
+        publishColorMetadata: ((ClipboardHistoryItem) -> Void)? = nil,
         loader: ((ClipboardHistoryItem) async -> ClipboardRichTextPreviewResult)? = nil
     ) {
         self.maximumCount = max(0, maximumCount)
-        self.loader = loader ?? {
-            await ClipboardRichTextPreviewLoader.load(for: $0, fallbackText: $0.previewFallbackText, htmlReader: htmlReader)
+        self.publishColorMetadata = publishColorMetadata
+        self.loader = { item in
+            if let loader { return .init(preview: await loader(item)) }
+            return await ClipboardRichTextPreviewLoader.loadWithMetadata(
+                for: item, fallbackText: item.previewFallbackText, htmlReader: htmlReader
+            )
         }
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
@@ -65,11 +71,13 @@ final class ClipboardRichTextPreviewCache {
         let loaded = await loader(item)
         guard !Task.isCancelled, generation == request else { return .unavailable }
         pendingKey = nil
-        switch loaded {
-        case .formatted, .plainText: insert(loaded, for: key)
+        switch loaded.preview {
+        case .formatted, .plainText: insert(loaded.preview, for: key)
         case .fallback, .unavailable: break
         }
-        return loaded
+        // A visible preview can complete verification even if the background helper timed out.
+        if let metadata = loaded.colorMetadata { publishColorMetadata?(metadata) }
+        return loaded.preview
     }
 
     func retain(where isValid: (ClipboardEmbeddedPreviewKey) -> Bool) {

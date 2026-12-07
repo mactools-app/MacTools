@@ -673,7 +673,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
     }
 
     private var hasRichTextAlternates: Bool {
-        representationTypeIdentifiers.lazy.filter(ClipboardRichTextPreviewPolicy.isRichRepresentation)
+        representationTypeIdentifiers.lazy.filter(ClipboardRichTextInterpretation.isRichRepresentation)
             .prefix(2).count == 2
     }
 
@@ -747,7 +747,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         representationTypeIdentifiers = payload.metadataRepresentationTypeIdentifiers
         hasSinglePlainTextRepresentation = payload.hasSinglePlainTextRepresentation
         payloadDigest = precomputedPayloadDigest ?? Self.digest(payload)
-        allowsRichTextImport = ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload)
+        allowsRichTextImport = ClipboardRichTextInterpretation.allowsFormattedImport(payload)
         textCharacterCount = searchableText.count
         textLineCount = Self.lineCount(searchableText)
         isSearchTextTruncated = searchableText.count > Self.maximumSearchableCharacterCount
@@ -1065,8 +1065,8 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             storedState, usesRepresentationOrder: usesRepresentationOrder
         )
         if state == .legacyVerified, storedRichTextColorLiteral == nil {
-            let richRepresentations = ClipboardRichTextPreviewPolicy.richRepresentations(in: payload)
-            let bounded = ClipboardRichTextPreviewPolicy.boundedPrefix(of: richRepresentations)
+            let richRepresentations = ClipboardRichTextInterpretation.richRepresentations(in: payload)
+            let bounded = ClipboardRichTextInterpretation.boundedPrefix(of: richRepresentations)
             if !bounded.isEmpty, bounded.count < richRepresentations.count {
                 state = .pending
             }
@@ -1099,7 +1099,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             richTextColorLiteral: verifiedColor
         )
         payloadDigest = Self.digest(payload)
-        allowsRichTextImport = ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload)
+        allowsRichTextImport = ClipboardRichTextInterpretation.allowsFormattedImport(payload)
         textCharacterCount = searchableText.count
         textLineCount = Self.lineCount(searchableText)
         isSearchTextTruncated = searchableText.count > Self.maximumSearchableCharacterCount

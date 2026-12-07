@@ -146,7 +146,7 @@ final class ClipboardPasteboardReaderProcessTests: XCTestCase {
         let launchCount = await reader.launchCountForTesting
         XCTAssertEqual(launchCount, 1)
         let response = try await reader.read(request)
-        XCTAssertEqual(response.formattedText, "#AABBCC")
+        XCTAssertEqual(response.colorCandidate, "#AABBCC")
     }
 
     func testExitedHelperIsRelaunchedForTheNextClipboardRevision() async throws {

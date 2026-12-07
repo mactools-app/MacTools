@@ -2421,7 +2421,10 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         self.savedLibraryController = savedLibraryController
         self.itemShortcutStore = itemShortcutStore
         self.previewPasteboard = previewPasteboard
-        self.richTextPreviewCache = ClipboardRichTextPreviewCache(htmlReader: previewPasteboard.htmlPreviewReader)
+        self.richTextPreviewCache = ClipboardRichTextPreviewCache(
+            htmlReader: previewPasteboard.htmlPreviewReader,
+            publishColorMetadata: { [weak historyController] in historyController?.publishRichTextColorMetadata($0) }
+        )
         self.localization = localization
         self.onIgnoreNextCopy = onIgnoreNextCopy
         self.onManualClipboardWrite = onManualClipboardWrite
@@ -4275,7 +4278,10 @@ struct ClipboardHistoryPanelView: View {
         self.previewPasteboard = previewPasteboard
         self.previewCache = previewCache
         self.rowThumbnailCache = rowThumbnailCache
-        self.richTextPreviewCache = richTextPreviewCache ?? ClipboardRichTextPreviewCache(htmlReader: previewPasteboard.htmlPreviewReader)
+        self.richTextPreviewCache = richTextPreviewCache ?? ClipboardRichTextPreviewCache(
+            htmlReader: previewPasteboard.htmlPreviewReader,
+            publishColorMetadata: { [weak controller] in controller?.publishRichTextColorMetadata($0) }
+        )
         self.onCopyAndClose = onCopyAndClose
         self.onPasteAndClose = onPasteAndClose
         self.onIgnoreNextCopy = onIgnoreNextCopy

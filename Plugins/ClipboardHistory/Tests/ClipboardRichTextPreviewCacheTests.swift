@@ -60,7 +60,7 @@ final class ClipboardRichTextPreviewCacheTests: XCTestCase {
     func testOversizedRichTextPreviewUsesMetadataWithoutReadingOriginalPayload() async {
         let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
             .init(typeIdentifier: ClipboardRepresentationType.html,
-                  data: Data(repeating: 32, count: ClipboardRichTextPreviewPolicy.maximumFormattedByteCount + 1)),
+                  data: Data(repeating: 32, count: ClipboardRichTextInterpretation.maximumFormattedByteCount + 1)),
             .init(typeIdentifier: ClipboardRepresentationType.plainText,
                   data: Data("Saved text summary".utf8)),
         ])])
@@ -92,6 +92,20 @@ final class ClipboardRichTextPreviewCacheTests: XCTestCase {
         let rendered = document.text(for: .light)
         XCTAssertEqual(String(rendered.characters).trimmingCharacters(in: .whitespacesAndNewlines), "Linked title")
         XCTAssertTrue(rendered.runs.contains { $0.link?.absoluteString == link })
+
+        let cell = "<td>A</td>"
+        let styledRow = "<tr>" + String(repeating: cell, count: 8) + "</tr>"
+        let firstRow = "<tr><td><a href=\"\(link)\">Alpha</a></td>"
+            + String(repeating: cell, count: 7) + "</tr>"
+        let style = "<style>table { border-collapse:collapse } td { padding:3px; border:1px solid black; color:red; }</style>"
+        let styledTable = htmlItem(
+            "\(style)<table>\(firstRow)\(String(repeating: styledRow, count: 499))</table>", fallback: "Table alternative"
+        )
+        guard case let .formatted(tableDocument) = await cache.preview(for: styledTable) else {
+            return XCTFail("AppKit table layout metadata must not displace a supported formatted preview")
+        }
+        XCTAssertTrue(tableDocument.light.runs.contains { $0.link?.absoluteString == link })
+        XCTAssertTrue(String(tableDocument.light.characters).contains("Alpha"))
 
         let rows = String(repeating: "<tr><td>Ordinary text</td><td>Another entry</td></tr>", count: 2_200)
         let alternate = ClipboardStoredRepresentation(

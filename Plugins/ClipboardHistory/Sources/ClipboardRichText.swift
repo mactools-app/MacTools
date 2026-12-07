@@ -55,7 +55,7 @@ enum ClipboardRichTextColorDetection {
     static func needsImport(_ payload: ClipboardHistoryPayload) -> Bool {
         payload.pasteboardItems.count == 1
             && payload.kind == .richText
-            && ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload)
+            && ClipboardRichTextInterpretation.allowsFormattedImport(payload)
     }
 
     static func verify(
@@ -63,165 +63,104 @@ enum ClipboardRichTextColorDetection {
         htmlReader: ClipboardPasteboardReaderProcess?
     ) async -> ClipboardRichTextColorVerification {
         guard needsImport(payload) else { return .checked(nil) }
-        // The plain-text alternative may differ from the formatted selection.
-        let richRepresentations = ClipboardRichTextPreviewPolicy.richRepresentations(in: payload)
+        let resolution = await ClipboardRichTextInterpretation.resolve(payload, for: .color, htmlReader: htmlReader)
+        switch resolution.outcome {
+        case let .imported(literal, _): return .checked(literal, htmlHelperResponded: resolution.htmlHelperResponded)
+        case .noDocument: return .checked(nil, htmlHelperResponded: resolution.htmlHelperResponded)
+        case .retryableFailure: return .retryableFailure
+        case .unavailable: return .unchecked
+        }
+    }
+}
+
+/// Selects the authoritative rich representation for color verification and previews.
+enum ClipboardRichTextInterpretation {
+    static let maximumFormattedByteCount = 128 * 1_024
+
+    enum Purpose {
+        case color
+        case preview(fallbackText: String)
+
+        var previewFallbackText: String? {
+            if case let .preview(fallbackText) = self { return fallbackText }
+            return nil
+        }
+    }
+
+    enum Outcome {
+        case imported(colorLiteral: String?, preview: ClipboardRichTextPreviewResult?)
+        case noDocument(exceedsLimit: Bool)
+        case retryableFailure
+        case unavailable
+    }
+
+    struct Resolution {
+        let outcome: Outcome
+        let htmlHelperResponded: Bool
+    }
+
+    static func resolve(
+        _ payload: ClipboardHistoryPayload,
+        for purpose: Purpose,
+        htmlReader: ClipboardPasteboardReaderProcess?
+    ) async -> Resolution {
+        let representations = richRepresentations(in: payload)
+        let bounded = boundedPrefix(of: representations)
+        let fallback = purpose.previewFallbackText
         var htmlHelperResponded = false
-        for representation in ClipboardRichTextPreviewPolicy.boundedPrefix(of: richRepresentations) {
-            guard !Task.isCancelled else { return .unchecked }
+        for representation in bounded {
+            guard !Task.isCancelled else { return .init(outcome: .unavailable, htmlHelperResponded: false) }
             if representation.typeIdentifier == ClipboardRepresentationType.html {
-                // AppKit needs its main thread for HTML. Use the helper's main thread.
-                guard let htmlReader else { return .unchecked }
+                guard let htmlReader else { return .init(outcome: .unavailable, htmlHelperResponded: false) }
                 let response: ClipboardPasteboardReaderResponse
                 do {
                     response = try await htmlReader.read(.init(
-                        kind: .verifyHTMLColor, pasteboardName: "", maximumByteCount: 0,
+                        kind: fallback == nil ? .verifyHTMLColor : .renderHTMLPreview,
+                        pasteboardName: "",
+                        maximumByteCount: fallback == nil ? 0 : ClipboardPasteboardReaderWire.maximumHTMLPreviewByteCount,
                         expectedChangeCount: 0, html: representation.data
                     ))
                 } catch is CancellationError {
-                    return .unchecked
+                    return .init(outcome: .unavailable, htmlHelperResponded: false)
                 } catch {
-                    return .retryableFailure
+                    return .init(outcome: .retryableFailure, htmlHelperResponded: false)
                 }
                 htmlHelperResponded = true
-                switch response.status {
-                case .payload: return .checked(validatedLiteral(response.formattedText), htmlHelperResponded: true)
-                case .empty: continue
-                default: return .unchecked
-                }
-            } else if let text = ClipboardRichText.attributedString(for: representation)?.string {
-                return .checked(validatedLiteral(text), htmlHelperResponded: htmlHelperResponded)
+                if response.status == .empty { continue }
+                return .init(outcome: interpretHTMLResponse(response, fallbackText: fallback), htmlHelperResponded: true)
+            }
+            if let imported = ClipboardRichText.attributedString(for: representation) {
+                return .init(outcome: .imported(
+                    colorLiteral: ClipboardRichTextColorDetection.validatedLiteral(imported.string),
+                    preview: fallback.map { ClipboardRichTextPreviewPolicy.formatPreview(imported, fallbackText: $0) }
+                ), htmlHelperResponded: htmlHelperResponded)
             }
         }
-        return .checked(nil, htmlHelperResponded: htmlHelperResponded)
+        return .init(outcome: .noDocument(exceedsLimit: bounded.count < representations.count),
+                     htmlHelperResponded: htmlHelperResponded)
     }
-}
 
-enum ClipboardRichTextPreviewResult: Sendable {
-    case formatted(ClipboardRichTextPreviewDocument)
-    case plainText(String, isSimplified: Bool)
-    case unavailable
-    case fallback(String, isTruncated: Bool)
-
-    func showsSwatch(_ color: ClipboardColorValue) -> Bool {
-        switch self {
-        case .formatted: true
-        case let .plainText(text, _), let .fallback(text, _): ClipboardColorValue(hex: text) == color
-        case .unavailable: false
+    private static func interpretHTMLResponse(
+        _ response: ClipboardPasteboardReaderResponse, fallbackText: String?
+    ) -> Outcome {
+        let color = ClipboardRichTextColorDetection.validatedLiteral(response.colorCandidate)
+        if let fallbackText, response.status == .oversized, let visibleText = response.formattedText {
+            return .imported(colorLiteral: color, preview: ClipboardRichTextPreviewPolicy.simplifiedPreview(
+                for: fallbackText.isEmpty ? visibleText : fallbackText
+            ))
         }
-    }
-}
-
-enum ClipboardRichTextPreviewLoader {
-    static func load(
-        for item: ClipboardHistoryItem,
-        fallbackText: String,
-        htmlReader: ClipboardPasteboardReaderProcess? = nil
-    ) async -> ClipboardRichTextPreviewResult {
-        guard !Task.isCancelled else { return .unavailable }
-        if item.kind == .richText, !item.mayHaveImportableRichText {
-            return ClipboardRichTextPreviewPolicy.simplifiedPreview(for: fallbackText)
-        }
-        let worker = Task.detached(priority: .userInitiated) {
-            defer { item.discardCachedPayloadIfReloadable() }
-            guard !Task.isCancelled else { return ClipboardRichTextPreviewResult.unavailable }
-            let payload: ClipboardHistoryPayload
-            do { payload = try item.loadPayload() }
-            catch {
-                guard !Task.isCancelled, !fallbackText.isEmpty else { return .unavailable }
-                let bounded = ClipboardRichTextPreviewPolicy.boundedPlainText(fallbackText)
-                return .fallback(bounded.text, isTruncated: item.isSearchTextTruncated || bounded.wasTruncated)
-            }
-            guard !Task.isCancelled else { return .unavailable }
-            let imported = await ClipboardRichTextPreviewPolicy.importPreview(
-                payload: payload, fallbackText: fallbackText, htmlReader: htmlReader
-            )
-            guard !Task.isCancelled else { return .unavailable }
-            return ClipboardRichTextPreviewPolicy.prepare(imported)
-        }
-        return await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
-    }
-}
-
-enum ClipboardRichTextPreviewPolicy {
-    enum ImportResult: Sendable {
-        case formatted(AttributedString)
-        case ready(ClipboardRichTextPreviewResult)
-    }
-
-    /// Rich document import and SwiftUI text layout can both become expensive. Keep formatted
-    /// previews intentionally smaller than the storage limit and fall back to bounded plain text.
-    static let maximumFormattedByteCount = 128 * 1_024
-    static let maximumFormattedCharacterCount = ClipboardPasteboardReaderWire.maximumHTMLPreviewCharacterCount
-
-    static func prepare(_ imported: ImportResult) -> ClipboardRichTextPreviewResult {
-        switch imported {
-        case let .formatted(formatted): .formatted(ClipboardRichTextPreviewDocument(formatted))
-        case let .ready(result): result
-        }
-    }
-
-    static func importPreview(
-        payload: ClipboardHistoryPayload, fallbackText: String, htmlReader: ClipboardPasteboardReaderProcess?
-    ) async -> ImportResult {
-        let representations = richRepresentations(in: payload)
-        guard !representations.isEmpty else { return .ready(.unavailable) }
-        let bounded = boundedPrefix(of: representations)
-        for representation in bounded {
-            guard !Task.isCancelled else { return .ready(.unavailable) }
-            if representation.typeIdentifier == ClipboardRepresentationType.html {
-                // Only the helper enters AppKit's main-thread HTML importer. The host
-                // decodes a bounded native rich-text document on this worker.
-                let maximumByteCount = ClipboardPasteboardReaderWire.maximumHTMLPreviewByteCount
-                guard let htmlReader, let response = try? await htmlReader.read(.init(
-                    kind: .renderHTMLPreview, pasteboardName: "", maximumByteCount: maximumByteCount,
-                    expectedChangeCount: 0, html: representation.data
-                )) else { return missingImport(fallbackText: fallbackText, exceedsLimit: false) }
-                switch response.status {
-                case .empty:
-                    continue
-                case .oversized:
-                    return .ready(simplifiedPreview(for: fallbackText.isEmpty ? response.formattedText ?? "" : fallbackText))
-                case .payload:
-                    guard let rendered = response.items.first?.representations.first,
-                          rendered.typeIdentifier == ClipboardRepresentationType.rtfd,
-                          rendered.data.count <= maximumByteCount,
-                          let imported = ClipboardRichText.attributedString(for: .init(
-                            typeIdentifier: rendered.typeIdentifier, data: rendered.data
-                          )) else { return missingImport(fallbackText: fallbackText, exceedsLimit: false) }
-                    return formatPreview(imported, fallbackText: fallbackText)
-                default:
-                    return missingImport(fallbackText: fallbackText, exceedsLimit: false)
-                }
-            } else if let imported = ClipboardRichText.attributedString(for: representation) {
-                return formatPreview(imported, fallbackText: fallbackText)
-            }
-        }
-        return missingImport(fallbackText: fallbackText, exceedsLimit: bounded.count < representations.count)
-    }
-
-    private static func missingImport(fallbackText: String, exceedsLimit: Bool) -> ImportResult {
-        if exceedsLimit { return .ready(simplifiedPreview(for: fallbackText)) }
-        guard !fallbackText.isEmpty else { return .ready(.unavailable) }
-        let bounded = boundedPlainText(fallbackText)
-        return .ready(.fallback(bounded.text, isTruncated: bounded.wasTruncated))
-    }
-
-    private static func formatPreview(_ imported: NSAttributedString, fallbackText: String) -> ImportResult {
-        guard imported.length <= maximumFormattedCharacterCount,
-              let formatted = try? AttributedString(imported, including: \.appKit) else {
-            return .ready(simplifiedPreview(for: fallbackText.isEmpty ? imported.string : fallbackText))
-        }
-        return .formatted(formatted)
-    }
-
-    static func boundedPlainText(_ text: String) -> (text: String, wasTruncated: Bool) {
-        let candidate = text.prefix(maximumFormattedCharacterCount + 1)
-        guard candidate.count > maximumFormattedCharacterCount else { return (text, false) }
-        return (String(candidate.prefix(maximumFormattedCharacterCount)) + "\u{2026}", true)
+        guard response.status == .payload else { return .unavailable }
+        guard let fallbackText else { return .imported(colorLiteral: color, preview: nil) }
+        // Only the helper imports HTML. The host decodes its bounded native preview on the worker.
+        guard let rendered = response.items.first?.representations.first,
+              rendered.typeIdentifier == ClipboardRepresentationType.rtfd,
+              rendered.data.count <= ClipboardPasteboardReaderWire.maximumHTMLPreviewByteCount,
+              let document = ClipboardRichText.attributedString(for: .init(
+                typeIdentifier: rendered.typeIdentifier, data: rendered.data
+              )) else { return .unavailable }
+        return .imported(colorLiteral: color, preview: ClipboardRichTextPreviewPolicy.formatPreview(
+            document, fallbackText: fallbackText
+        ))
     }
 
     static func allowsFormattedImport(_ payload: ClipboardHistoryPayload) -> Bool {
@@ -249,6 +188,118 @@ enum ClipboardRichTextPreviewPolicy {
         ].contains(typeIdentifier)
     }
 
+    static func visibleTextForPlainTextConversion(_ payload: ClipboardHistoryPayload) -> String? {
+        let representations = richRepresentations(in: payload)
+        // Existing plain-text actions use the producer's plain fallback if any rich flavor is large.
+        guard boundedPrefix(of: representations).count == representations.count else {
+            return nil
+        }
+        return ClipboardRichText.attributedString(for: representations)?.string
+    }
+}
+
+enum ClipboardRichTextPreviewResult: Sendable {
+    case formatted(ClipboardRichTextPreviewDocument)
+    case plainText(String, isSimplified: Bool)
+    case unavailable
+    case fallback(String, isTruncated: Bool)
+
+    func showsSwatch(_ color: ClipboardColorValue) -> Bool {
+        switch self {
+        case let .formatted(document): ClipboardColorValue(hex: String(document.light.characters)) == color
+        case let .plainText(text, _), let .fallback(text, _): ClipboardColorValue(hex: text) == color
+        case .unavailable: false
+        }
+    }
+}
+
+enum ClipboardRichTextPreviewLoader {
+    struct LoadResult: Sendable {
+        let preview: ClipboardRichTextPreviewResult
+        var colorMetadata: ClipboardHistoryItem? = nil
+    }
+
+    static func load(
+        for item: ClipboardHistoryItem,
+        fallbackText: String,
+        htmlReader: ClipboardPasteboardReaderProcess? = nil
+    ) async -> ClipboardRichTextPreviewResult {
+        await loadWithMetadata(for: item, fallbackText: fallbackText, htmlReader: htmlReader).preview
+    }
+
+    static func loadWithMetadata(
+        for item: ClipboardHistoryItem,
+        fallbackText: String,
+        htmlReader: ClipboardPasteboardReaderProcess?
+    ) async -> LoadResult {
+        guard !Task.isCancelled else { return .init(preview: .unavailable) }
+        if item.kind == .richText, !item.mayHaveImportableRichText {
+            return .init(preview: ClipboardRichTextPreviewPolicy.simplifiedPreview(for: fallbackText))
+        }
+        let worker = Task.detached(priority: .userInitiated) { () -> LoadResult in
+            defer { item.discardCachedPayloadIfReloadable() }
+            guard !Task.isCancelled else { return .init(preview: .unavailable) }
+            let payload: ClipboardHistoryPayload
+            do { payload = try item.loadPayload() }
+            catch {
+                guard !Task.isCancelled, !fallbackText.isEmpty else { return .init(preview: .unavailable) }
+                let bounded = ClipboardRichTextPreviewPolicy.boundedPlainText(fallbackText)
+                return .init(preview: .fallback(bounded.text, isTruncated: item.isSearchTextTruncated || bounded.wasTruncated))
+            }
+            let resolution = await ClipboardRichTextInterpretation.resolve(
+                payload, for: .preview(fallbackText: fallbackText), htmlReader: htmlReader
+            )
+            guard !Task.isCancelled else { return .init(preview: .unavailable) }
+            switch resolution.outcome {
+            case let .imported(color, preview):
+                guard let preview else { return .init(preview: .unavailable) }
+                guard item.needsRichTextColorVerification, ClipboardRichTextColorDetection.needsImport(payload) else {
+                    return .init(preview: preview)
+                }
+                var metadata = item
+                if metadata.needsRichTextSearchSummaryRecovery {
+                    metadata.repairRichTextSearchSummary(payload.searchableText)
+                }
+                metadata.setRichTextColor(color, allowsRichTextImport: true)
+                return .init(preview: preview, colorMetadata: metadata)
+            case let .noDocument(exceedsLimit):
+                return .init(preview: ClipboardRichTextPreviewPolicy.missingImport(fallbackText: fallbackText, exceedsLimit: exceedsLimit))
+            case .retryableFailure, .unavailable:
+                return .init(preview: ClipboardRichTextPreviewPolicy.missingImport(fallbackText: fallbackText, exceedsLimit: false))
+            }
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+}
+
+enum ClipboardRichTextPreviewPolicy {
+    static let maximumFormattedCharacterCount = ClipboardPasteboardReaderWire.maximumHTMLPreviewCharacterCount
+
+    static func missingImport(fallbackText: String, exceedsLimit: Bool) -> ClipboardRichTextPreviewResult {
+        if exceedsLimit { return simplifiedPreview(for: fallbackText) }
+        guard !fallbackText.isEmpty else { return .unavailable }
+        let bounded = boundedPlainText(fallbackText)
+        return .fallback(bounded.text, isTruncated: bounded.wasTruncated)
+    }
+
+    static func formatPreview(_ imported: NSAttributedString, fallbackText: String) -> ClipboardRichTextPreviewResult {
+        guard imported.length <= maximumFormattedCharacterCount,
+              let formatted = try? AttributedString(imported, including: \.appKit) else {
+            return simplifiedPreview(for: fallbackText.isEmpty ? imported.string : fallbackText)
+        }
+        return .formatted(ClipboardRichTextPreviewDocument(formatted))
+    }
+
+    static func boundedPlainText(_ text: String) -> (text: String, wasTruncated: Bool) {
+        let candidate = text.prefix(maximumFormattedCharacterCount + 1)
+        guard candidate.count > maximumFormattedCharacterCount else { return (text, false) }
+        return (String(candidate.prefix(maximumFormattedCharacterCount)) + "\u{2026}", true)
+    }
+
     static func simplifiedPreview(for text: String) -> ClipboardRichTextPreviewResult {
         guard !text.isEmpty else { return .unavailable }
         let bounded = boundedPlainText(text)
@@ -260,9 +311,7 @@ enum ClipboardPlainTextConversion {
     /// Returns complete visible text from a safe rich representation when possible. Native plain
     /// text remains the fallback for plain-only, oversized, or unreadable rich clipboard content.
     static func visibleText(for payload: ClipboardHistoryPayload) -> String? {
-        let richRepresentations = ClipboardRichTextPreviewPolicy.richRepresentations(in: payload)
-        let bounded = ClipboardRichTextPreviewPolicy.boundedPrefix(of: richRepresentations)
-        if let richText = ClipboardRichText.attributedString(for: bounded)?.string,
+        if let richText = ClipboardRichTextInterpretation.visibleTextForPlainTextConversion(payload),
            let text = nonempty(richText) {
             return text
         }

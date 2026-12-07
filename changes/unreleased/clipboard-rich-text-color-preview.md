@@ -2,4 +2,4 @@
 release: plugin
 type: fixed
 ---
-Clipboard History recognizes hex colors copied as rich text and shows a swatch alongside the formatted preview. Pasting preserves the original formatting.
+Clipboard History detects hex colors in rich text, shows a swatch, and preserves formatting when pasting. The Snippets panel stays usable when a background history update arrives during opening.

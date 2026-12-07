@@ -85,12 +85,17 @@ struct ClipboardPasteboardReaderResponse: Codable, Sendable {
     let items: [Item]
     let sourceHint: ClipboardPasteboardSourceHint?
     let formattedText: String?
+    let colorCandidate: String?
 
-    init(status: Status, items: [Item], sourceHint: ClipboardPasteboardSourceHint? = nil, formattedText: String? = nil) {
+    init(
+        status: Status, items: [Item], sourceHint: ClipboardPasteboardSourceHint? = nil,
+        formattedText: String? = nil, colorCandidate: String? = nil
+    ) {
         self.status = status
         self.items = items
         self.sourceHint = sourceHint
         self.formattedText = formattedText
+        self.colorCandidate = colorCandidate
     }
 
     static func status(_ status: Status) -> Self {
@@ -147,11 +152,12 @@ enum ClipboardPasteboardReaderWire {
         if request.kind.usesHTMLImport {
             guard let html = request.html, html.count <= maximumHTMLByteCount else { return .status(.oversized) }
             guard let imported = ClipboardHTMLImport.attributedString(from: html) else { return .status(.empty) }
-            if request.kind == .renderHTMLPreview {
-                return htmlPreview(from: imported, maximumByteCount: request.maximumByteCount)
-            }
             let candidate = imported.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .init(status: .payload, items: [], formattedText: candidate.utf8.count <= 9 ? candidate : nil)
+            let colorCandidate = candidate.utf8.count <= 9 ? candidate : nil
+            if request.kind == .renderHTMLPreview {
+                return htmlPreview(from: imported, colorCandidate: colorCandidate, maximumByteCount: request.maximumByteCount)
+            }
+            return .init(status: .payload, items: [], colorCandidate: colorCandidate)
         }
         let pasteboard = NSPasteboard(name: NSPasteboard.Name(request.pasteboardName))
         guard pasteboard.changeCount == request.expectedChangeCount else {
@@ -226,24 +232,41 @@ enum ClipboardPasteboardReaderWire {
 
     private static func htmlPreview(
         from imported: NSAttributedString,
+        colorCandidate: String?,
         maximumByteCount: Int
     ) -> ClipboardPasteboardReaderResponse {
         if imported.length <= maximumHTMLPreviewCharacterCount,
-           let rendered = try? imported.data(
+           let rendered = try? removingHTMLTableLayout(from: imported).data(
             from: NSRange(location: 0, length: imported.length),
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
            ), rendered.count <= min(maximumByteCount, maximumHTMLPreviewByteCount) {
             return .init(status: .payload, items: [
                 .init(representations: [.init(typeIdentifier: "com.apple.flat-rtfd", data: rendered)]),
-            ])
+            ], colorCandidate: colorCandidate)
         }
         // Preserve a short visible fallback even for producers that publish only HTML.
         let prefix = imported.string.utf16.prefix(maximumHTMLPreviewCharacterCount)
         let text = String(decoding: prefix, as: UTF16.self)
         return .init(
             status: .oversized, items: [],
-            formattedText: imported.length > maximumHTMLPreviewCharacterCount ? text + "…" : text
+            formattedText: imported.length > maximumHTMLPreviewCharacterCount ? text + "…" : text,
+            colorCandidate: colorCandidate
         )
+    }
+
+    private static func removingHTMLTableLayout(from source: NSAttributedString) -> NSAttributedString {
+        // SwiftUI Text displays the cell text and run attributes but does not render AppKit table
+        // blocks. Those blocks can outweigh the rest of the preview by orders of magnitude.
+        var preview: NSMutableAttributedString?
+        source.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: source.length)) { value, range, _ in
+            guard let style = value as? NSParagraphStyle, !style.textBlocks.isEmpty,
+                  let compact = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+            compact.textBlocks = []
+            let updated = preview ?? NSMutableAttributedString(attributedString: source)
+            updated.addAttribute(.paragraphStyle, value: compact, range: range)
+            preview = updated
+        }
+        return preview ?? source
     }
 
     private static func readSourceHint(

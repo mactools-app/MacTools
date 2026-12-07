@@ -2151,7 +2151,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         guard case let .checked(literal, helperResponded) = verification else { return .unchecked }
         verified.setRichTextColor(
             literal,
-            allowsRichTextImport: ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload)
+            allowsRichTextImport: ClipboardRichTextInterpretation.allowsFormattedImport(payload)
         )
         return .verified(verified, htmlHelperResponded: helperResponded)
     }
@@ -2182,13 +2182,14 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         }
     }
 
-    private func publishRichTextColorMetadata(_ metadata: ClipboardHistoryItem) {
+    func publishRichTextColorMetadata(_ metadata: ClipboardHistoryItem) {
         guard isLoaded, !isMutatingItems, errorMessage == nil,
               let index = items.firstIndex(where: { $0.id == metadata.id && $0.payloadDigest == metadata.payloadDigest }),
               items[index].needsRichTextColorVerification else { return }
         var updated = items
         updated[index].applyRichTextColorMetadata(from: metadata)
         guard updated[index] != items[index] else { return }
+        if updated[index].hasCheckedRichTextColor { richTextColorWork.removeValue(forKey: metadata.id) }
         publishItems(updated, changedIDs: [metadata.id])
         persistCurrentItems(changedIDs: [metadata.id])
         notifyChanged(reschedulesRetention: false)
