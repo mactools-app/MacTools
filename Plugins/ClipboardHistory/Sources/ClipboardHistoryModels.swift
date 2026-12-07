@@ -749,7 +749,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         hasSinglePlainTextRepresentation = payload.hasSinglePlainTextRepresentation
         payloadDigest = precomputedPayloadDigest ?? Self.digest(payload)
         allowsRichTextImport = ClipboardRichTextInterpretation.allowsFormattedImport(payload)
-        allowsPlainTextRichImport = kind == .richText && ClipboardRichTextInterpretation.allowsPlainTextRichImport(payload)
+        allowsPlainTextRichImport = ClipboardRichTextInterpretation.allowsPlainTextRichImport(payload)
         textCharacterCount = searchableText.count
         textLineCount = Self.lineCount(searchableText)
         isSearchTextTruncated = searchableText.count > Self.maximumSearchableCharacterCount
@@ -890,7 +890,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         )
         self.payloadDigest = payloadDigest
         self.allowsRichTextImport = allowsRichTextImport
-        self.allowsPlainTextRichImport = kind == .richText && (allowsPlainTextRichImport ?? allowsRichTextImport)
+        self.allowsPlainTextRichImport = allowsPlainTextRichImport ?? allowsRichTextImport
         self.textCharacterCount = textCharacterCount
         self.textLineCount = textLineCount
         self.isSearchTextTruncated = isSearchTextTruncated || text.count > Self.maximumSearchableCharacterCount
@@ -1104,7 +1104,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         )
         payloadDigest = Self.digest(payload)
         allowsRichTextImport = ClipboardRichTextInterpretation.allowsFormattedImport(payload)
-        allowsPlainTextRichImport = kind == .richText && ClipboardRichTextInterpretation.allowsPlainTextRichImport(payload)
+        allowsPlainTextRichImport = ClipboardRichTextInterpretation.allowsPlainTextRichImport(payload)
         textCharacterCount = searchableText.count
         textLineCount = Self.lineCount(searchableText)
         isSearchTextTruncated = searchableText.count > Self.maximumSearchableCharacterCount

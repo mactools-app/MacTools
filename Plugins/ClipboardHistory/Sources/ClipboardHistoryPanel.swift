@@ -1007,6 +1007,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     private struct PresentationSources: Sendable {
         var history: [ClipboardHistoryItem]
         var saved: [ClipboardSavedItem]
+        var changedHistoryIDs: Set<UUID> = []
     }
 
     private struct InitialPage {
@@ -1024,16 +1025,25 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     private struct PresentationPreparationSnapshot: Sendable {
-        let index: ClipboardPanelPresentationIndex
+        var index: ClipboardPanelPresentationIndex
         let itemIndexByID: [UUID: Int]
-        let historyItemCount: Int
+        var historyItemCount: Int
         let availableClipItemIDs: Set<UUID>
         let availableSnippetIDs: Set<UUID>
-        let savedClipIDs: Set<UUID>
-        let scopeModes: [ClipboardPanelMode]
-        let contentFilters: [ClipboardHistoryContentFilter]
-        let semanticFilters: [ClipboardHistorySemanticFilter]
-        let filterFamilies: [ClipboardHistoryFilterFamily]
+        var savedClipIDs: Set<UUID>
+
+        mutating func applyHistoryChanges(from original: [ClipboardHistoryItem], to latest: PresentationSources) -> Bool {
+            for id in latest.changedHistoryIDs {
+                guard let position = itemIndexByID[id], latest.history.indices.contains(position),
+                      latest.history[position].id == id else { return false }
+                let previous = original[position]
+                let item = latest.history[position]
+                index.update(item, id: id)
+                historyItemCount += (item.isInHistory ? 1 : 0) - (previous.isInHistory ? 1 : 0)
+                if item.isSaved { savedClipIDs.insert(id) } else { savedClipIDs.remove(id) }
+            }
+            return true
+        }
     }
 
     init(
@@ -1066,9 +1076,17 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             guard items != (pendingPresentationSources?.history ?? allItems) else { return }
         }
         if var sources = pendingPresentationSources {
+            let hasSameCount = items.count == sources.history.count
             sources.history = items
             currentHistoryRevision = revision ?? (currentHistoryRevision &+ 1)
-            startPresentationPreparation(with: sources)
+            if let changedIDs, hasSameCount {
+                // Backfill can publish many small changes while the index is being built.
+                // Reconcile the latest metadata once before making the opening page available.
+                sources.changedHistoryIDs.formUnion(changedIDs)
+                pendingPresentationSources = sources
+            } else {
+                startPresentationPreparation(with: sources)
+            }
             return
         }
         invalidateFilterRefreshForSourceMutation()
@@ -1277,7 +1295,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             items: items,
             savedItems: savedItems
         ) else { return }
-        applyFilterAvailability(preparation)
+        applyFilterAvailability(preparation.index)
         applyFilterState(initialFilters)
         allItems = items
         allSavedItems = savedItems
@@ -1389,7 +1407,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     private func startPresentationPreparation(with sources: PresentationSources) {
         // A source update can supersede an unfinished open. Retain the other source and the
         // user's current scope and query while rebuilding from the newest pair of snapshots.
-        pendingPresentationSources = sources
+        pendingPresentationSources = .init(history: sources.history, saved: sources.saved)
         presentationPreparationTask?.cancel()
         presentationPreparationGeneration &+= 1
         let generation = presentationPreparationGeneration
@@ -1408,16 +1426,21 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             } onCancel: {
                 worker.cancel()
             }
-            guard let self, let preparation, !Task.isCancelled,
+            guard let self, var preparation, let latest = self.pendingPresentationSources, !Task.isCancelled,
                   generation == self.presentationPreparationGeneration else { return }
+            // A capture may replace or move a clip while leaving the row count unchanged.
+            guard preparation.applyHistoryChanges(from: sources.history, to: latest) else {
+                self.startPresentationPreparation(with: latest)
+                return
+            }
             self.pendingPresentationSources = nil
             self.presentationPreparationTask = nil
             self.searchProgressTask?.cancel()
             self.showsSearchProgress = false
             self.applyPreparedPresentation(
                 preparation,
-                items: sources.history,
-                savedItems: sources.saved
+                items: latest.history,
+                savedItems: latest.saved
             )
             self.isPreparingPresentation = false
             self.scheduleSearch(debounced: false, cachesInitialPage: true)
@@ -1875,7 +1898,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     func waitForPresentationPreparationForTesting() async {
-        await presentationPreparationTask?.value
+        while let task = presentationPreparationTask { await task.value }
     }
 
     func waitForFilterRefreshForTesting() async {
@@ -1913,7 +1936,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             items: items,
             savedItems: savedItems
         ) else { return }
-        applyFilterAvailability(preparation)
+        applyFilterAvailability(preparation.index)
     }
 
     private func applyFilterAvailability(_ index: ClipboardPanelPresentationIndex) {
@@ -1921,13 +1944,6 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         availableContentFilters = index.contentFilters
         availableSemanticFilters = index.semanticFilters
         availableFilterFamilies = index.filterFamilies
-    }
-
-    private func applyFilterAvailability(_ snapshot: PresentationPreparationSnapshot) {
-        availableScopeModes = snapshot.scopeModes
-        availableContentFilters = snapshot.contentFilters
-        availableSemanticFilters = snapshot.semanticFilters
-        availableFilterFamilies = snapshot.filterFamilies
     }
 
     private func appendAvailableFilterOptions<S: Sequence>(
@@ -1973,7 +1989,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         items: [ClipboardHistoryItem],
         savedItems: [ClipboardSavedItem]
     ) {
-        applyFilterAvailability(preparation)
+        applyFilterAvailability(preparation.index)
         applyFilterState(pendingPresentationFilters ?? .defaults)
         pendingPresentationFilters = nil
         allItems = items
@@ -2049,11 +2065,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             historyItemCount: historyItemCount,
             availableClipItemIDs: availableClipItemIDs,
             availableSnippetIDs: availableSnippetIDs,
-            savedClipIDs: savedClipIDs,
-            scopeModes: index.scopeModes,
-            contentFilters: index.contentFilters,
-            semanticFilters: index.semanticFilters,
-            filterFamilies: index.filterFamilies
+            savedClipIDs: savedClipIDs
         )
     }
 

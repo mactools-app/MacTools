@@ -1,5 +1,6 @@
 import AppKit
 import MacToolsPluginKit
+import os
 import XCTest
 @testable import ClipboardHistoryPlugin
 
@@ -161,19 +162,37 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         ])]), pinned: false)
         let snippet = ClipboardSavedItem(title: "Support reply", savedKind: .snippet,
             payload: .plainText("template"), templateText: "template")
-        let model = ClipboardHistoryPanelModel()
+        let openingStarted = expectation(description: "Opening snapshot began")
+        let allowOpeningToFinish = DispatchSemaphore(value: 0)
+        let checkpoints = OSAllocatedUnfairLock(initialState: 0)
+        let model = ClipboardHistoryPanelModel(presentationPreparationCheckpointForTesting: {
+            let isFirst = checkpoints.withLock { count in
+                count += 1
+                return count == 1
+            }
+            if isFirst {
+                openingStarted.fulfill()
+                _ = allowOpeningToFinish.wait(timeout: .now() + 5)
+            }
+        })
         model.updateItems([image], revision: 1)
         await model.waitForSearchForTesting()
 
         model.prepareForPresentationAsynchronously(items: [image], savedItems: [snippet],
             historyRevision: 1, savedRevision: 1, initialMode: .snippets)
+        await fulfillment(of: [openingStarted], timeout: 5)
         XCTAssertTrue(model.isPreparingPresentation)
         var indexed = image
-        indexed.setImageSearchText("Design notes")
+        indexed.setImageSearchText("Draft notes")
         model.updateItems([indexed], revision: 2, changedIDs: [image.id])
+        indexed.setImageSearchText("Design notes")
+        model.updateItems([indexed], revision: 3, changedIDs: [image.id])
+        allowOpeningToFinish.signal()
         await model.waitForPresentationPreparationForTesting()
         await model.waitForSearchForTesting()
 
+        // The original walk reaches both sources without retrying either after the updates.
+        XCTAssertEqual(checkpoints.withLock { $0 }, 2)
         XCTAssertEqual(model.mode, .snippets)
         XCTAssertEqual(model.visibleItems.map(\.id), [snippet.id])
         XCTAssertTrue(model.canPasteCurrentResults)

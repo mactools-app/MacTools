@@ -75,7 +75,7 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         let fixture = try makeFixture()
         let limit = ClipboardRichTextInterpretation.maximumFormattedByteCount
         let html = "<b>#123ABC</b><!--" + String(repeating: "h", count: limit * 3 / 4) + "-->"
-        let items = [limit * 3 / 4, limit].map { alternateSize in
+        let items = [limit * 3 / 4, limit, limit].map { alternateSize in
             let rtf = "{\\rtf1{\\*\\comment " + String(repeating: "r", count: alternateSize) + "}#123ABC}"
             let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
                 .init(typeIdentifier: ClipboardRepresentationType.html, data: Data(html.utf8)),
@@ -85,18 +85,29 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
                 isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#123ABC", richTextColorVerificationState: .verified)
         }
         try fixture.store.save(items)
-        XCTAssertEqual(items.map(ClipboardPlainTextConversion.isAvailable(for:)), [true, false])
+        let expectedAvailability = [true, false, false]
+        XCTAssertEqual(items.map(ClipboardPlainTextConversion.isAvailable(for:)), expectedAvailability)
 
         var database: OpaquePointer?
         XCTAssertEqual(sqlite3_open_v2(fixture.databaseURL.path, &database, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         let connection = try XCTUnwrap(database)
         defer { sqlite3_close(connection) }
         let key = SymmetricKey(data: try XCTUnwrap(fixture.keyStore.loadKey()))
-        for item in items { try omitPlainTextImportMetadata(for: item.id, key: key, database: connection) }
+        for (index, item) in items.enumerated() {
+            try editMetadata(for: item.id, key: key, database: connection) { metadata in
+                XCTAssertEqual(metadata.allowsRichTextImport, expectedAvailability[index])
+                XCTAssertEqual(metadata.allowsPreferredRichTextImport, true)
+                // Simulate an earlier draft that wrote the preferred-format flag under the old key.
+                metadata.allowsRichTextImport = true
+                metadata.allowsPreferredRichTextImport = nil
+                metadata.allowsPlainTextRichImport = nil
+                if index == 2 { metadata.colorVerificationState = nil }
+            }
+        }
 
         let reopened = IncrementalEncryptedClipboardHistoryStore(databaseURL: fixture.databaseURL, keyStore: fixture.keyStore)
         let loaded = Dictionary(uniqueKeysWithValues: try reopened.load().map { ($0.id, $0) })
-        for (item, expectedAvailability) in zip(items, [true, false]) {
+        for (item, expectedAvailability) in zip(items, expectedAvailability) {
             let restored = try XCTUnwrap(loaded[item.id])
             XCTAssertNil(restored.payload)
             XCTAssertTrue(restored.mayHaveImportableRichText)
@@ -351,14 +362,19 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
     }
 
-    private func omitPlainTextImportMetadata(for id: UUID, key: SymmetricKey, database: OpaquePointer) throws {
+    private func editMetadata(
+        for id: UUID,
+        key: SymmetricKey,
+        database: OpaquePointer,
+        edit: (inout IncrementalEncryptedClipboardHistoryStore.StoredMetadata) -> Void
+    ) throws {
         let envelope = try metadata(for: id, database: database)
         let header = Data("MTHM1".utf8)
         let authenticatedID = Data(id.uuidString.utf8)
         let box = try AES.GCM.SealedBox(combined: envelope.dropFirst(header.count))
         let plaintext = try AES.GCM.open(box, using: key, authenticating: authenticatedID)
         var metadata = try JSONDecoder().decode(IncrementalEncryptedClipboardHistoryStore.StoredMetadata.self, from: plaintext)
-        metadata.allowsPlainTextRichImport = nil
+        edit(&metadata)
         let sealed = try AES.GCM.seal(JSONEncoder().encode(metadata), using: key, authenticating: authenticatedID)
         let updated = header + (try XCTUnwrap(sealed.combined))
         var statement: OpaquePointer?

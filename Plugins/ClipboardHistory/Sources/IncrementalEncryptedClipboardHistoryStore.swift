@@ -24,7 +24,8 @@ final class IncrementalEncryptedClipboardHistoryStore:
         var payloadDigest: Data
         // These summary fields were added while the incremental store was already in use by
         // development builds. Keep them optional so older encrypted rows remain decodable.
-        var allowsRichTextImport: Bool?
+        var allowsRichTextImport: Bool? // Legacy readers require every rich representation to be bounded.
+        var allowsPreferredRichTextImport: Bool?
         var allowsPlainTextRichImport: Bool?
         var richTextColorLiteral: String?
         // Earlier drafts could mark a fallback-derived swatch as checked. Their literals
@@ -67,7 +68,8 @@ final class IncrementalEncryptedClipboardHistoryStore:
             representationTypeIdentifiers = item.representationTypeIdentifiers
             hasSinglePlainTextRepresentation = item.hasSinglePlainTextRepresentation
             payloadDigest = item.payloadDigest
-            allowsRichTextImport = item.allowsRichTextImport
+            allowsRichTextImport = item.allowsPlainTextRichImport
+            allowsPreferredRichTextImport = item.allowsRichTextImport
             allowsPlainTextRichImport = item.kind == .richText ? item.allowsPlainTextRichImport : nil
             richTextColorLiteral = item.storedRichTextColorLiteral
             colorVerificationState = item.richTextColorVerificationState
@@ -162,10 +164,9 @@ final class IncrementalEncryptedClipboardHistoryStore:
                 guard metadata.id == id else {
                     throw ClipboardHistoryStoreError.authenticationFailed
                 }
-                // Earlier drafts stored the preferred format's eligibility. Only inspect the old
-                // payload when a plain-text action would otherwise depend on that ambiguous flag.
-                if metadata.kind == .richText, metadata.text.isEmpty,
-                   metadata.allowsPlainTextRichImport == nil, metadata.colorVerificationState != nil,
+                // Earlier drafts wrote preferred eligibility to the legacy field. An older build
+                // can retain that flag while dropping the newer metadata during a last-use update.
+                if metadata.kind == .richText, metadata.allowsPlainTextRichImport == nil,
                    metadata.allowsRichTextImport == true,
                    metadata.payloadByteCount > ClipboardRichTextInterpretation.maximumFormattedByteCount {
                     let payload = try? readPayload(id: id, key: key, database: database)
@@ -493,8 +494,8 @@ final class IncrementalEncryptedClipboardHistoryStore:
             representationTypeIdentifiers: boundedRepresentationTypes,
             hasSinglePlainTextRepresentation: metadata.hasSinglePlainTextRepresentation,
             payloadDigest: metadata.payloadDigest,
-            allowsRichTextImport: metadata.allowsRichTextImport ?? false,
-            allowsPlainTextRichImport: metadata.allowsPlainTextRichImport,
+            allowsRichTextImport: metadata.allowsPreferredRichTextImport ?? metadata.allowsRichTextImport ?? false,
+            allowsPlainTextRichImport: metadata.allowsPlainTextRichImport ?? metadata.allowsRichTextImport,
             textCharacterCount: metadata.textCharacterCount ?? metadata.text.count,
             textLineCount: metadata.textLineCount ?? Self.lineCount(metadata.text),
             isSearchTextTruncated: metadata.isSearchTextTruncated ?? false,
