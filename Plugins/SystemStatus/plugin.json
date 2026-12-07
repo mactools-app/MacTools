@@ -132,7 +132,7 @@
       "zh-Hant": "記憶體壓力"
     }
   },
-  "version": "2.1.1",
+  "version": "2.1.2",
   "minHostVersion": "2.2.5",
   "pluginKitVersion": 7,
   "bundleRelativePath": "SystemStatus.bundle",

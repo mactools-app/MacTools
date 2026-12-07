@@ -52,7 +52,7 @@
       "summary": "搜尋並集中調整目前 Mac 的常用設定"
     }
   },
-  "version": "2.2.0",
+  "version": "2.2.1",
   "minHostVersion": "2.2.5",
   "pluginKitVersion": 7,
   "bundleRelativePath": "MacSettings.bundle",

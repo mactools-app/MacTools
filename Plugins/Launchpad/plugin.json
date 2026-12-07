@@ -99,7 +99,7 @@
       "zh-Hant": "模糊搜尋"
     }
   },
-  "version": "2.2.0",
+  "version": "2.2.1",
   "minHostVersion": "2.2.5",
   "pluginKitVersion": 7,
   "bundleRelativePath": "Launchpad.bundle",

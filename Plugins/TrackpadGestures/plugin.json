@@ -62,7 +62,7 @@
     "discovery.touch-and-hold": "@localizable.gesture.category.longTouch",
     "discovery.physical-click": "@localizable.gesture.category.click"
   },
-  "version": "2.1.0",
+  "version": "2.1.1",
   "minHostVersion": "2.2.5",
   "pluginKitVersion": 7,
   "bundleRelativePath": "TrackpadGestures.bundle",

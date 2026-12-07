@@ -336,7 +336,7 @@
       "zh-Hant": "停止命令"
     }
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minHostVersion": "2.2.5",
   "pluginKitVersion": 7,
   "bundleRelativePath": "VoiceControl.bundle",
