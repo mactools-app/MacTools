@@ -71,6 +71,39 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         XCTAssertEqual(try loaded.loadPayload(), payload)
     }
 
+    func testOlderRichTextRowsUsePlainTextImportBoundsAfterReload() throws {
+        let fixture = try makeFixture()
+        let limit = ClipboardRichTextInterpretation.maximumFormattedByteCount
+        let html = "<b>#123ABC</b><!--" + String(repeating: "h", count: limit * 3 / 4) + "-->"
+        let items = [limit * 3 / 4, limit].map { alternateSize in
+            let rtf = "{\\rtf1{\\*\\comment " + String(repeating: "r", count: alternateSize) + "}#123ABC}"
+            let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+                .init(typeIdentifier: ClipboardRepresentationType.html, data: Data(html.utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data(rtf.utf8)),
+            ])])
+            return ClipboardHistoryItem(id: UUID(), payload: payload, capturedAt: .now, sourceApplication: nil,
+                isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#123ABC", richTextColorVerificationState: .verified)
+        }
+        try fixture.store.save(items)
+        XCTAssertEqual(items.map(ClipboardPlainTextConversion.isAvailable(for:)), [true, false])
+
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(fixture.databaseURL.path, &database, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        let connection = try XCTUnwrap(database)
+        defer { sqlite3_close(connection) }
+        let key = SymmetricKey(data: try XCTUnwrap(fixture.keyStore.loadKey()))
+        for item in items { try omitPlainTextImportMetadata(for: item.id, key: key, database: connection) }
+
+        let reopened = IncrementalEncryptedClipboardHistoryStore(databaseURL: fixture.databaseURL, keyStore: fixture.keyStore)
+        let loaded = Dictionary(uniqueKeysWithValues: try reopened.load().map { ($0.id, $0) })
+        for (item, expectedAvailability) in zip(items, [true, false]) {
+            let restored = try XCTUnwrap(loaded[item.id])
+            XCTAssertNil(restored.payload)
+            XCTAssertTrue(restored.mayHaveImportableRichText)
+            XCTAssertEqual(ClipboardPlainTextConversion.isAvailable(for: restored), expectedAvailability)
+        }
+    }
+
     func testTargetedChangesPreserveUnchangedEncryptedRowsAndLazyPayloads() throws {
         let fixture = try makeFixture()
         let originals = (0..<3).map(sampleItem)
@@ -316,6 +349,29 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
             throw TestError.invalidMetadata
         }
         return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+    }
+
+    private func omitPlainTextImportMetadata(for id: UUID, key: SymmetricKey, database: OpaquePointer) throws {
+        let envelope = try metadata(for: id, database: database)
+        let header = Data("MTHM1".utf8)
+        let authenticatedID = Data(id.uuidString.utf8)
+        let box = try AES.GCM.SealedBox(combined: envelope.dropFirst(header.count))
+        let plaintext = try AES.GCM.open(box, using: key, authenticating: authenticatedID)
+        var metadata = try JSONDecoder().decode(IncrementalEncryptedClipboardHistoryStore.StoredMetadata.self, from: plaintext)
+        metadata.allowsPlainTextRichImport = nil
+        let sealed = try AES.GCM.seal(JSONEncoder().encode(metadata), using: key, authenticating: authenticatedID)
+        let updated = header + (try XCTUnwrap(sealed.combined))
+        var statement: OpaquePointer?
+        let result = sqlite3_prepare_v2(database, "UPDATE items SET metadata = ? WHERE id = ?", -1, &statement, nil)
+        guard result == SQLITE_OK, let statement else { throw TestError.sqlite(result) }
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let binding = updated.withUnsafeBytes { bytes in
+            sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), transient)
+        }
+        XCTAssertEqual(binding, SQLITE_OK)
+        XCTAssertEqual(sqlite3_bind_text(statement, 2, id.uuidString, -1, transient), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE)
     }
 
 }

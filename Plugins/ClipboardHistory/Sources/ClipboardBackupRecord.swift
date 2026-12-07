@@ -111,6 +111,7 @@ struct ClipboardBackupRecord: Codable, Sendable {
             value.imageSearchText = value.imageSearchText ?? old.imageSearchText
             value.hasCompletedImageTextIndexing = (value.hasCompletedImageTextIndexing ?? false) || (old.hasCompletedImageTextIndexing ?? false)
             if value.kind == .richText {
+                value.allowsPlainTextRichImport = value.allowsPlainTextRichImport ?? old.allowsPlainTextRichImport
                 // A verified negative is a result. Keep the literal and its verification state
                 // together, with the original search summary from the same record.
                 switch (value.colorVerificationState, old.colorVerificationState) {

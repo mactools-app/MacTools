@@ -188,12 +188,18 @@ enum ClipboardRichTextInterpretation {
         ].contains(typeIdentifier)
     }
 
+    private static func allowsPlainTextRichImport(_ representations: [ClipboardStoredRepresentation]) -> Bool {
+        // Existing plain-text actions use the producer's plain fallback if any rich flavor is large.
+        !representations.isEmpty && representations.allSatisfy { $0.data.count <= maximumFormattedByteCount }
+    }
+
+    static func allowsPlainTextRichImport(_ payload: ClipboardHistoryPayload) -> Bool {
+        allowsPlainTextRichImport(richRepresentations(in: payload))
+    }
+
     static func visibleTextForPlainTextConversion(_ payload: ClipboardHistoryPayload) -> String? {
         let representations = richRepresentations(in: payload)
-        // Existing plain-text actions use the producer's plain fallback if any rich flavor is large.
-        guard boundedPrefix(of: representations).count == representations.count else {
-            return nil
-        }
+        guard allowsPlainTextRichImport(representations) else { return nil }
         return ClipboardRichText.attributedString(for: representations)?.string
     }
 }
@@ -322,7 +328,7 @@ enum ClipboardPlainTextConversion {
         switch item.kind {
         case .richText:
             !item.text.isEmpty
-                || item.mayHaveImportableRichText
+                || item.allowsPlainTextRichImport
         case .image:
             !(item.imageSearchText ?? "").isEmpty
         case .files:

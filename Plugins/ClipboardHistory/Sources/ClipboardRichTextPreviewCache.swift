@@ -3,10 +3,18 @@ import Foundation
 struct ClipboardRichTextPreviewKey: Hashable {
     let item: ClipboardEmbeddedPreviewKey
     let fallbackText: String
+    let allowsFormattedImport: Bool
 
     init(_ item: ClipboardHistoryItem) {
         self.item = ClipboardEmbeddedPreviewKey(item)
         fallbackText = item.previewFallbackText
+        allowsFormattedImport = item.mayHaveImportableRichText
+    }
+
+    func canReuse(_ preview: ClipboardRichTextPreviewResult, from previous: Self) -> Bool {
+        guard item == previous.item else { return false }
+        if case .formatted = preview { return true }
+        return self == previous
     }
 }
 
@@ -15,6 +23,7 @@ struct ClipboardRichTextPreviewKey: Hashable {
 @MainActor
 final class ClipboardRichTextPreviewCache {
     private struct Entry {
+        let key: ClipboardRichTextPreviewKey
         let result: ClipboardRichTextPreviewResult
         var access: UInt64
     }
@@ -22,7 +31,7 @@ final class ClipboardRichTextPreviewCache {
     private let maximumCount: Int
     private let loader: (ClipboardHistoryItem) async -> ClipboardRichTextPreviewLoader.LoadResult
     private let publishColorMetadata: ((ClipboardHistoryItem) -> Void)?
-    private var entries: [ClipboardRichTextPreviewKey: Entry] = [:]
+    private var entries: [ClipboardEmbeddedPreviewKey: Entry] = [:]
     private var access: UInt64 = 0
     private var pendingKey: ClipboardRichTextPreviewKey?
     private var generation: UInt64 = 0
@@ -54,10 +63,10 @@ final class ClipboardRichTextPreviewCache {
 
     func cachedPreview(for item: ClipboardHistoryItem) -> ClipboardRichTextPreviewResult? {
         let key = ClipboardRichTextPreviewKey(item)
-        guard var entry = entries[key] else { return nil }
+        guard var entry = entries[key.item], key.canReuse(entry.result, from: entry.key) else { return nil }
         access &+= 1
         entry.access = access
-        entries[key] = entry
+        entries[key.item] = entry
         return entry.result
     }
 
@@ -81,7 +90,7 @@ final class ClipboardRichTextPreviewCache {
     }
 
     func retain(where isValid: (ClipboardEmbeddedPreviewKey) -> Bool) {
-        entries = entries.filter { isValid($0.key.item) }
+        entries = entries.filter { isValid($0.key) }
         if let pendingKey, !isValid(pendingKey.item) { invalidatePendingLoad() }
     }
 
@@ -98,12 +107,12 @@ final class ClipboardRichTextPreviewCache {
     private func insert(_ result: ClipboardRichTextPreviewResult, for key: ClipboardRichTextPreviewKey) {
         guard maximumCount > 0 else { return }
         // Each imported document is already bounded by the rich-text preview policy.
-        entries = entries.filter { $0.key.item.itemID != key.item.itemID }
+        entries = entries.filter { $0.key.itemID != key.item.itemID }
         if entries.count >= maximumCount,
            let oldest = entries.min(by: { $0.value.access < $1.value.access })?.key {
             entries.removeValue(forKey: oldest)
         }
         access &+= 1
-        entries[key] = Entry(result: result, access: access)
+        entries[key.item] = Entry(key: key, result: result, access: access)
     }
 }

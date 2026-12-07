@@ -140,6 +140,28 @@ final class ClipboardRichTextPreviewCacheTests: XCTestCase {
         XCTAssertFalse(result.showsSwatch(actualColor))
     }
 
+    func testFormattedHTMLPreviewSurvivesPublishingItsOwnColor() async throws {
+        let helperURL = try XCTUnwrap(ClipboardPasteboardReaderProcessTests.helperURL)
+        let reader = ClipboardPasteboardReaderProcess.htmlPreviewReader { helperURL }
+        defer { reader.stopImmediately() }
+        let pending = ClipboardHistoryItem(id: UUID(), payload: .init(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<b>#123ABC</b>".utf8)),
+        ])]), capturedAt: .now, sourceApplication: nil, isPinned: false, lastUsedAt: nil,
+            richTextColorVerificationState: .pending)
+        var metadata: ClipboardHistoryItem?
+        let cache = ClipboardRichTextPreviewCache(htmlReader: reader, publishColorMetadata: { metadata = $0 })
+
+        let preview = await cache.preview(for: pending)
+        let verified = try XCTUnwrap(metadata)
+        let color = try XCTUnwrap(ClipboardColorValue.literal(for: verified))
+        XCTAssertTrue(preview.showsSwatch(color))
+        XCTAssertEqual(verified.previewFallbackText, "#123ABC")
+        guard case let .formatted(document)? = cache.cachedPreview(for: verified) else {
+            return XCTFail("The formatted preview should still be cached for the same payload")
+        }
+        XCTAssertTrue(ClipboardRichTextPreviewKey(verified).canReuse(.formatted(document), from: .init(pending)))
+    }
+
     private func htmlItem(
         _ html: String, fallback: String, alternate: ClipboardStoredRepresentation? = nil
     ) -> ClipboardHistoryItem {

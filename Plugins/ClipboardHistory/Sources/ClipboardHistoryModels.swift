@@ -698,6 +698,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
     private(set) var semanticTraits: Set<ClipboardHistorySemanticTrait>
     let payloadDigest: Data
     private(set) var allowsRichTextImport: Bool
+    let allowsPlainTextRichImport: Bool
     private(set) var textCharacterCount: Int
     private(set) var textLineCount: Int
     private(set) var isSearchTextTruncated: Bool
@@ -748,6 +749,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         hasSinglePlainTextRepresentation = payload.hasSinglePlainTextRepresentation
         payloadDigest = precomputedPayloadDigest ?? Self.digest(payload)
         allowsRichTextImport = ClipboardRichTextInterpretation.allowsFormattedImport(payload)
+        allowsPlainTextRichImport = kind == .richText && ClipboardRichTextInterpretation.allowsPlainTextRichImport(payload)
         textCharacterCount = searchableText.count
         textLineCount = Self.lineCount(searchableText)
         isSearchTextTruncated = searchableText.count > Self.maximumSearchableCharacterCount
@@ -843,6 +845,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         searchIndex: ClipboardHistorySearchIndex? = nil,
         payloadDigest: Data,
         allowsRichTextImport: Bool,
+        allowsPlainTextRichImport: Bool? = nil,
         textCharacterCount: Int,
         textLineCount: Int,
         isSearchTextTruncated: Bool,
@@ -887,6 +890,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         )
         self.payloadDigest = payloadDigest
         self.allowsRichTextImport = allowsRichTextImport
+        self.allowsPlainTextRichImport = kind == .richText && (allowsPlainTextRichImport ?? allowsRichTextImport)
         self.textCharacterCount = textCharacterCount
         self.textLineCount = textLineCount
         self.isSearchTextTruncated = isSearchTextTruncated || text.count > Self.maximumSearchableCharacterCount
@@ -1100,6 +1104,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         )
         payloadDigest = Self.digest(payload)
         allowsRichTextImport = ClipboardRichTextInterpretation.allowsFormattedImport(payload)
+        allowsPlainTextRichImport = kind == .richText && ClipboardRichTextInterpretation.allowsPlainTextRichImport(payload)
         textCharacterCount = searchableText.count
         textLineCount = Self.lineCount(searchableText)
         isSearchTextTruncated = searchableText.count > Self.maximumSearchableCharacterCount
@@ -1164,6 +1169,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             && lhs.semanticTraits == rhs.semanticTraits
             && lhs.payloadDigest == rhs.payloadDigest
             && lhs.allowsRichTextImport == rhs.allowsRichTextImport
+            && lhs.allowsPlainTextRichImport == rhs.allowsPlainTextRichImport
             && lhs.textCharacterCount == rhs.textCharacterCount
             && lhs.textLineCount == rhs.textLineCount
             && lhs.isSearchTextTruncated == rhs.isSearchTextTruncated

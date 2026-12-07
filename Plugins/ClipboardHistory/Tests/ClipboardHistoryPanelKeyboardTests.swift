@@ -183,6 +183,28 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         XCTAssertEqual(model.visibleItems.map(\.id), [image.id])
     }
 
+    func testNewSnippetIsRevealedAfterFilteredOpeningCompletes() async {
+        let model = ClipboardHistoryPanelModel()
+        let history = item(text: "prior clipboard entry", pinned: false)
+        let created = ClipboardSavedItem(title: "New reply", savedKind: .snippet,
+            payload: .plainText("template"), templateText: "template")
+        let newer = ClipboardSavedItem(title: "Another reply", savedKind: .snippet,
+            createdAt: .now.addingTimeInterval(60), payload: .plainText("other template"), templateText: "other template")
+        model.prepareForPresentationAsynchronously(items: [history], historyRevision: 1, savedRevision: 1, initialMode: .snippets)
+        model.applyFilter(.type(.image))
+        model.updateSavedItems([created], revision: 2)
+        model.revealCreatedSnippet(id: created.id, savedItems: [created])
+        model.updateSavedItems([newer, created], revision: 3)
+
+        await model.waitForPresentationPreparationForTesting()
+        await model.waitForSearchForTesting()
+
+        XCTAssertEqual(model.filters, .init(scope: .snippets))
+        XCTAssertEqual(Set(model.visibleItems.map(\.id)), [created.id, newer.id])
+        XCTAssertEqual(model.selectedItemID, created.id)
+        XCTAssertTrue(model.canPasteCurrentResults)
+    }
+
     func testAllScopeShowsSavedCapturedItemOnceWithItsOriginalIdentity() async throws {
         var savedCapturedItem = item(
             payload: ClipboardHistoryPayload.plainText("shared text"),

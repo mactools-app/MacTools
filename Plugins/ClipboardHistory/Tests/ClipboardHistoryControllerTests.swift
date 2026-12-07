@@ -444,6 +444,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         defer { fixture.controller.stop() }
         await waitUntilLoaded(fixture.controller)
 
+        XCTAssertTrue(ClipboardPlainTextConversion.isAvailable(for: item))
         XCTAssertTrue(fixture.controller.copyItemAsPlainText(id: item.id))
         XCTAssertEqual(fixture.pasteboard.lastWrittenPayload, .plainText("Producer alternative"))
         let copied = await fixture.controller.copyItem(id: item.id)
