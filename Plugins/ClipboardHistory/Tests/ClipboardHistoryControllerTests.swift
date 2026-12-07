@@ -234,6 +234,81 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         fixture.controller.stop()
     }
 
+    func testFormattedHexColorsAreDetectedOnFirstCopyAndReplayOriginalPayload() async throws {
+        let fixture = makeFixture()
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+
+        let representations: [[ClipboardStoredRepresentation]] = [
+            [.init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8))],
+            [.init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<b>&#35;FF6600</b>".utf8))],
+            [
+                .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<a href='https://example.com'>#FF6600</a>".utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("#FF6600".utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.url, data: Data("https://example.com".utf8)),
+            ],
+        ]
+        for (index, representations) in representations.enumerated() {
+            let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: representations)])
+            fixture.pasteboard.simulateCopy(payload)
+            fixture.controller.processPasteboardChange()
+            await fixture.controller.waitForCaptureProcessingForTesting()
+
+            XCTAssertEqual(fixture.controller.items.count, index + 1)
+            let item = try XCTUnwrap(fixture.controller.items.first)
+            XCTAssertEqual(item.kind, .richText)
+            XCTAssertTrue(ClipboardHistoryContentFilter.text.matches(item))
+            XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(item))
+            XCTAssertEqual(ClipboardColorValue.literal(for: item)?.hex, "#FF6600")
+            XCTAssertTrue(ClipboardHistorySearch.matches(index: item.searchIndex, query: "#FF6600"))
+            let didCopy = await fixture.controller.copyItem(id: item.id)
+            XCTAssertTrue(didCopy)
+            XCTAssertEqual(fixture.pasteboard.lastWrittenPayload, payload)
+        }
+    }
+
+    func testRichTextWithEmbeddedHexRemainsAFormattedDocument() async throws {
+        let fixture = makeFixture()
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 Brand color: \\b #FF6600}".utf8)),
+        ])])
+        fixture.pasteboard.simulateCopy(payload)
+        fixture.controller.processPasteboardChange()
+        await fixture.controller.waitForCaptureProcessingForTesting()
+
+        let item = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertEqual(item.kind, .richText)
+        XCTAssertFalse(ClipboardHistoryContentFilter.color.matches(item))
+        XCTAssertNil(ClipboardColorValue.literal(for: item))
+    }
+
+    func testCopyingNewestLegacyRichTextColorUpdatesItsExistingEntry() async throws {
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8)),
+        ])])
+        let legacyItem = ClipboardHistoryItem(
+            id: UUID(), payload: payload, capturedAt: Date(), sourceApplication: nil, isPinned: false, lastUsedAt: nil
+        )
+        XCTAssertFalse(ClipboardHistoryContentFilter.color.matches(legacyItem))
+        let fixture = makeFixture(initialItems: [legacyItem])
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+
+        fixture.pasteboard.simulateCopy(payload)
+        fixture.controller.processPasteboardChange()
+        await fixture.controller.waitForCaptureProcessingForTesting()
+
+        XCTAssertEqual(fixture.controller.items.map(\.id), [legacyItem.id])
+        let updated = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(updated))
+    }
+
     func testCombinedPlainTextFailsAtomicallyWhenAnyCompletePayloadIsUnavailable() async {
         let available = ClipboardHistoryItem(
             id: UUID(),

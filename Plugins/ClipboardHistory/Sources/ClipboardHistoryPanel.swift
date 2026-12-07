@@ -3841,12 +3841,15 @@ enum ClipboardHistorySearchQueryPresentation {
 
 @MainActor
 struct ClipboardRichTextPreviewView: View {
+    private static let minimumSideBySideWidth: CGFloat = 500
+
     let item: ClipboardHistoryItem
     let localization: PluginLocalization
     var cache: ClipboardRichTextPreviewCache? = nil
 
     var resetID: UInt = 0
     var isActive = true
+    var availableWidth: CGFloat = 0
     @State private var retryID: UInt = 0
     @State private var preview: ClipboardRichTextPreviewResult?
     @Environment(\.colorScheme) private var appColorScheme
@@ -3857,6 +3860,48 @@ struct ClipboardRichTextPreviewView: View {
     }
 
     var body: some View {
+        let color = ClipboardColorValue.literal(for: item)
+        let isBesideText = color != nil && availableWidth >= Self.minimumSideBySideWidth
+        let layout = isBesideText
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+        layout {
+            previewContent(minimumCanvasHeight: isBesideText ? 62 : nil)
+            if let color {
+                ClipboardRichTextColorPreview(value: color, localization: localization, isBesideText: isBesideText)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(10)
+        .background(Color(nsColor: .underPageBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(PluginSettingsTheme.Palette.cardBorder, lineWidth: 1)
+        }
+        .onChange(of: item.id) { _, _ in canvasSelection = ClipboardRichTextCanvasSelection() }
+        .onChange(of: resetID) { _, _ in canvasSelection = ClipboardRichTextCanvasSelection() }
+        .task(id: ClipboardPreviewRequestID(key: ClipboardEmbeddedPreviewKey(item), retry: retryID,
+                                            presentation: resetID, isActive: isActive)) {
+            preview = nil
+            guard isActive else { return }
+            if let cached = cache?.cachedPreview(for: item) {
+                preview = cached
+                return
+            }
+            guard await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
+            let fallbackText = item.text
+            let loadedPreview: ClipboardRichTextPreviewResult
+            if let cache {
+                loadedPreview = await cache.preview(for: item)
+            } else {
+                loadedPreview = await ClipboardRichTextPreviewLoader.load(for: item, fallbackText: fallbackText)
+            }
+            guard !Task.isCancelled else { return }
+            preview = loadedPreview
+        }
+    }
+
+    private func previewContent(minimumCanvasHeight: CGFloat?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(
@@ -3924,37 +3969,10 @@ struct ClipboardRichTextPreviewView: View {
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .padding(14)
+            .frame(minHeight: minimumCanvasHeight, alignment: .topLeading)
             .background(Color(nsColor: canvas.backgroundColor))
             .foregroundStyle(.primary)
             .environment(\.colorScheme, canvas.colorScheme)
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(10)
-        .background(Color(nsColor: .underPageBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(PluginSettingsTheme.Palette.cardBorder, lineWidth: 1)
-        }
-        .onChange(of: item.id) { _, _ in canvasSelection = ClipboardRichTextCanvasSelection() }
-        .onChange(of: resetID) { _, _ in canvasSelection = ClipboardRichTextCanvasSelection() }
-        .task(id: ClipboardPreviewRequestID(key: ClipboardEmbeddedPreviewKey(item), retry: retryID,
-                                            presentation: resetID, isActive: isActive)) {
-            preview = nil
-            guard isActive else { return }
-            if let cached = cache?.cachedPreview(for: item) {
-                preview = cached
-                return
-            }
-            guard await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
-            let fallbackText = item.text
-            let loadedPreview: ClipboardRichTextPreviewResult
-            if let cache {
-                loadedPreview = await cache.preview(for: item)
-            } else {
-                loadedPreview = await ClipboardRichTextPreviewLoader.load(for: item, fallbackText: fallbackText)
-            }
-            guard !Task.isCancelled else { return }
-            preview = loadedPreview
         }
     }
 
@@ -4654,13 +4672,15 @@ struct ClipboardHistoryPanelView: View {
 
     private var historyResults: some View {
         GeometryReader { geometry in
+            let listWidth = listWidth(availableWidth: geometry.size.width)
+            let detailWidth = geometry.size.width - listWidth - 2 * Layout.columnSpacing - Layout.columnDividerWidth
             HStack(spacing: Layout.columnSpacing) {
                 historyList
-                    .frame(width: listWidth(availableWidth: geometry.size.width))
+                    .frame(width: listWidth)
                 if settings.showsPanelPreview {
                     Divider()
                         .frame(width: Layout.columnDividerWidth)
-                    detail
+                    detail(availableWidth: detailWidth)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -5240,7 +5260,7 @@ struct ClipboardHistoryPanelView: View {
     }
 
     @ViewBuilder
-    private var detail: some View {
+    private func detail(availableWidth: CGFloat) -> some View {
         if let item = selectedItem {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -5283,7 +5303,7 @@ struct ClipboardHistoryPanelView: View {
                         .lineLimit(2)
                         .help(selectionOrderHint)
                 }
-                detailPreviewSurface(item)
+                detailPreviewSurface(item, availableWidth: availableWidth)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
@@ -6738,7 +6758,7 @@ struct ClipboardHistoryPanelView: View {
     }
 
     @ViewBuilder
-    private func detailPreviewSurface(_ item: ClipboardHistoryItem) -> some View {
+    private func detailPreviewSurface(_ item: ClipboardHistoryItem, availableWidth: CGFloat) -> some View {
         switch item.kind {
         case .image, .pdf:
             ClipboardEmbeddedPreviewView(
@@ -6779,7 +6799,8 @@ struct ClipboardHistoryPanelView: View {
         case .richText:
             ScrollView {
                 ClipboardRichTextPreviewView(item: item, localization: localization, cache: richTextPreviewCache,
-                    resetID: model.previewResetRevision, isActive: model.isPreviewPresentationActive)
+                    resetID: model.previewResetRevision, isActive: model.isPreviewPresentationActive,
+                    availableWidth: availableWidth)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         default:

@@ -58,6 +58,42 @@ enum ClipboardRichText {
     }
 }
 
+enum ClipboardRichTextColorDetection {
+    static func literal(in payload: ClipboardHistoryPayload, importedText: String? = nil) -> String? {
+        guard payload.pasteboardItems.count == 1, payload.kind == .richText,
+              let text = plainText(in: payload) ?? importedText,
+              ClipboardColorValue(hex: text) != nil else { return nil }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func needsImport(_ payload: ClipboardHistoryPayload) -> Bool {
+        payload.pasteboardItems.count == 1
+            && payload.kind == .richText
+            && payload.byteCount <= ClipboardRichTextPreviewPolicy.maximumFormattedByteCount
+            && ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload)
+            && plainText(in: payload) == nil
+    }
+
+    static func importTextIfNeeded(from payload: ClipboardHistoryPayload) async -> String? {
+        guard !Task.isCancelled, needsImport(payload) else { return nil }
+        let text: String?
+        if payload.representations.contains(where: { $0.typeIdentifier == ClipboardRepresentationType.html }) {
+            // AppKit's HTML importer synchronizes with WebKit on the main thread.
+            text = await MainActor.run {
+                guard !Task.isCancelled else { return nil }
+                return ClipboardRichText.attributedString(for: payload)?.string
+            }
+        } else {
+            text = ClipboardRichText.attributedString(for: payload)?.string
+        }
+        return literal(in: payload, importedText: text)
+    }
+
+    private static func plainText(in payload: ClipboardHistoryPayload) -> String? {
+        payload.plainTexts.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+}
+
 enum ClipboardRichTextPreviewResult: Sendable {
     case formatted(ClipboardRichTextPreviewDocument)
     case plainText(String, isSimplified: Bool)

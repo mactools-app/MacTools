@@ -1315,7 +1315,8 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
 
         if captureProcessingTask != nil
             || payload.byteCount > Self.maximumSynchronousCaptureByteCount
-            || items.first?.isSearchTextTruncated == true {
+            || items.first?.isSearchTextTruncated == true
+            || ClipboardRichTextColorDetection.needsImport(payload) {
             enqueueCaptureProcessing(
                 payload: payload,
                 sourceApplication: sourceApplication,
@@ -1414,13 +1415,15 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                     $0.isInHistory && !self.pendingDeletedItemIDs.contains($0.id)
                 })
                 let worker = Task.detached(priority: .userInitiated) {
-                    ClipboardCapturePolicy.evaluatePayload(
+                    let importedColorLiteral = await ClipboardRichTextColorDetection.importTextIfNeeded(from: payload)
+                    return ClipboardCapturePolicy.evaluatePayload(
                         payload,
                         sourceApplication: source.application,
                         settings: settings,
                         newestItem: newestItem,
                         now: capturedAt,
-                        source: source
+                        source: source,
+                        importedColorLiteral: importedColorLiteral
                     )
                 }
                 let decision = await withTaskCancellationHandler {

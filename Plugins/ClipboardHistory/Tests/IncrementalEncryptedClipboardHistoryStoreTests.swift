@@ -45,6 +45,25 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         XCTAssertNotNil(loadedItem.payload)
     }
 
+    func testRichTextColorRemainsFilterableAfterReloadWithLazyPayload() throws {
+        let fixture = try makeFixture()
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #f608}".utf8)),
+        ])])
+        let item = ClipboardHistoryItem(
+            id: UUID(), payload: payload, capturedAt: Date(), sourceApplication: nil,
+            isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#f608"
+        )
+        try fixture.store.save([item])
+
+        let reopened = IncrementalEncryptedClipboardHistoryStore(databaseURL: fixture.databaseURL, keyStore: fixture.keyStore)
+        let loaded = try XCTUnwrap(reopened.load().first)
+        XCTAssertNil(loaded.payload)
+        XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(loaded))
+        XCTAssertEqual(ClipboardColorValue.literal(for: loaded)?.hex, "#FF660088")
+        XCTAssertEqual(try loaded.loadPayload(), payload)
+    }
+
     func testTargetedChangesPreserveUnchangedEncryptedRowsAndLazyPayloads() throws {
         let fixture = try makeFixture()
         let originals = (0..<3).map(sampleItem)
