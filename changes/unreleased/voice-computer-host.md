@@ -1,5 +1,7 @@
 ---
 release: app
 type: added
+area: Voice Assistant
 ---
-Support explicitly declared computer actions bundled with Voice Assistant while retaining native confirmation, cancellation, and per-session access checks.
+
+Support bundled Voice Assistant computer actions, floating-panel approvals, and interface-navigation distinction while retaining host permission and session checks.

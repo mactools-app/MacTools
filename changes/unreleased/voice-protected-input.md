@@ -1,6 +1,7 @@
 ---
 release: plugin
-plugin: voice-control
 type: security
+area: Voice Assistant
 ---
-Voice Assistant skips protected app content when reading menus or sending input, and checks control ancestry before rereading values.
+
+Voice Assistant skips protected app content when reading menus or sending input, and verifies control ancestry before rereading values.

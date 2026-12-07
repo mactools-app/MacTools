@@ -1,6 +1,6 @@
 import Foundation
 
-/// An optional semantic function name for an already exposed canonical voice action. Added in host 2.2.4.
+/// An optional semantic function name for an already exposed canonical voice action. Added in host 2.2.5.
 public struct PluginVoiceFunction: Equatable, Sendable {
     public let actionID: String
     public let name: String

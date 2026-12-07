@@ -1,6 +1,7 @@
 ---
 release: plugin
 type: changed
+area: Dynamic Island Hover Panel
 ---
 
-The Dynamic Island hover panel can morph from the notch or use the Classic popover, with an animation-speed setting. Trigger geometry controls appear only for Classic, and the first hover after Escape reopens it.
+The Dynamic Island hover panel can morph from the notch with adjustable speed or use the Classic popover with optional side and lower triggers. Requires MacTools 2.2.5 or later.
