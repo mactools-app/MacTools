@@ -122,7 +122,8 @@ final class ClipboardBackupServiceTests: XCTestCase {
         )
         let captured = ClipboardHistoryItem(
             id: id, payload: payload, capturedAt: Date(timeIntervalSince1970: 200),
-            sourceApplication: nil, isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#FF6600"
+            sourceApplication: nil, isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#FF6600",
+            richTextColorVerificationState: .verified
         )
         try source.history.save([legacy])
         try destination.history.save([captured])
@@ -138,6 +139,33 @@ final class ClipboardBackupServiceTests: XCTestCase {
         XCTAssertTrue(ClipboardHistorySearch.matches(index: restored.searchIndex, query: "#FF6600"))
         XCTAssertTrue(ClipboardHistorySearch.matches(index: restored.searchIndex, query: "design token coral"))
         XCTAssertEqual(try restored.loadPayload(), payload)
+    }
+
+    func testVerifiedNegativeWinsOverAnOlderDraftColorInBothBackupMergeDirections() throws {
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 Coral is #FF6600}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("Design token coral".utf8)),
+        ])])
+        let current = ClipboardHistoryItem(
+            id: UUID(), payload: payload, capturedAt: Date(), sourceApplication: nil, isPinned: false,
+            lastUsedAt: nil, richTextColorVerificationState: .verified
+        )
+        let metadata = try JSONEncoder().encode(ClipboardBackupRecord.History(item: current))
+        let encodedPayload = try PropertyListEncoder().encode(payload)
+        let record = ClipboardBackupRecord(table: .items, id: current.id, metadata: metadata, payload: encodedPayload)
+        var legacyMetadata = try XCTUnwrap(JSONSerialization.jsonObject(with: metadata) as? [String: Any])
+        legacyMetadata.removeValue(forKey: "richTextColorVerificationState")
+        legacyMetadata["hasCheckedRichTextColor"] = true
+        legacyMetadata["richTextColorLiteral"] = "#FF6600"
+        legacyMetadata["text"] = "#FF6600"
+        var legacy = record
+        legacy.metadata = try JSONSerialization.data(withJSONObject: legacyMetadata)
+
+        for merged in [try legacy.merging(record).history, try record.merging(legacy).history] {
+            XCTAssertEqual(merged.richTextColorVerificationState, .verified)
+            XCTAssertNil(merged.richTextColorLiteral)
+            XCTAssertEqual(merged.text, "Design token coral")
+        }
     }
 
     func testConflictingIDsPreserveBothAndDuplicateSnippetBodiesRemainDistinct() throws {

@@ -53,7 +53,7 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         ])])
         let item = ClipboardHistoryItem(
             id: UUID(), payload: payload, capturedAt: Date(), sourceApplication: nil,
-            isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#f608"
+            isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#f608", richTextColorVerificationState: .verified
         )
         try fixture.store.save([item])
 

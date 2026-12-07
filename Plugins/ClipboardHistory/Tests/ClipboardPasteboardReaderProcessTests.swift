@@ -114,6 +114,41 @@ final class ClipboardPasteboardReaderProcessTests: XCTestCase {
         XCTAssertEqual(launchCount, 1)
     }
 
+    func testStoppingHelperInvalidatesRequestsAlreadyWaitingForItsSlot() async throws {
+        let helperURL = try XCTUnwrap(Self.helperURL)
+        let reader = ClipboardPasteboardReaderProcess(
+            helperURL: { helperURL },
+            helperArguments: ["--verify-html-colors", "--response-delay-milliseconds", "1200"]
+        )
+        defer { reader.stopImmediately() }
+        let request = ClipboardPasteboardReaderRequest(
+            kind: .verifyHTMLColor, pasteboardName: "", maximumByteCount: 0,
+            expectedChangeCount: 0, html: Data("<b>#AABBCC</b>".utf8)
+        )
+        let active = Task { try await reader.read(request) }
+        let queued = Task { try await reader.read(request) }
+        defer {
+            active.cancel()
+            queued.cancel()
+        }
+        for _ in 0..<200 {
+            if await reader.waitingRequestCountForTesting == 1 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let waiting = await reader.waitingRequestCountForTesting
+        XCTAssertEqual(waiting, 1)
+        reader.stopImmediately()
+        let activeResult = await active.result
+        let queuedResult = await queued.result
+        for result in [activeResult, queuedResult] {
+            if case .success = result { XCTFail("A request from before stop completed successfully") }
+        }
+        let launchCount = await reader.launchCountForTesting
+        XCTAssertEqual(launchCount, 1)
+        let response = try await reader.read(request)
+        XCTAssertEqual(response.formattedText, "#AABBCC")
+    }
+
     func testExitedHelperIsRelaunchedForTheNextClipboardRevision() async throws {
         let helperURL = try XCTUnwrap(Self.helperURL)
         let pasteboard = NSPasteboard.withUniqueName()

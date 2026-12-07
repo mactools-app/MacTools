@@ -265,6 +265,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
             fixture.pasteboard.simulateCopy(payload)
             fixture.controller.processPasteboardChange()
             await fixture.controller.waitForCaptureProcessingForTesting()
+            await fixture.controller.waitForRichTextColorVerificationForTesting()
 
             XCTAssertEqual(fixture.controller.items.count, index + 1)
             let item = try XCTUnwrap(fixture.controller.items.first)
@@ -283,6 +284,41 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         }
     }
 
+    func testHTMLVerificationDoesNotDelayCaptureOrDropItWhenBackupOpens() async throws {
+        let helperURL = try XCTUnwrap(ClipboardPasteboardReaderProcessTests.helperURL)
+        let reader = ClipboardPasteboardReaderProcess(
+            helperURL: { helperURL },
+            helperArguments: ["--verify-html-colors", "--response-delay-milliseconds", "400"]
+        )
+        let fixture = makeFixture(htmlColorReader: reader)
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<b>#FF6600</b>".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("Design token coral".utf8)),
+        ])])
+        fixture.pasteboard.simulateCopy(payload)
+        fixture.controller.processPasteboardChange()
+        let pending = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertEqual(pending.richTextColorVerificationState, .pending)
+
+        fixture.pasteboard.simulateCopy("Latest plain copy")
+        fixture.controller.processPasteboardChange()
+        XCTAssertEqual(fixture.controller.items.map(\.text), ["Latest plain copy", "Design token coral"])
+
+        fixture.controller.suspendForBackup()
+        fixture.controller.resumeAfterBackup(restored: false)
+        await waitUntilLoaded(fixture.controller)
+        await fixture.controller.waitForRichTextColorVerificationForTesting()
+
+        XCTAssertEqual(fixture.controller.items.map(\.text), ["Latest plain copy", "Design token coral"])
+        let verified = try XCTUnwrap(fixture.controller.items.first { $0.id == pending.id })
+        XCTAssertEqual(verified.richTextColorLiteral, "#FF6600")
+        XCTAssertEqual(try verified.loadPayload(), payload)
+    }
+
     func testRichTextWithEmbeddedHexRemainsAFormattedDocument() async throws {
         let fixture = makeFixture()
         fixture.controller.start()
@@ -296,9 +332,11 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         fixture.pasteboard.simulateCopy(payload)
         fixture.controller.processPasteboardChange()
         await fixture.controller.waitForCaptureProcessingForTesting()
+        await fixture.controller.waitForRichTextColorVerificationForTesting()
 
         let item = try XCTUnwrap(fixture.controller.items.first)
         XCTAssertEqual(item.kind, .richText)
+        XCTAssertTrue(item.hasCheckedRichTextColor)
         XCTAssertFalse(ClipboardHistoryContentFilter.color.matches(item))
         XCTAssertNil(ClipboardColorValue.literal(for: item))
     }
@@ -375,7 +413,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         ])])
         let conflictingItem = ClipboardHistoryItem(
             id: UUID(), payload: conflictingPayload, capturedAt: legacyItem.capturedAt.addingTimeInterval(-1),
-            sourceApplication: nil, isPinned: false, lastUsedAt: nil
+            sourceApplication: nil, isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#FF6600"
         )
         let draftPayload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
             .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #00FF66}".utf8)),
@@ -391,6 +429,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
             lastUsedAt: nil, imageSearchText: nil, hasCompletedImageTextIndexing: false,
             richTextColorLiteral: "#00FF66", payloadLoader: { draftPayload }
         )
+        XCTAssertNil(conflictingItem.richTextColorLiteral)
         let fixture = makeFixture(initialItems: [legacyItem, conflictingItem, draftItem])
         fixture.controller.start()
         defer { fixture.controller.stop() }

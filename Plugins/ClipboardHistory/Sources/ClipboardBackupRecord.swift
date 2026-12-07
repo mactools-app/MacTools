@@ -111,14 +111,21 @@ struct ClipboardBackupRecord: Codable, Sendable {
             value.imageSearchText = value.imageSearchText ?? old.imageSearchText
             value.hasCompletedImageTextIndexing = (value.hasCompletedImageTextIndexing ?? false) || (old.hasCompletedImageTextIndexing ?? false)
             if value.kind == .richText {
-                value.richTextColorLiteral = ClipboardRichTextColorDetection.validatedLiteral(value.richTextColorLiteral)
-                    ?? ClipboardRichTextColorDetection.validatedLiteral(old.richTextColorLiteral)
-                if value.hasCheckedRichTextColor != true, old.hasCheckedRichTextColor == true {
+                // A verified negative is a result. Keep the literal and its verification state
+                // together, with the original search summary from the same record.
+                switch (value.richTextColorVerificationState, old.richTextColorVerificationState) {
+                case (.verified, _), (.pending, .pending), (.pending, nil):
+                    break
+                case (_, .verified), (nil, .pending):
+                    value.richTextColorLiteral = old.richTextColorLiteral
+                    value.richTextColorVerificationState = old.richTextColorVerificationState
                     value.text = old.text
                     value.textCharacterCount = old.textCharacterCount
                     value.textLineCount = old.textLineCount
                     value.isSearchTextTruncated = old.isSearchTextTruncated
-                    value.hasCheckedRichTextColor = true
+                case (nil, nil):
+                    value.richTextColorLiteral = ClipboardRichTextColorDetection.validatedLiteral(value.richTextColorLiteral)
+                        ?? ClipboardRichTextColorDetection.validatedLiteral(old.richTextColorLiteral)
                 }
             }
             record.metadata = try JSONEncoder().encode(value)

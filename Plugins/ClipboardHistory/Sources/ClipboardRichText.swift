@@ -36,11 +36,6 @@ enum ClipboardRichText {
 enum ClipboardRichTextColorVerification: Sendable, Equatable {
     case unchecked
     case checked(String?)
-
-    var literal: String? {
-        guard case let .checked(literal) = self else { return nil }
-        return literal
-    }
 }
 
 enum ClipboardRichTextColorDetection {

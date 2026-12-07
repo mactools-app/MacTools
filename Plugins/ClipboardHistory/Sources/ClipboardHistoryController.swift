@@ -787,7 +787,8 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
     private var timer: Timer?
     private var retentionTimer: Timer?
     private var loadTask: Task<Void, Never>?
-    private var legacyRichTextColorTask: Task<Void, Never>?
+    private var richTextColorVerificationTask: Task<Void, Never>?
+    private var pendingRichTextColorItemIDs = Set<UUID>()
     private var imageIndexingTask: Task<Void, Never>?
     private var imageIndexBatchContinuationTask: Task<Void, Never>?
     private var continuesBackgroundImageIndexing = false
@@ -1033,10 +1034,8 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         retentionTimer = nil
         loadTask?.cancel()
         loadTask = nil
-        legacyRichTextColorTask?.cancel()
-        legacyRichTextColorTask = nil
+        cancelRichTextColorVerification()
         cancelPendingCaptureProcessing()
-        pasteboard.htmlColorReader?.stopImmediately()
         cancelPendingPasteboardPayloadRead()
         cancelImageIndexing()
         flushPendingImageIndexPersistence()
@@ -1325,8 +1324,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
 
         if captureProcessingTask != nil
             || payload.byteCount > Self.maximumSynchronousCaptureByteCount
-            || items.first?.isSearchTextTruncated == true
-            || ClipboardRichTextColorDetection.needsImport(payload) {
+            || items.first?.isSearchTextTruncated == true {
             enqueueCaptureProcessing(
                 payload: payload,
                 sourceApplication: sourceApplication,
@@ -1424,24 +1422,14 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                 let newestItem = self.items.first(where: {
                     $0.isInHistory && !self.pendingDeletedItemIDs.contains($0.id)
                 })
-                let htmlReader = self.pasteboard.htmlColorReader
                 let worker = Task.detached(priority: .userInitiated) {
-                    let digest = ClipboardHistoryItem.digest(payload)
-                    let verification: ClipboardRichTextColorVerification
-                    if newestItem?.payloadDigest == digest, newestItem?.hasCheckedRichTextColor == true {
-                        verification = .checked(newestItem?.richTextColorLiteral)
-                    } else {
-                        verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
-                    }
-                    return ClipboardCapturePolicy.evaluatePayload(
+                    ClipboardCapturePolicy.evaluatePayload(
                         payload,
                         sourceApplication: source.application,
                         settings: settings,
                         newestItem: newestItem,
                         now: capturedAt,
-                        source: source,
-                        colorVerification: verification,
-                        precomputedPayloadDigest: digest
+                        source: source
                     )
                 }
                 let decision = await withTaskCancellationHandler {
@@ -1507,6 +1495,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                         changeCount: currentChangeCount
                     )
                 }
+                enqueueRichTextColorVerification(for: [newestItem])
             }
             if reason == .oversized {
                 onCaptureRejection?(.oversized, currentSettings.maximumItemByteCount)
@@ -1578,6 +1567,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         persistCurrentItems(changedIDs: evictedItemCount == 0 ? [item.id] : nil)
         notifyChanged()
         enqueueImageTextIndexing(for: [item])
+        enqueueRichTextColorVerification(for: [item])
         onItemCaptured?(item.id)
     }
 
@@ -2072,7 +2062,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         }
         notifyChanged()
         startMonitoringIfPossible()
-        checkLegacyRichTextColors()
+        enqueueRichTextColorVerification(for: items)
         // Queue only lightweight identifiers, then process one image at a time. This keeps
         // startup work bounded without permanently leaving older images unsearchable.
         remainingBackgroundImageTextIndexItemCount =
@@ -2081,49 +2071,69 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         enqueueNextBackgroundImageTextIndexBatch()
     }
 
-    private func checkLegacyRichTextColors() {
-        let candidates = items.filter(\.needsLegacyRichTextColorCheck)
-        guard !candidates.isEmpty else { return }
-        let htmlReader = pasteboard.htmlColorReader
-        let generation = storageGeneration
-        legacyRichTextColorTask = Task { [weak self] in
-            // Verify one payload at a time and persist bounded groups of derived metadata.
-            for start in stride(from: 0, to: candidates.count, by: 16) {
-                let end = min(start + 16, candidates.count)
-                var results: [UUID: ClipboardHistoryItem] = [:]
-                for item in candidates[start..<end] {
-                    guard !Task.isCancelled else { return }
-                    guard let payload = try? await item.loadPayloadAsync() else { continue }
-                    item.discardCachedPayloadIfReloadable()
-                    var verified = item
-                    if let literal = item.richTextColorLiteral {
-                        // An earlier preview build wrote the literal over the original summary.
-                        verified.setRichTextColor(literal, restoringSearchText: payload.searchableText)
-                    } else {
-                        let verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
-                        guard case let .checked(literal) = verification else { continue }
-                        verified.setRichTextColor(literal)
-                    }
-                    results[item.id] = verified
-                }
-                guard !Task.isCancelled, let self, self.storageGeneration == generation,
-                      self.errorMessage == nil else { return }
-                guard !results.isEmpty else { continue }
-                var updated = self.items
-                var changedIDs = Set<UUID>()
-                for index in updated.indices {
-                    let item = updated[index]
-                    guard let result = results[item.id], item.needsLegacyRichTextColorCheck,
-                          item.payloadDigest == result.payloadDigest else { continue }
-                    updated[index].applyRichTextColorMetadata(from: result)
-                    changedIDs.insert(item.id)
-                }
-                guard !changedIDs.isEmpty else { continue }
-                self.publishItems(updated, changedIDs: changedIDs)
-                self.persistCurrentItems(changedIDs: changedIDs)
-                self.notifyChanged(reschedulesRetention: false)
-            }
+    private func enqueueRichTextColorVerification(for candidates: [ClipboardHistoryItem]) {
+        pendingRichTextColorItemIDs.formUnion(
+            candidates.lazy.filter(\.needsRichTextColorVerification).map(\.id)
+        )
+        startNextRichTextColorVerification()
+    }
+
+    private func startNextRichTextColorVerification() {
+        guard richTextColorVerificationTask == nil, !pendingRichTextColorItemIDs.isEmpty,
+              isLoaded, !isMutatingItems, errorMessage == nil else { return }
+        // Prefer the newest surviving capture over older items queued at startup.
+        guard let item = items.first(where: {
+            pendingRichTextColorItemIDs.contains($0.id) && $0.needsRichTextColorVerification
+        }) else {
+            pendingRichTextColorItemIDs.removeAll()
+            return
         }
+        let htmlReader = pasteboard.htmlColorReader
+        richTextColorVerificationTask = Task(priority: .utility) { [weak self] in
+            let verified = await Self.verifyRichTextColor(for: item, htmlReader: htmlReader)
+            guard !Task.isCancelled else { return }
+            self?.finishRichTextColorVerification(id: item.id, verified: verified)
+        }
+    }
+
+    private nonisolated static func verifyRichTextColor(
+        for item: ClipboardHistoryItem,
+        htmlReader: ClipboardPasteboardReaderProcess?
+    ) async -> ClipboardHistoryItem? {
+        guard !Task.isCancelled, let payload = try? await item.loadPayloadAsync() else { return nil }
+        defer { item.discardCachedPayloadIfReloadable() }
+        guard case let .checked(literal) = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
+        else { return nil }
+        // An earlier draft overwrote this summary. Its stored literal is only a migration hint.
+        let restoredText = item.needsRichTextSearchSummaryRecovery ? payload.searchableText : nil
+        var verified = item
+        verified.setRichTextColor(literal, restoringSearchText: restoredText)
+        return verified
+    }
+
+    private func finishRichTextColorVerification(id: UUID, verified: ClipboardHistoryItem?) {
+        richTextColorVerificationTask = nil
+        pendingRichTextColorItemIDs.remove(id)
+        defer { startNextRichTextColorVerification() }
+        guard !isMutatingItems, errorMessage == nil, let verified,
+              let index = items.firstIndex(where: { $0.id == id && $0.payloadDigest == verified.payloadDigest }),
+              items[index].needsRichTextColorVerification else { return }
+        var updated = items
+        updated[index].applyRichTextColorMetadata(from: verified)
+        publishItems(updated, changedIDs: [id])
+        persistCurrentItems(changedIDs: [id])
+        notifyChanged(reschedulesRetention: false)
+    }
+
+    private func cancelRichTextColorVerification() {
+        richTextColorVerificationTask?.cancel()
+        richTextColorVerificationTask = nil
+        pendingRichTextColorItemIDs.removeAll()
+        pasteboard.htmlColorReader?.stopImmediately()
+    }
+
+    func waitForRichTextColorVerificationForTesting() async {
+        while let task = richTextColorVerificationTask { await task.value }
     }
 
     private func finishLoading(with error: Error) {
@@ -2360,7 +2370,10 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                     self.reconcileSettingsIfNeeded()
                     self.refreshProtectedCapacityState()
                     self.startNextImageTextIndexingIfNeeded()
-                    if blocksCollection { self.notifyChanged() }
+                    if blocksCollection {
+                        self.enqueueRichTextColorVerification(for: self.items)
+                        self.notifyChanged()
+                    }
                 }
             }
             _ = await previous?.value
@@ -2370,6 +2383,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                 self.cancelPendingCaptureProcessing()
                 self.cancelPendingPasteboardPayloadRead()
                 self.cancelImageIndexing()
+                self.cancelRichTextColorVerification()
                 self.itemMutation = .content
                 self.notifyChanged()
             }
@@ -2422,8 +2436,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         onWillResetPersistentHistory?()
         storageGeneration &+= 1
         let generation = storageGeneration
-        legacyRichTextColorTask?.cancel()
-        legacyRichTextColorTask = nil
+        cancelRichTextColorVerification()
         durableMutationTask?.cancel()
         durableMutationTask = nil
         pendingDurableItemIDReferenceCounts.removeAll()
@@ -2530,6 +2543,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         guard let error = outcome.latestFailure?.error else { return }
         capturePolicyRevision &+= 1
         cancelPendingCaptureProcessing()
+        cancelRichTextColorVerification()
         errorMessage = errorMessageProvider(error)
         storageError = error as? ClipboardHistoryStoreError
         timer?.invalidate()
