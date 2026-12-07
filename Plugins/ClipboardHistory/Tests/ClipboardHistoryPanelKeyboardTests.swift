@@ -155,6 +155,34 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         XCTAssertEqual(model.mode, .all)
     }
 
+    func testOpeningSnippetsCompletesWhenHistoryMetadataChanges() async {
+        let image = item(payload: .init(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: "public.png", data: Data([0, 1])),
+        ])]), pinned: false)
+        let snippet = ClipboardSavedItem(title: "Support reply", savedKind: .snippet,
+            payload: .plainText("template"), templateText: "template")
+        let model = ClipboardHistoryPanelModel()
+        model.updateItems([image], revision: 1)
+        await model.waitForSearchForTesting()
+
+        model.prepareForPresentationAsynchronously(items: [image], savedItems: [snippet],
+            historyRevision: 1, savedRevision: 1, initialMode: .snippets)
+        XCTAssertTrue(model.isPreparingPresentation)
+        var indexed = image
+        indexed.setImageSearchText("Design notes")
+        model.updateItems([indexed], revision: 2, changedIDs: [image.id])
+        await model.waitForPresentationPreparationForTesting()
+        await model.waitForSearchForTesting()
+
+        XCTAssertEqual(model.mode, .snippets)
+        XCTAssertEqual(model.visibleItems.map(\.id), [snippet.id])
+        XCTAssertTrue(model.canPasteCurrentResults)
+        model.mode = .history
+        model.query = "Design notes"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.visibleItems.map(\.id), [image.id])
+    }
+
     func testAllScopeShowsSavedCapturedItemOnceWithItsOriginalIdentity() async throws {
         var savedCapturedItem = item(
             payload: ClipboardHistoryPayload.plainText("shared text"),

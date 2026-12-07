@@ -992,6 +992,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     private var searchProgressTask: Task<Void, Never>?
     private var presentationPreparationTask: Task<Void, Never>?
     private var presentationPreparationGeneration: UInt64 = 0
+    private var pendingPresentationSources: PresentationSources?
     private var pendingPresentationFilters: ClipboardHistoryFilterState?
     private var filterRefreshTask: Task<Void, Never>?
     private var filterRefreshGeneration: UInt64 = 0
@@ -1001,6 +1002,11 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     private var currentHistoryRevision: UInt64 = 0
     private var currentSavedRevision: UInt64 = 0
     private let presentationPreparationCheckpointForTesting: (@Sendable () -> Void)?
+
+    private struct PresentationSources: Sendable {
+        var history: [ClipboardHistoryItem]
+        var saved: [ClipboardSavedItem]
+    }
 
     private struct InitialPage {
         let historyRevision: UInt64
@@ -1055,11 +1061,16 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     ) {
         if let revision {
             guard revision != currentHistoryRevision else { return }
-            invalidatePresentationPreparationForSourceMutation()
         } else {
-            guard items != allItems else { return }
-            invalidatePresentationPreparationForSourceMutation()
+            guard items != (pendingPresentationSources?.history ?? allItems) else { return }
         }
+        if var sources = pendingPresentationSources {
+            sources.history = items
+            currentHistoryRevision = revision ?? (currentHistoryRevision &+ 1)
+            startPresentationPreparation(with: sources)
+            return
+        }
+        invalidateFilterRefreshForSourceMutation()
         let changes: [ClipboardHistoryMutation.Change]
         let hasKnownPositions = items.count == allItems.count && changedIDs?.allSatisfy({ id in
                itemIndexByID[id].map { items.indices.contains($0) && items[$0].id == id } == true
@@ -1172,11 +1183,16 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     func updateSavedItems(_ items: [ClipboardSavedItem], revision: UInt64? = nil) {
         if let revision {
             guard revision != currentSavedRevision else { return }
-            invalidatePresentationPreparationForSourceMutation()
         } else {
-            guard items != allSavedItems else { return }
-            invalidatePresentationPreparationForSourceMutation()
+            guard items != (pendingPresentationSources?.saved ?? allSavedItems) else { return }
         }
+        if var sources = pendingPresentationSources {
+            sources.saved = items
+            currentSavedRevision = revision ?? (currentSavedRevision &+ 1)
+            startPresentationPreparation(with: sources)
+            return
+        }
+        invalidateFilterRefreshForSourceMutation()
         guard items != allSavedItems else {
             currentSavedRevision = revision ?? currentSavedRevision
             return
@@ -1215,6 +1231,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         savedRevision: UInt64? = nil,
         initialFilters: ClipboardHistoryFilterState = .defaults
     ) {
+        pendingPresentationSources = nil
         pendingPresentationFilters = nil
         presentationPreparationTask?.cancel()
         presentationPreparationTask = nil
@@ -1288,6 +1305,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     func cancelPresentationPreparation() {
+        pendingPresentationSources = nil
         pendingPresentationFilters = nil
         presentationPreparationGeneration &+= 1
         presentationPreparationTask?.cancel()
@@ -1300,21 +1318,11 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         isPreparingPresentation = false
     }
 
-    private func invalidatePresentationPreparationForSourceMutation() {
-        if presentationPreparationTask != nil || isPreparingPresentation {
-            presentationPreparationGeneration &+= 1
-            presentationPreparationTask?.cancel()
-            presentationPreparationTask = nil
-            searchProgressTask?.cancel()
-            searchProgressTask = nil
-            showsSearchProgress = false
-            isPreparingPresentation = false
-        }
-        if filterRefreshTask != nil {
-            filterRefreshGeneration &+= 1
-            filterRefreshTask?.cancel()
-            filterRefreshTask = nil
-        }
+    private func invalidateFilterRefreshForSourceMutation() {
+        guard let filterRefreshTask else { return }
+        filterRefreshGeneration &+= 1
+        filterRefreshTask.cancel()
+        self.filterRefreshTask = nil
     }
 
     func prepareForPresentationAsynchronously(
@@ -1328,19 +1336,12 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         let openingFilters = initialFilters ?? ClipboardHistoryFilterState(scope: initialMode)
         // A visible opening may join background preparation with a different destination.
         pendingPresentationFilters = openingFilters
-        if isPreparingPresentation,
+        if pendingPresentationSources != nil,
            let historyRevision, let savedRevision,
            historyRevision == currentHistoryRevision, savedRevision == currentSavedRevision {
             applyFilterState(openingFilters)
             return
         }
-        presentationPreparationTask?.cancel()
-        filterRefreshGeneration &+= 1
-        filterRefreshTask?.cancel()
-        filterRefreshTask = nil
-        presentationPreparationGeneration &+= 1
-        let generation = presentationPreparationGeneration
-
         if let historyRevision, let savedRevision, let page = initialPage,
            page.historyRevision == historyRevision,
            page.savedRevision == savedRevision {
@@ -1354,6 +1355,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             return
         }
 
+        invalidateFilterRefreshForSourceMutation()
         searchTask?.cancel()
         searchProgressTask?.cancel()
         searchGeneration &+= 1
@@ -1370,23 +1372,28 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         focusRequestID &+= 1
         currentHistoryRevision = historyRevision ?? (currentHistoryRevision &+ 1)
         currentSavedRevision = savedRevision ?? (currentSavedRevision &+ 1)
-        let preparedHistoryRevision = currentHistoryRevision
-        let preparedSavedRevision = currentSavedRevision
 
         let progressDelay = searchProgressDelayNanoseconds
         searchProgressTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: progressDelay) } catch { return }
-            guard let self, !Task.isCancelled,
-                  generation == self.presentationPreparationGeneration,
-                  self.isPreparingPresentation else { return }
+            guard let self, !Task.isCancelled, self.isPreparingPresentation else { return }
             self.showsSearchProgress = true
         }
+        startPresentationPreparation(with: .init(history: items, saved: savedItems))
+    }
 
+    private func startPresentationPreparation(with sources: PresentationSources) {
+        // A source update can supersede an unfinished open. Retain the other source and the
+        // user's current scope and query while rebuilding from the newest pair of snapshots.
+        pendingPresentationSources = sources
+        presentationPreparationTask?.cancel()
+        presentationPreparationGeneration &+= 1
+        let generation = presentationPreparationGeneration
         let preparationCheckpoint = presentationPreparationCheckpointForTesting
         let worker = Task.detached(priority: .userInitiated) {
             Self.preparePresentationSnapshot(
-                items: items,
-                savedItems: savedItems,
+                items: sources.history,
+                savedItems: sources.saved,
                 cancelsWhenTaskIsCancelled: true,
                 checkpoint: preparationCheckpoint
             )
@@ -1398,15 +1405,15 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                 worker.cancel()
             }
             guard let self, let preparation, !Task.isCancelled,
-                  generation == self.presentationPreparationGeneration,
-                  preparedHistoryRevision == self.currentHistoryRevision,
-                  preparedSavedRevision == self.currentSavedRevision else { return }
+                  generation == self.presentationPreparationGeneration else { return }
+            self.pendingPresentationSources = nil
+            self.presentationPreparationTask = nil
             self.searchProgressTask?.cancel()
             self.showsSearchProgress = false
             self.applyPreparedPresentation(
                 preparation,
-                items: items,
-                savedItems: savedItems
+                items: sources.history,
+                savedItems: sources.saved
             )
             self.isPreparingPresentation = false
             self.scheduleSearch(debounced: false, cachesInitialPage: true)
@@ -1426,6 +1433,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
         updateItems(items, revision: historyRevision)
         updateSavedItems(savedItems, revision: savedRevision)
+        guard pendingPresentationSources == nil else { return }
         if let index = presentationIndex {
             applyReactivatedFilterAvailability(index)
             return
