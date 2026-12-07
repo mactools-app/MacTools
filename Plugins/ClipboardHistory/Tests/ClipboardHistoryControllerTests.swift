@@ -236,13 +236,14 @@ final class ClipboardHistoryControllerTests: XCTestCase {
     }
 
     func testFormattedHexColorsAreDetectedOnFirstCopyAndReplayOriginalPayload() async throws {
-        let fixture = makeFixture()
+        let helperURL = try XCTUnwrap(ClipboardPasteboardReaderProcessTests.helperURL)
+        let fixture = makeFixture(htmlColorReader: .htmlColorReader { helperURL })
         fixture.controller.start()
         defer { fixture.controller.stop() }
         await waitUntilLoaded(fixture.controller)
 
         let padding = String(repeating: "x", count: 70 * 1_024)
-        let representations: [[ClipboardStoredRepresentation]] = [
+        let examples: [[ClipboardStoredRepresentation]] = [
             [.init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8))],
             [.init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<b>&#35;FF6600</b>".utf8))],
             [
@@ -253,10 +254,13 @@ final class ClipboardHistoryControllerTests: XCTestCase {
             [
                 .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1{\\*\\comment \(padding)}\\b #FF6600}".utf8)),
                 .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<!--\(padding)--><b>#FF6600</b>".utf8)),
-                .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data(" ".utf8)),
+            ],
+            [
+                .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<!--\(padding)--><b>#FF6600</b>".utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("Design token coral".utf8)),
             ],
         ]
-        for (index, representations) in representations.enumerated() {
+        for (index, representations) in examples.enumerated() {
             let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: representations)])
             fixture.pasteboard.simulateCopy(payload)
             fixture.controller.processPasteboardChange()
@@ -269,6 +273,10 @@ final class ClipboardHistoryControllerTests: XCTestCase {
             XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(item))
             XCTAssertEqual(ClipboardColorValue.literal(for: item)?.hex, "#FF6600")
             XCTAssertTrue(ClipboardHistorySearch.matches(index: item.searchIndex, query: "#FF6600"))
+            if index == examples.count - 1 {
+                XCTAssertEqual(item.previewFallbackText, "Design token coral")
+                XCTAssertTrue(ClipboardHistorySearch.matches(index: item.searchIndex, query: "design token coral"))
+            }
             let didCopy = await fixture.controller.copyItem(id: item.id)
             XCTAssertTrue(didCopy)
             XCTAssertEqual(fixture.pasteboard.lastWrittenPayload, payload)
@@ -351,7 +359,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         XCTAssertNil(ClipboardColorValue.literal(for: item))
     }
 
-    func testCopyingNewestLegacyRichTextColorUpdatesItsExistingEntry() async throws {
+    func testLegacyRichTextColorsAreVerifiedOnLoadAndPersistWithoutRecopy() async throws {
         let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
             .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8)),
             .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("#FF6600".utf8)),
@@ -361,18 +369,53 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         )
         XCTAssertEqual(legacyItem.text, "#FF6600")
         XCTAssertFalse(ClipboardHistoryContentFilter.color.matches(legacyItem))
-        let fixture = makeFixture(initialItems: [legacyItem])
+        let conflictingPayload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 Coral is #FF6600}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("#FF6600".utf8)),
+        ])])
+        let conflictingItem = ClipboardHistoryItem(
+            id: UUID(), payload: conflictingPayload, capturedAt: legacyItem.capturedAt.addingTimeInterval(-1),
+            sourceApplication: nil, isPinned: false, lastUsedAt: nil
+        )
+        let draftPayload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #00FF66}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("Design token jade".utf8)),
+        ])])
+        let draftItem = ClipboardHistoryItem(
+            id: UUID(), text: "#00FF66", capturedAt: legacyItem.capturedAt.addingTimeInterval(-2),
+            sourceApplication: nil, kind: .richText, payloadByteCount: draftPayload.byteCount,
+            filterContentKinds: draftPayload.filterContentKinds, fileURLs: [],
+            representationTypeIdentifiers: draftPayload.metadataRepresentationTypeIdentifiers,
+            payloadDigest: ClipboardHistoryItem.digest(draftPayload), allowsRichTextImport: true,
+            textCharacterCount: 7, textLineCount: 1, isSearchTextTruncated: false, isPinned: false,
+            lastUsedAt: nil, imageSearchText: nil, hasCompletedImageTextIndexing: false,
+            richTextColorLiteral: "#00FF66", payloadLoader: { draftPayload }
+        )
+        let fixture = makeFixture(initialItems: [legacyItem, conflictingItem, draftItem])
         fixture.controller.start()
         defer { fixture.controller.stop() }
         await waitUntilLoaded(fixture.controller)
 
-        fixture.pasteboard.simulateCopy(payload)
-        fixture.controller.processPasteboardChange()
-        await fixture.controller.waitForCaptureProcessingForTesting()
-
-        XCTAssertEqual(fixture.controller.items.map(\.id), [legacyItem.id])
+        let didPersist = await waitUntil {
+            fixture.persistence.savedItems.allSatisfy(\.hasCheckedRichTextColor)
+        }
+        XCTAssertTrue(didPersist)
+        XCTAssertEqual(fixture.controller.items.map(\.id), [legacyItem.id, conflictingItem.id, draftItem.id])
         let updated = try XCTUnwrap(fixture.controller.items.first)
         XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(updated))
+        XCTAssertEqual(try updated.loadPayload(), payload)
+        let persisted = fixture.persistence.savedItems
+        XCTAssertFalse(ClipboardHistoryContentFilter.color.matches(try XCTUnwrap(persisted.first { $0.id == conflictingItem.id })))
+        let repaired = try XCTUnwrap(persisted.first { $0.id == draftItem.id })
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: repaired.searchIndex, query: "design token jade"))
+        XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(repaired))
+
+        fixture.controller.stop()
+        let saves = fixture.persistence.saveCount
+        fixture.controller.start()
+        await waitUntilLoaded(fixture.controller)
+        XCTAssertEqual(fixture.persistence.saveCount, saves)
+        XCTAssertTrue(try XCTUnwrap(fixture.controller.items.first).hasCheckedRichTextColor)
     }
 
     func testCombinedPlainTextFailsAtomicallyWhenAnyCompletePayloadIsUnavailable() async {
@@ -748,6 +791,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
 
     private func makeFixture(
         initialItems: [ClipboardHistoryItem] = [],
+        htmlColorReader: ClipboardPasteboardReaderProcess? = nil,
         captureSuppressionSettlingInterval: TimeInterval = 0.75,
         imageIndexBatchPauseNanoseconds: UInt64 = 0,
         imageTextRecognizer: any ClipboardImageTextRecognizing = VisionClipboardImageTextRecognizer(),
@@ -770,7 +814,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         )
         settings.setPaused(false)
         settings.excludedApplications = []
-        let pasteboard = FakeClipboardPasteboard()
+        let pasteboard = FakeClipboardPasteboard(htmlColorReader: htmlColorReader)
         let source = FakeClipboardSourceContext()
         let persistence = InMemoryClipboardHistoryPersistence(items: initialItems)
         let controller = ClipboardHistoryController(
@@ -887,6 +931,7 @@ private final class BlockingCountingClipboardPayloadLoader: @unchecked Sendable 
 
 @MainActor
 private final class FakeClipboardPasteboard: ClipboardPasteboardAccess {
+    nonisolated let htmlColorReader: ClipboardPasteboardReaderProcess?
     var changeCount = 0
     var captureSourceHint: ClipboardPasteboardSourceHint?
     var requiresAsynchronousPayloadRead = false
@@ -903,6 +948,10 @@ private final class FakeClipboardPasteboard: ClipboardPasteboardAccess {
     private var asyncReadContinuation: CheckedContinuation<ClipboardPasteboardReadResult, Never>?
     private var asyncReadMaximumByteCount = 0
     private var asyncReadExpectedChangeCount = 0
+
+    init(htmlColorReader: ClipboardPasteboardReaderProcess? = nil) {
+        self.htmlColorReader = htmlColorReader
+    }
 
     var typeNames: Set<String> {
         typeNamesReadCount += 1

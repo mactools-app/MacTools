@@ -1,24 +1,7 @@
 import AppKit
 import Foundation
 
-final class ClipboardHTMLResourceLoadDenyDelegate: NSObject {
-    @objc(webView:resource:willSendRequest:redirectResponse:fromDataSource:)
-    func denyResourceLoad(
-        _ webView: AnyObject,
-        resource identifier: AnyObject,
-        willSendRequest request: NSURLRequest,
-        redirectResponse: URLResponse?,
-        fromDataSource dataSource: AnyObject
-    ) -> NSURLRequest? {
-        nil
-    }
-}
-
 enum ClipboardRichText {
-    static let webResourceLoadDelegateOption = NSAttributedString.DocumentReadingOptionKey(
-        rawValue: "WebResourceLoadDelegate"
-    )
-
     static func attributedString(for payload: ClipboardHistoryPayload) -> NSAttributedString? {
         for representation in payload.representations {
             if let attributedString = attributedString(for: representation) {
@@ -38,33 +21,29 @@ enum ClipboardRichText {
         case ClipboardRepresentationType.rtf:
             documentType = .rtf
         case ClipboardRepresentationType.html:
-            documentType = .html
+            return ClipboardHTMLImport.attributedString(from: representation.data)
         default:
             return nil
         }
-        var options: [NSAttributedString.DocumentReadingOptionKey: Any] = [
-            .documentType: documentType,
-        ]
-        // AppKit's default HTML importer permits subsidiary resource loads. Clipboard HTML is
-        // untrusted and must remain local, so install a delegate that rejects every request.
-        if documentType == .html {
-            options[webResourceLoadDelegateOption] = ClipboardHTMLResourceLoadDenyDelegate()
-        }
         return try? NSAttributedString(
             data: representation.data,
-            options: options,
+            options: [.documentType: documentType],
             documentAttributes: nil
         )
     }
 }
 
-enum ClipboardRichTextColorDetection {
-    static func literal(in payload: ClipboardHistoryPayload, formattedText: String?) -> String? {
-        guard payload.pasteboardItems.count == 1, payload.kind == .richText else { return nil }
-        // The plain-text alternative may differ from the formatted selection.
-        return validatedLiteral(formattedText)
-    }
+enum ClipboardRichTextColorVerification: Sendable, Equatable {
+    case unchecked
+    case checked(String?)
 
+    var literal: String? {
+        guard case let .checked(literal) = self else { return nil }
+        return literal
+    }
+}
+
+enum ClipboardRichTextColorDetection {
     static func validatedLiteral(_ text: String?) -> String? {
         guard let literal = text?.trimmingCharacters(in: .whitespacesAndNewlines),
               ClipboardColorValue(hex: literal) != nil else { return nil }
@@ -77,23 +56,31 @@ enum ClipboardRichTextColorDetection {
             && ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload)
     }
 
-    static func importTextIfNeeded(from payload: ClipboardHistoryPayload) async -> String? {
-        guard needsImport(payload) else { return nil }
+    static func verify(
+        _ payload: ClipboardHistoryPayload,
+        htmlReader: ClipboardPasteboardReaderProcess?
+    ) async -> ClipboardRichTextColorVerification {
+        guard needsImport(payload) else { return .checked(nil) }
+        // The plain-text alternative may differ from the formatted selection.
         for representation in payload.representations {
-            guard !Task.isCancelled else { return nil }
-            let text: String?
+            guard !Task.isCancelled else { return .unchecked }
             if representation.typeIdentifier == ClipboardRepresentationType.html {
-                // AppKit's HTML importer synchronizes with WebKit on the main thread.
-                text = await MainActor.run {
-                    guard !Task.isCancelled else { return nil }
-                    return ClipboardRichText.attributedString(for: representation)?.string
+                // AppKit needs its main thread for HTML. Use the helper's main thread.
+                guard let htmlReader,
+                      let response = try? await htmlReader.read(.init(
+                        kind: .verifyHTMLColor, pasteboardName: "", maximumByteCount: 0,
+                        expectedChangeCount: 0, html: representation.data
+                      )) else { return .unchecked }
+                switch response.status {
+                case .payload: return .checked(validatedLiteral(response.formattedText))
+                case .empty: continue
+                default: return .unchecked
                 }
-            } else {
-                text = ClipboardRichText.attributedString(for: representation)?.string
+            } else if let text = ClipboardRichText.attributedString(for: representation)?.string {
+                return .checked(validatedLiteral(text))
             }
-            if let text { return text }
         }
-        return nil
+        return .checked(nil)
     }
 }
 

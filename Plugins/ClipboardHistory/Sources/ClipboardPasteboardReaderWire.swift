@@ -8,23 +8,27 @@ struct ClipboardPasteboardReaderRequest: Codable, Sendable {
         case plainText
         case semanticText
         case completeSnapshot
+        case verifyHTMLColor
     }
 
     let kind: Kind
     let pasteboardName: String
     let maximumByteCount: Int
     let expectedChangeCount: Int
+    let html: Data?
 
     init(
         kind: Kind = .payload,
         pasteboardName: String,
         maximumByteCount: Int,
-        expectedChangeCount: Int
+        expectedChangeCount: Int,
+        html: Data? = nil
     ) {
         self.kind = kind
         self.pasteboardName = pasteboardName
         self.maximumByteCount = maximumByteCount
         self.expectedChangeCount = expectedChangeCount
+        self.html = html
     }
 }
 
@@ -77,11 +81,13 @@ struct ClipboardPasteboardReaderResponse: Codable, Sendable {
     let status: Status
     let items: [Item]
     let sourceHint: ClipboardPasteboardSourceHint?
+    let formattedText: String?
 
-    init(status: Status, items: [Item], sourceHint: ClipboardPasteboardSourceHint? = nil) {
+    init(status: Status, items: [Item], sourceHint: ClipboardPasteboardSourceHint? = nil, formattedText: String? = nil) {
         self.status = status
         self.items = items
         self.sourceHint = sourceHint
+        self.formattedText = formattedText
     }
 
     static func status(_ status: Status) -> Self {
@@ -94,7 +100,9 @@ enum ClipboardPasteboardReaderWire {
     static let maximumRepresentationCountPerItem = 64
     static let maximumTotalRepresentationCount = 4_096
     static let maximumSnapshotPasteboardItemCount = 64
+    static let maximumHTMLByteCount = 128 * 1_024
     static let maximumRequestFrameByteCount = 64 * 1_024
+    static let maximumHTMLRequestFrameByteCount = maximumHTMLByteCount + maximumRequestFrameByteCount
     static let ignoredProducerTypes: Set<String> = [
         "org.nspasteboard.TransientType",
         "org.nspasteboard.ConcealedType",
@@ -131,6 +139,12 @@ enum ClipboardPasteboardReaderWire {
     ]
 
     static func read(_ request: ClipboardPasteboardReaderRequest) -> ClipboardPasteboardReaderResponse {
+        if request.kind == .verifyHTMLColor {
+            guard let html = request.html, html.count <= maximumHTMLByteCount else { return .status(.oversized) }
+            guard let imported = ClipboardHTMLImport.attributedString(from: html) else { return .status(.empty) }
+            let candidate = imported.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .init(status: .payload, items: [], formattedText: candidate.utf8.count <= 9 ? candidate : nil)
+        }
         let pasteboard = NSPasteboard(name: NSPasteboard.Name(request.pasteboardName))
         guard pasteboard.changeCount == request.expectedChangeCount else {
             return .status(.changed)
@@ -459,4 +473,29 @@ enum ClipboardPasteboardReaderWire {
 enum ClipboardPasteboardReaderWireError: Error {
     case frameTooLarge
     case unexpectedEndOfFile
+}
+
+enum ClipboardHTMLImport {
+    static func attributedString(from data: Data) -> NSAttributedString? {
+        // Clipboard HTML must stay local. AppKit otherwise permits subsidiary resource loads.
+        let resourceDelegate = NSAttributedString.DocumentReadingOptionKey(rawValue: "WebResourceLoadDelegate")
+        return try? NSAttributedString(
+            data: data,
+            options: [.documentType: NSAttributedString.DocumentType.html, resourceDelegate: ClipboardHTMLResourceLoadDenyDelegate()],
+            documentAttributes: nil
+        )
+    }
+}
+
+final class ClipboardHTMLResourceLoadDenyDelegate: NSObject {
+    @objc(webView:resource:willSendRequest:redirectResponse:fromDataSource:)
+    func denyResourceLoad(
+        _ webView: AnyObject,
+        resource identifier: AnyObject,
+        willSendRequest request: NSURLRequest,
+        redirectResponse: URLResponse?,
+        fromDataSource dataSource: AnyObject
+    ) -> NSURLRequest? {
+        nil
+    }
 }

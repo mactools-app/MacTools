@@ -26,6 +26,7 @@ final class IncrementalEncryptedClipboardHistoryStore:
         // development builds. Keep them optional so older encrypted rows remain decodable.
         var allowsRichTextImport: Bool?
         var richTextColorLiteral: String?
+        var hasCheckedRichTextColor: Bool?
         var textCharacterCount: Int?
         var textLineCount: Int?
         var isSearchTextTruncated: Bool?
@@ -52,6 +53,7 @@ final class IncrementalEncryptedClipboardHistoryStore:
             payloadDigest = item.payloadDigest
             allowsRichTextImport = item.allowsRichTextImport
             richTextColorLiteral = item.richTextColorLiteral
+            hasCheckedRichTextColor = item.hasCheckedRichTextColor ? true : nil
             textCharacterCount = item.textCharacterCount
             textLineCount = item.textLineCount
             isSearchTextTruncated = item.isSearchTextTruncated
@@ -477,6 +479,7 @@ final class IncrementalEncryptedClipboardHistoryStore:
             savedMetadata: metadata.savedMetadata,
             source: metadata.source,
             richTextColorLiteral: metadata.richTextColorLiteral,
+            hasCheckedRichTextColor: metadata.hasCheckedRichTextColor ?? false,
             payloadLoader: { [weak self] in
                 guard let self else {
                     throw ClipboardHistoryPayloadAccessError.unavailable

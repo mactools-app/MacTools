@@ -1846,7 +1846,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         guard let id = actionItemIDs.first else { return "" }
         if let snippet = savedItem(forPresentationID: id) { return snippet.title }
         guard let item = visibleItems.first(where: { $0.id == id }) else { return "" }
-        let title = item.savedMetadata?.title ?? item.text
+        let title = item.savedMetadata?.title ?? item.preferredPreviewTitle
         return title.isEmpty ? (item.sourceApplication?.name ?? "")
             : String(title.prefix(120)).replacingOccurrences(of: "\n", with: " ")
     }
@@ -3889,7 +3889,7 @@ struct ClipboardRichTextPreviewView: View {
                 return
             }
             guard await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
-            let fallbackText = item.text
+            let fallbackText = item.previewFallbackText
             let loadedPreview: ClipboardRichTextPreviewResult
             if let cache {
                 loadedPreview = await cache.preview(for: item)
@@ -6950,7 +6950,8 @@ struct ClipboardHistoryPanelView: View {
         if model.mode == .saved || model.savedOnly, let title = item.savedMetadata?.title, !title.isEmpty {
             return title
         }
-        return item.text.isEmpty ? kindTitle(item.kind) : item.text
+        let title = item.preferredPreviewTitle
+        return title.isEmpty ? kindTitle(item.kind) : title
     }
 
     private func previewableFile(

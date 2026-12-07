@@ -49,6 +49,7 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         let fixture = try makeFixture()
         let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
             .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #f608}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("Design token coral".utf8)),
         ])])
         let item = ClipboardHistoryItem(
             id: UUID(), payload: payload, capturedAt: Date(), sourceApplication: nil,
@@ -60,6 +61,10 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         let loaded = try XCTUnwrap(reopened.load().first)
         XCTAssertNil(loaded.payload)
         XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(loaded))
+        XCTAssertTrue(loaded.hasCheckedRichTextColor)
+        XCTAssertEqual(loaded.previewFallbackText, "Design token coral")
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: loaded.searchIndex, query: "design token coral"))
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: loaded.searchIndex, query: "#f608"))
         XCTAssertEqual(ClipboardColorValue.literal(for: loaded)?.hex, "#FF660088")
         XCTAssertEqual(try loaded.loadPayload(), payload)
     }

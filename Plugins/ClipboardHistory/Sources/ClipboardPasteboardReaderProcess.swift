@@ -73,6 +73,10 @@ actor ClipboardPasteboardReaderProcess {
         self.requestTimeout = requestTimeout
     }
 
+    static func htmlColorReader(helperURL: @escaping @Sendable () -> URL?) -> Self {
+        Self(helperURL: helperURL, helperArguments: ["--verify-html-colors"], requestTimeout: .seconds(2))
+    }
+
     func read(_ request: ClipboardPasteboardReaderRequest) async throws -> ClipboardPasteboardReaderResponse {
         await acquireRequestSlot()
         defer { releaseRequestSlot() }
@@ -98,26 +102,13 @@ actor ClipboardPasteboardReaderProcess {
         }
         let activeSession = try reusableSession()
         let sessionID = activeSession.id
-        do {
-            try ClipboardPasteboardReaderWire.writeFrame(requestData, to: activeSession.input)
-        } catch {
-            terminateSession(id: sessionID)
-            if canRetryAfterSessionFailure, !Task.isCancelled {
-                return try await read(
-                    request,
-                    requestData: requestData,
-                    canRetryAfterSessionFailure: false,
-                    operationGeneration: operationGeneration
-                )
-            }
-            throw error
-        }
-
         let maximumPayload = min(max(request.maximumByteCount, 0), 256 * 1_024 * 1_024)
         let maximumResponseFrameByteCount = maximumPayload * 2 + 1_048_576
+        let input = activeSession.input
         let output = activeSession.output
         let responseTask = Task.detached(priority: .userInitiated) {
-            try ClipboardPasteboardReaderWire.readFrame(
+            try ClipboardPasteboardReaderWire.writeFrame(requestData, to: input)
+            return try ClipboardPasteboardReaderWire.readFrame(
                 from: output,
                 maximumByteCount: maximumResponseFrameByteCount
             )
@@ -150,10 +141,10 @@ actor ClipboardPasteboardReaderProcess {
             responseTask.cancel()
             let didTimeOut = timedOutSessionIDs.remove(sessionID) != nil
             terminateSession(id: sessionID)
+            if didTimeOut { throw TimeoutError() }
             if canRetryAfterSessionFailure,
                !Task.isCancelled,
                terminationHandle.isCurrent(generation: operationGeneration),
-               !didTimeOut,
                !(error is TimeoutError),
                !(error is CancellationError) {
                 return try await read(
@@ -253,9 +244,10 @@ actor ClipboardPasteboardReaderProcess {
         guard let activeSession = session, activeSession.id == id else { return }
         session = nil
         terminationHandle.clear(activeSession.process)
+        if activeSession.process.isRunning {
+            kill(activeSession.process.processIdentifier, SIGKILL)
+        }
         try? activeSession.input.close()
         try? activeSession.output.close()
-        guard activeSession.process.isRunning else { return }
-        kill(activeSession.process.processIdentifier, SIGKILL)
     }
 }

@@ -18,7 +18,7 @@ final class ClipboardRichTextPreviewCache {
     private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     init(maximumCount: Int = 4, loader: @escaping (ClipboardHistoryItem) async -> ClipboardRichTextPreviewResult = {
-        await ClipboardRichTextPreviewLoader.load(for: $0, fallbackText: $0.text)
+        await ClipboardRichTextPreviewLoader.load(for: $0, fallbackText: $0.previewFallbackText)
     }) {
         self.maximumCount = max(0, maximumCount)
         self.loader = loader

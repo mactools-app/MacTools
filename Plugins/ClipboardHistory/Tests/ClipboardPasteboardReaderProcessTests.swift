@@ -91,24 +91,22 @@ final class ClipboardPasteboardReaderProcessTests: XCTestCase {
         XCTAssertEqual(plainText(in: recovered), "ok")
     }
 
-    func testNeverRespondingHelperIsKilledWithinDeadline() async throws {
+    func testHelperThatDoesNotReadALargeRequestIsKilledWithinDeadline() async throws {
         let reader = ClipboardPasteboardReaderProcess(
             helperURL: { URL(fileURLWithPath: "/bin/sleep") },
             helperArguments: ["60"],
             requestTimeout: .milliseconds(50)
         )
         let request = ClipboardPasteboardReaderRequest(
-            pasteboardName: NSPasteboard.Name.general.rawValue,
-            maximumByteCount: 1_024,
-            expectedChangeCount: NSPasteboard.general.changeCount
+            kind: .verifyHTMLColor, pasteboardName: "", maximumByteCount: 0,
+            expectedChangeCount: 0, html: Data(repeating: 0x20, count: 120 * 1_024)
         )
 
         do {
             _ = try await reader.read(request)
-            XCTFail("A helper that never responds must time out")
+            XCTFail("A helper that leaves the request pipe full must time out")
         } catch {
-            XCTAssertTrue(error is ClipboardPasteboardReaderProcess.TimeoutError
-                || error is ClipboardPasteboardReaderWireError)
+            XCTAssertTrue(error is ClipboardPasteboardReaderProcess.TimeoutError, String(describing: error))
         }
         let hasLiveSession = await reader.hasLiveSessionForTesting
         let launchCount = await reader.launchCountForTesting
@@ -186,7 +184,7 @@ final class ClipboardPasteboardReaderProcessTests: XCTestCase {
             .flatMap { String(data: $0.data, encoding: .utf8) }
     }
 
-    private static var helperURL: URL? {
+    static var helperURL: URL? {
         var directory = Bundle(for: Self.self).bundleURL
         while directory.path != "/" {
             let candidate = directory

@@ -110,14 +110,16 @@ struct ClipboardBackupRecord: Codable, Sendable {
             }
             value.imageSearchText = value.imageSearchText ?? old.imageSearchText
             value.hasCompletedImageTextIndexing = (value.hasCompletedImageTextIndexing ?? false) || (old.hasCompletedImageTextIndexing ?? false)
-            if value.kind == .richText,
-               ClipboardRichTextColorDetection.validatedLiteral(value.richTextColorLiteral) == nil,
-               let color = ClipboardRichTextColorDetection.validatedLiteral(old.richTextColorLiteral) {
-                value.richTextColorLiteral = color
-                value.text = color
-                value.textCharacterCount = color.count
-                value.textLineCount = 1
-                value.isSearchTextTruncated = false
+            if value.kind == .richText {
+                value.richTextColorLiteral = ClipboardRichTextColorDetection.validatedLiteral(value.richTextColorLiteral)
+                    ?? ClipboardRichTextColorDetection.validatedLiteral(old.richTextColorLiteral)
+                if value.hasCheckedRichTextColor != true, old.hasCheckedRichTextColor == true {
+                    value.text = old.text
+                    value.textCharacterCount = old.textCharacterCount
+                    value.textLineCount = old.textLineCount
+                    value.isSearchTextTruncated = old.isSearchTextTruncated
+                    value.hasCheckedRichTextColor = true
+                }
             }
             record.metadata = try JSONEncoder().encode(value)
         case .saved_items:

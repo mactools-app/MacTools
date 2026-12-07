@@ -36,6 +36,7 @@ final class SystemClipboardCopyEventMonitor: ClipboardCopyEventMonitoring {
 
 @MainActor
 protocol ClipboardPasteboardAccess: AnyObject {
+    nonisolated var htmlColorReader: ClipboardPasteboardReaderProcess? { get }
     var changeCount: Int { get }
     var captureComplexityIsWithinLimits: Bool { get }
     var requiresAsynchronousPayloadRead: Bool { get }
@@ -80,6 +81,7 @@ struct ClipboardPasteboardCaptureReadResult: Sendable {
 }
 
 extension ClipboardPasteboardAccess {
+    nonisolated var htmlColorReader: ClipboardPasteboardReaderProcess? { nil }
     var captureComplexityIsWithinLimits: Bool { true }
     var requiresAsynchronousPayloadRead: Bool { false }
     func readPlainText() -> String? { nil }
@@ -157,6 +159,7 @@ final class GeneralClipboardPasteboard: ClipboardPasteboardAccess {
     private let pasteboard: NSPasteboard
     private nonisolated let pasteboardName: NSPasteboard.Name
     private nonisolated let payloadReader: ClipboardPasteboardReaderProcess
+    nonisolated let htmlColorReader: ClipboardPasteboardReaderProcess?
 
     nonisolated var payloadReaderForTesting: ClipboardPasteboardReaderProcess { payloadReader }
 
@@ -167,13 +170,16 @@ final class GeneralClipboardPasteboard: ClipboardPasteboardAccess {
     ) {
         self.pasteboard = pasteboard
         self.pasteboardName = pasteboard.name
-        self.payloadReader = payloadReader ?? ClipboardPasteboardReaderProcess {
+        let helperURL: @Sendable () -> URL? = {
             resourceBundle.url(
                 forResource: "mactools-clipboard-pasteboard-reader-helper",
                 withExtension: nil,
                 subdirectory: "PasteboardReaderHelper"
             )
         }
+        self.payloadReader = payloadReader ?? ClipboardPasteboardReaderProcess(helperURL: helperURL)
+        // HTML import must not hold up pasteboard snapshots or reads for other actions.
+        self.htmlColorReader = .htmlColorReader(helperURL: helperURL)
     }
 
     var changeCount: Int { pasteboard.changeCount }
@@ -781,6 +787,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
     private var timer: Timer?
     private var retentionTimer: Timer?
     private var loadTask: Task<Void, Never>?
+    private var legacyRichTextColorTask: Task<Void, Never>?
     private var imageIndexingTask: Task<Void, Never>?
     private var imageIndexBatchContinuationTask: Task<Void, Never>?
     private var continuesBackgroundImageIndexing = false
@@ -1026,7 +1033,10 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         retentionTimer = nil
         loadTask?.cancel()
         loadTask = nil
+        legacyRichTextColorTask?.cancel()
+        legacyRichTextColorTask = nil
         cancelPendingCaptureProcessing()
+        pasteboard.htmlColorReader?.stopImmediately()
         cancelPendingPasteboardPayloadRead()
         cancelImageIndexing()
         flushPendingImageIndexPersistence()
@@ -1414,8 +1424,15 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                 let newestItem = self.items.first(where: {
                     $0.isInHistory && !self.pendingDeletedItemIDs.contains($0.id)
                 })
+                let htmlReader = self.pasteboard.htmlColorReader
                 let worker = Task.detached(priority: .userInitiated) {
-                    let formattedText = await ClipboardRichTextColorDetection.importTextIfNeeded(from: payload)
+                    let digest = ClipboardHistoryItem.digest(payload)
+                    let verification: ClipboardRichTextColorVerification
+                    if newestItem?.payloadDigest == digest, newestItem?.hasCheckedRichTextColor == true {
+                        verification = .checked(newestItem?.richTextColorLiteral)
+                    } else {
+                        verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
+                    }
                     return ClipboardCapturePolicy.evaluatePayload(
                         payload,
                         sourceApplication: source.application,
@@ -1423,7 +1440,8 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                         newestItem: newestItem,
                         now: capturedAt,
                         source: source,
-                        formattedText: formattedText
+                        colorVerification: verification,
+                        precomputedPayloadDigest: digest
                     )
                 }
                 let decision = await withTaskCancellationHandler {
@@ -2054,12 +2072,58 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         }
         notifyChanged()
         startMonitoringIfPossible()
+        checkLegacyRichTextColors()
         // Queue only lightweight identifiers, then process one image at a time. This keeps
         // startup work bounded without permanently leaving older images unsearchable.
         remainingBackgroundImageTextIndexItemCount =
             Self.maximumBackgroundImageTextIndexItemCount
         continuesBackgroundImageIndexing = true
         enqueueNextBackgroundImageTextIndexBatch()
+    }
+
+    private func checkLegacyRichTextColors() {
+        let candidates = items.filter(\.needsLegacyRichTextColorCheck)
+        guard !candidates.isEmpty else { return }
+        let htmlReader = pasteboard.htmlColorReader
+        let generation = storageGeneration
+        legacyRichTextColorTask = Task { [weak self] in
+            // Verify one payload at a time and persist bounded groups of derived metadata.
+            for start in stride(from: 0, to: candidates.count, by: 16) {
+                let end = min(start + 16, candidates.count)
+                var results: [UUID: ClipboardHistoryItem] = [:]
+                for item in candidates[start..<end] {
+                    guard !Task.isCancelled else { return }
+                    guard let payload = try? await item.loadPayloadAsync() else { continue }
+                    item.discardCachedPayloadIfReloadable()
+                    var verified = item
+                    if let literal = item.richTextColorLiteral {
+                        // An earlier preview build wrote the literal over the original summary.
+                        verified.setRichTextColor(literal, restoringSearchText: payload.searchableText)
+                    } else {
+                        let verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
+                        guard case let .checked(literal) = verification else { continue }
+                        verified.setRichTextColor(literal)
+                    }
+                    results[item.id] = verified
+                }
+                guard !Task.isCancelled, let self, self.storageGeneration == generation,
+                      self.errorMessage == nil else { return }
+                guard !results.isEmpty else { continue }
+                var updated = self.items
+                var changedIDs = Set<UUID>()
+                for index in updated.indices {
+                    let item = updated[index]
+                    guard let result = results[item.id], item.needsLegacyRichTextColorCheck,
+                          item.payloadDigest == result.payloadDigest else { continue }
+                    updated[index].applyRichTextColorMetadata(from: result)
+                    changedIDs.insert(item.id)
+                }
+                guard !changedIDs.isEmpty else { continue }
+                self.publishItems(updated, changedIDs: changedIDs)
+                self.persistCurrentItems(changedIDs: changedIDs)
+                self.notifyChanged(reschedulesRetention: false)
+            }
+        }
     }
 
     private func finishLoading(with error: Error) {
@@ -2145,7 +2209,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         if let fileName = item.fileURLs.first?.lastPathComponent, !fileName.isEmpty {
             return fileName
         }
-        let firstLine = item.text.split(whereSeparator: \Character.isNewline)
+        let firstLine = item.preferredPreviewTitle.split(whereSeparator: \Character.isNewline)
             .first.map(String.init) ?? ""
         return ClipboardSavedItem.normalizedTitle(firstLine, fallback: item.kind.rawValue)
     }
@@ -2358,6 +2422,8 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         onWillResetPersistentHistory?()
         storageGeneration &+= 1
         let generation = storageGeneration
+        legacyRichTextColorTask?.cancel()
+        legacyRichTextColorTask = nil
         durableMutationTask?.cancel()
         durableMutationTask = nil
         pendingDurableItemIDReferenceCounts.removeAll()

@@ -114,6 +114,7 @@ final class ClipboardBackupServiceTests: XCTestCase {
         let id = UUID()
         let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
             .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("Design token coral".utf8)),
         ])])
         let legacy = ClipboardHistoryItem(
             id: id, payload: payload, capturedAt: Date(timeIntervalSince1970: 100),
@@ -135,6 +136,7 @@ final class ClipboardBackupServiceTests: XCTestCase {
         XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(restored))
         XCTAssertEqual(ClipboardColorValue.literal(for: restored)?.hex, "#FF6600")
         XCTAssertTrue(ClipboardHistorySearch.matches(index: restored.searchIndex, query: "#FF6600"))
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: restored.searchIndex, query: "design token coral"))
         XCTAssertEqual(try restored.loadPayload(), payload)
     }
 
