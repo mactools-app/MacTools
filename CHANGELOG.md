@@ -7,6 +7,29 @@ All notable changes to this project are documented here. The format follows
 Pending release notes live in `changes/unreleased/*.md` and are compiled during
 the app and plugin release processes.
 
+## [v2.2.5] - 2026-12-07
+
+### Added
+
+- Automation workflows can save and schedule an exact brightness percentage for the built-in display.
+- MacTools 2.2.5 or later includes the Reminders usage descriptions required by the Calendar widget to show macOS reminders.
+- Clicking a plugin notification about a file, such as a finished download, now shows that file in Finder.
+- Support bundled Voice Assistant computer actions, floating-panel approvals, and interface-navigation distinction while retaining host permission and session checks.
+
+### Changed
+
+- The notch panel can morph out of the Dynamic Island, respect Reduce Motion, and follow the selected panel theme. Escape returns keyboard focus to the previous window, and a pointer return reverses a pointer-driven close.
+
+### Fixed
+
+- Running a MacTools action from Spotlight or Shortcuts, or clicking a MacTools notification, no longer opens Settings, and features such as Keep Awake keep running afterwards.
+- Preserve existing shortcut assignments when clipboard filter defaults overlap, including after reset. Restore global Clipboard shortcuts alongside window shortcuts from preferences backups.
+- Fixed the Settings toolbar overlapping page content, including the Permissions description and the app icon on About.
+
+### Maintenance
+
+- Added `make run-plugin PLUGIN=<name>` for a fast single-plugin debug cycle, and `make clean-installed` to remove the installed Debug app and installed plugin packages (keeping `make clean` local to the checkout).
+
 ## [plugins-2.2.5] - 2026-12-07
 
 ### Added
