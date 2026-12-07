@@ -5,70 +5,70 @@
         <description>Latest release metadata for MacTools.</description>
         <language>en</language>
         <item>
-            <title>Version 2.2.0</title>
-            <link>https://github.com/mactools-app/MacTools/releases/tag/v2.2.0</link>
-            <sparkle:version>74</sparkle:version>
-            <sparkle:shortVersionString>2.2.0</sparkle:shortVersionString>
+            <title>Version 2.2.5</title>
+            <link>https://github.com/mactools-app/MacTools/releases/tag/v2.2.5</link>
+            <sparkle:version>84</sparkle:version>
+            <sparkle:shortVersionString>2.2.5</sparkle:shortVersionString>
             <description sparkle:format="markdown"><![CDATA[## App Updates
 
 ### Added
 
-- Added system-network support for private IP address ranges used by local model services, while retaining public-network transport protections.
-- MacTools can open its panel below the Dynamic Island and restores its menu-bar icon when the hover plugin is disabled or no compatible display is connected.
-- Open installed or running applications directly by voice without assigning hotkeys. Asking for an already active app keeps it visible.
-- Control enabled plugins by voice with native approvals and microphone permission guidance. Conversations survive plugin refreshes, while stopped or expired sessions cannot start waiting commands.
+- Automation workflows can save and schedule an exact brightness percentage for the built-in display.
+- MacTools 2.2.5 or later includes the Reminders usage descriptions required by the Calendar widget to show macOS reminders.
+- Clicking a plugin notification about a file, such as a finished download, now shows that file in Finder.
+- Support bundled Voice Assistant computer actions, floating-panel approvals, and interface-navigation distinction while retaining host permission and session checks.
 
 ### Changed
 
-- Plugin Sets now open inside Settings and finish with clear tips for using and configuring plugins. Refined previews use each component’s default panel while preserving existing layouts.
-- Import now clarifies that selecting Shortcuts resets omitted bindings to defaults. Unselected categories and local data are preserved.
-- Empty panels now link to plugin installation when no plugins are installed, or directly to panel editing when plugins are available, replacing the tool-pack shortcut.
+- The notch panel can morph out of the Dynamic Island, respect Reduce Motion, and follow the selected panel theme. Escape returns keyboard focus to the previous window, and a pointer return reverses a pointer-driven close.
 
 ### Fixed
 
-- Preferences Backup now shows plugin coverage, exclusions, and restore results. Failed exports preserve the last good automatic or cloud backup, and dependent shortcuts follow successfully included definitions.
-- Imported prompt shortcuts apply only when their template definitions restore successfully.
-- Panel editing keeps navigation centered, places Panel Width after Add Widgets, and removes redundant drag controls.
+- Running a MacTools action from Spotlight or Shortcuts, or clicking a MacTools notification, no longer opens Settings, and features such as Keep Awake keep running afterwards.
+- Preserve existing shortcut assignments when clipboard filter defaults overlap, including after reset. Restore global Clipboard shortcuts alongside window shortcuts from preferences backups.
+- Fixed the Settings toolbar overlapping page content, including the Permissions description and the app icon on About.
+
+### Maintenance
+
+- Added `make run-plugin PLUGIN=<name>` for a fast single-plugin debug cycle, and `make clean-installed` to remove the installed Debug app and installed plugin packages (keeping `make clean` local to the checkout).
 
 ## Plugin Updates
 
 ### Added
 
-- Translator now accepts private IPv4 and IPv6 HTTP endpoints, preserves custom endpoint paths, and restricts redirects to the configured service. Requires MacTools 2.2.0 or later.
-- The Apple Container card now shows live CPU, memory, and disk usage. Containers gain a configuration window with CPU, memory, and disk I/O charts plus terminal access, and machines can open a terminal too.
-- New Dynamic Island Hover Panel plugin opens MacTools from the Dynamic Island. The main menu-bar icon stays visible by default, with an option to hide it; saved visibility preferences are preserved.
-- Change automatic access for new plugins by voice, with confirmation before enabling. Changes affect future conversations, and stopping cancels pending changes.
-- New Voice Assistant offers a persistent panel with live captions, audio meters, and global shortcuts. Keys stay in Keychain; feature access supports search, batch changes, and cancelable edits.
-- Voice Assistant ends idle conversations after a configurable timeout, defaulting to one minute. Replies and tasks finish before the timer starts, and the floating panel stays open.
-- Voice Assistant can wait for speech on your Mac before connecting, preserving your opening words while reducing unused API time. Connect when I speak is enabled by default and can be changed in settings.
-- Choose whether newly installed plugins are automatically available from the main Voice Assistant settings page. Automatic access is on by default; current choices are kept when switching to manual approval.
-- Voice Assistant groups connection, conversation, and feature access settings. Model and pricing details explain billed connected silence and free local speech detection, with official links and speaker troubleshooting.
-- Ask for fresh brightness, system, power, appearance, Keep Awake, Night Shift, and mute status. Brightness commands verify their target and distinguish hardware readings from software dimming without undoing adjustments.
-- Voice Assistant reports audible speech and session usage, recovers from interrupted connections, and immediately stops recording and feature access when stopped.
+- The calendar now shows China's 2027 public holidays and adjusted workdays.
+- New Apple Music Lyrics plugin shows a draggable frosted-glass lyrics window with karaoke word highlighting, font and opacity controls, and appearance backup. Requires Music Automation access.
+- The Calendar widget can now show macOS reminders with due dates in the recent agenda and mark completed ones as done. Optional Reminders access requires MacTools 2.2.5 or later.
+- Hide the clipboard preview for a compact list, remember your choice, and toggle it from the toolbar or Actions.
+- The container plugin now lets you confirm deletion of a stopped container and reports when it cannot verify the selected container.
+- Scheduled built-in brightness verifies the hardware result. Pending adjustments stay tied to their display, and cancelling a schedule during its initial read frees manual controls.
+- New Quit Protection plugin adds optional ⌘Q confirmation with Hold, Double Press, app scopes, and VoiceOver timing. Activation stays local; requires MacTools 2.2.5 or later.
+- Select screenshot annotation tools with Command-1 through Command-9, including Spotlight, while keeping existing letter shortcuts.
+- Voice Assistant can perform approved computer tasks across apps, web searches, clipboard, menus, keyboard input, and commands with cancellation and verification. Requires MacTools 2.2.5 or later.
+- Choose Ask first with floating-panel approval buttons or Direct control during conversations, and end sessions immediately with a single Stop control. Permission choices stay on this Mac.
 
 ### Changed
 
-- Power Status collapses high-energy apps by default and samples only while expanded. The battery bar is easier to read, and power flow rows show draw without repeating wattage in the header.
+- Filter clipboard history with compact menus and icons, remember filters, and use shortcuts or Actions. Reassigned shortcuts update immediately; requires MacTools 2.2.5 or later.
+- Image entries now show compact thumbnails and meaningful titles in the history list, making similar screenshots easier to distinguish.
+- IP Overview now falls back to InternetData and IP2Location.io for location and network details when ipwho.is and ipapi.co are unavailable.
+- The Dynamic Island hover panel can morph from the notch with adjustable speed or use the Classic popover with optional side and lower triggers. Requires MacTools 2.2.5 or later.
+- Quit Protection pauses while an older Window Switcher, Input Remapping, or Trackpad Gestures plugin is active. Update the affected plugin and run MacTools 2.2.5 or later.
 
 ### Fixed
 
-- Backups now include more plugin settings, custom layouts, and stable app mappings. Private prompt text and launch-item notes require a separate opt-in; local data and permissions stay on your Mac.
-- Fixed upside-down app icons in Launchpad folder previews, including when dragging a folder.
-- Per-app keyboard modes now reliably switch the top row back to the Mac shortcuts or F1–F12 mode when apps change, after waking the Mac, or when a system write briefly fails.
-- AI settings transfer preserves verified local credentials and excluded private text, including large prompts and legacy Translator keys. Imported services need local key setup before accessing saved credentials.
-- Importing Clipboard preferences preserves local history across app restarts.
-- AI Assistant and Translator back up saved disabled service drafts without requiring complete settings. Drafts stay disabled after import.
-- Imports preserve unrelated prompt and Launch Control drafts, restored input rules, and included prompt shortcuts. AI prompt edits wait for recovery to finish, and Translator rejects unusable restored services.
-- Imported app volumes affect new playback while current playback keeps its gain; later edits preserve other live routes. Usage refresh intervals and low-battery warnings resume with restored settings and permission.
-- Clipboard History creates separate snippets when using New Snippet repeatedly, preserving previously saved snippets.
+- Keep Auto Input’s input source HUD working when another app rejects Accessibility requests, and restore it when Accessibility access returns.
+- Fixed Screenshot plugin compatibility with macOS 14 and 15.
+- System Status shows the correct battery power direction and hides unreliable wattage or remaining-time estimates when power readings disagree.
+- Window Switcher puts a newly launched foreground window first in Recent Use when the window can be identified while Accessibility is still catching up.
 
 ### Security
 
-- Voice Assistant discards muted and outdated buffered audio, and delayed failures from an old connection no longer stop a new conversation.
+- Voice Assistant skips protected app content when reading menus or sending input, and verifies control ancestry before rereading values.
 ]]></description>
             <sparkle:fullReleaseNotesLink>https://github.com/mactools-app/MacTools/releases</sparkle:fullReleaseNotesLink>
-            <pubDate>Mon, 02 Nov 2026 10:05:45 +0000</pubDate>
-            <enclosure url="https://github.com/mactools-app/MacTools/releases/download/v2.2.0/MacTools.dmg" length="14537000" type="application/octet-stream" sparkle:edSignature="fKfjJmzZFKQ3SjJg9quDXm/IAMG4Alg0tQhlYeG9+6uKSNpKygNJ2rnmm0fx7rxFyp/2craJFfzHn3ZprFUeBQ==" />
+            <pubDate>Mon, 07 Dec 2026 10:05:38 +0000</pubDate>
+            <enclosure url="https://github.com/mactools-app/MacTools/releases/download/v2.2.5/MacTools.dmg" length="14941602" type="application/octet-stream" sparkle:edSignature="KaQk26/VXYsn5qYZ2Pryj9jZYJN+cRGwCz5BuKHayRTZDwLrI71zCSZJ48fw7qSfr5QekLTBjaZ0vivsfgTTBA==" />
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
         </item>
     </channel>
