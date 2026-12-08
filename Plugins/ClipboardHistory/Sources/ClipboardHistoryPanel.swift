@@ -973,6 +973,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     @Published private(set) var previewResetRevision: UInt = 0
     @Published private(set) var isPreviewPresentationActive = false
     @Published private(set) var runtimeStatus = RuntimeStatus.loading
+    private(set) var historyClearCompletionRevision: UInt = 0
 
     private var allItems: [ClipboardHistoryItem] = []
     private var allSavedItems: [ClipboardSavedItem] = []
@@ -1598,7 +1599,12 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     func updateRuntimeStatus(_ status: RuntimeStatus) {
-        if runtimeStatus != status { runtimeStatus = status }
+        guard runtimeStatus != status else { return }
+        // A short clear can start and finish between SwiftUI renders.
+        if runtimeStatus.isClearingHistory, !status.isClearingHistory {
+            historyClearCompletionRevision &+= 1
+        }
+        runtimeStatus = status
     }
 
     func isSavedPresentation(_ itemID: UUID) -> Bool {
@@ -5116,6 +5122,8 @@ struct ClipboardHistoryPanelView: View {
         let isMarked = selectionNumber != nil
         let isSaved = model.effectiveSavedState(for: item)
         let isSavePending = model.pendingSavedItemIDs.contains(item.id)
+        let shouldResolvePlainTextEligibility = model.isPreviewPresentationActive
+            && !model.runtimeStatus.isClearingHistory && item.allowsPlainTextRichImport == nil
         return HStack(alignment: .center, spacing: PluginPaletteMetrics.rowContentSpacing) {
             rowLeadingControl(
                 item: item,
@@ -5191,10 +5199,10 @@ struct ClipboardHistoryPanelView: View {
         )
         .help(ClipboardHistoryTimestampFormatting.exactString(for: item.capturedAt, locale: locale))
         .task(id: ClipboardPreviewRequestID(key: ClipboardEmbeddedPreviewKey(item),
+            retry: model.historyClearCompletionRevision,
             presentation: model.previewResetRevision,
-            isActive: model.isPreviewPresentationActive && item.allowsPlainTextRichImport == nil)) {
-            guard model.isPreviewPresentationActive, item.allowsPlainTextRichImport == nil,
-                  await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
+            isActive: shouldResolvePlainTextEligibility)) {
+            guard shouldResolvePlainTextEligibility, await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
             await controller.resolvePlainTextRichImportEligibility(for: item)
         }
         .contextMenu {
