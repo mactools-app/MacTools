@@ -344,6 +344,54 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         XCTAssertEqual(launchCount, 2)
     }
 
+    func testLegacyHTMLRetryRunsAfterWaitingRTFCapture() async throws {
+        let reader = try makeHTMLReader(failingFirstLaunches: 1)
+        let legacyPayload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.html, data: Data("<b>#FF6600</b>".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("#FF6600".utf8)),
+        ])])
+        let legacy = ClipboardHistoryItem(id: UUID(), payload: legacyPayload, capturedAt: .now.addingTimeInterval(-60),
+            sourceApplication: nil, isPinned: false, lastUsedAt: nil)
+        let loader = BlockingCountingClipboardPayloadLoader(payload: legacyPayload)
+        legacy.configurePayloadLoader({
+            if loader.loadCount == 0 { return try loader.load() }
+            return legacyPayload
+        }, discardCachedPayload: true)
+        let fixture = makeFixture(initialItems: [legacy], htmlColorReader: reader)
+        fixture.controller.start()
+        defer {
+            loader.release.signal()
+            fixture.controller.stop()
+        }
+        await waitUntilLoaded(fixture.controller)
+        let legacyStarted = await waitUntil { loader.loadCount == 1 }
+        XCTAssertTrue(legacyStarted)
+
+        let captured = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 #345678}".utf8)),
+        ])])
+        fixture.pasteboard.simulateCopy(captured)
+        fixture.controller.processPasteboardChange()
+        await fixture.controller.waitForCaptureProcessingForTesting()
+        let fresh = try XCTUnwrap(fixture.controller.items.first)
+        XCTAssertNotEqual(fresh.id, legacy.id)
+        var freshVerifiedBeforeLegacy = false
+        let subscription = fixture.controller.itemUpdates.sink { update in
+            if update.items.contains(where: { $0.id == fresh.id && $0.richTextColorLiteral == "#345678" }),
+               update.items.contains(where: { $0.id == legacy.id && !$0.hasCheckedRichTextColor }) {
+                freshVerifiedBeforeLegacy = true
+            }
+        }
+        defer { subscription.cancel() }
+
+        loader.release.signal()
+        await fixture.controller.waitForRichTextColorVerificationForTesting()
+        XCTAssertTrue(freshVerifiedBeforeLegacy)
+        XCTAssertEqual(fixture.controller.items.first { $0.id == legacy.id }?.richTextColorLiteral, "#FF6600")
+        let launches = await reader.launchCountForTesting
+        XCTAssertEqual(launches, 2)
+    }
+
     func testDraftSearchTextIsPersistedBeforeHelperRecoveryAndItsColorRetries() async throws {
         let reader = try makeHTMLReader(failingFirstLaunches: 2)
         let sourceText = "Design token coral"
@@ -428,6 +476,42 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         XCTAssertEqual(try verified.loadPayload(), payload)
         let launches = await colorReader.launchCountForTesting
         XCTAssertEqual(launches, 2)
+    }
+
+    func testPreviewAddsLegacyColorWithoutAHexPlainTextSummary() async throws {
+        let samples: [(hex: String, fallback: String?)] = [
+            ("#123ABC", nil), ("#345678", "Design token coral"),
+        ]
+        let items = samples.map { sample in
+            var representations: [ClipboardStoredRepresentation] = [
+                .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 \(sample.hex)}".utf8)),
+            ]
+            if let fallback = sample.fallback {
+                representations.append(.init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data(fallback.utf8)))
+            }
+            let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: representations)])
+            return ClipboardHistoryItem(id: UUID(), payload: payload, capturedAt: .now,
+                sourceApplication: nil, isPinned: false, lastUsedAt: nil)
+        }
+        let fixture = makeFixture(initialItems: items)
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+        await fixture.controller.waitForRichTextColorVerificationForTesting()
+        XCTAssertTrue(fixture.controller.items.allSatisfy { !$0.hasCheckedRichTextColor })
+
+        let cache = ClipboardRichTextPreviewCache(publishColorMetadata: fixture.controller.publishRichTextColorMetadata)
+        for (sample, item) in zip(samples, items) {
+            let preview = await cache.preview(for: item)
+            XCTAssertTrue(preview.showsSwatch(try XCTUnwrap(ClipboardColorValue(hex: sample.hex))))
+            let updated = try XCTUnwrap(fixture.controller.items.first { $0.id == item.id })
+            XCTAssertEqual(updated.richTextColorLiteral, sample.hex)
+            XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(updated))
+            XCTAssertEqual(updated.text, sample.fallback ?? "")
+            XCTAssertEqual(try updated.loadPayload(), try item.loadPayload())
+        }
+        let didPersist = await waitUntil { fixture.persistence.savedItems.allSatisfy(ClipboardHistoryContentFilter.color.matches) }
+        XCTAssertTrue(didPersist)
     }
 
     func testPlainTextPasteUsesProducerFallbackWhenAnAlternateIsOversized() async throws {

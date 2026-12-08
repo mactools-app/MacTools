@@ -259,7 +259,9 @@ enum ClipboardRichTextPreviewLoader {
             switch resolution.outcome {
             case let .imported(color, preview):
                 guard let preview else { return .init(preview: .unavailable) }
-                guard item.needsRichTextColorVerification, ClipboardRichTextColorDetection.needsImport(payload) else {
+                guard !item.hasCheckedRichTextColor,
+                      color != nil || item.needsRichTextColorVerification,
+                      ClipboardRichTextColorDetection.needsImport(payload) else {
                     return .init(preview: preview)
                 }
                 var metadata = item

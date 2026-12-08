@@ -800,10 +800,17 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         case queued
         case captured
         case verifying
+        case deferredRetry
         case retryAfterRecovery
+    }
+    private enum RichTextColorRetry: Equatable, Sendable {
+        case stop
+        case retry
+        case deferUntilAfterCaptures
     }
     private enum RichTextColorOutcome: Sendable {
         case unchecked
+        case retryBehindCaptures
         case waitForHTMLHelper
         case verified(ClipboardHistoryItem, htmlHelperResponded: Bool)
     }
@@ -2189,22 +2196,34 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                 } else {
                     self.stageBackgroundRichTextColorMetadata(repaired)
                 }
-            } canRetry: { @MainActor [weak self] in
-                guard work != .retryAfterRecovery,
+            } retryDecision: { @MainActor [weak self] in
+                guard work != .retryAfterRecovery, work != .deferredRetry,
                       let self, self.isLoaded, !self.isMutatingItems, self.errorMessage == nil,
-                      let index = self.richTextColorItemIndex(for: item.id) else { return false }
-                return self.items[index].payloadDigest == item.payloadDigest && self.items[index].needsRichTextColorVerification
+                      let index = self.richTextColorItemIndex(for: item.id),
+                      self.items[index].payloadDigest == item.payloadDigest,
+                      self.items[index].needsRichTextColorVerification else { return .stop }
+                if work == .queued, self.pendingCapturedRichTextColorIDs.contains(where: {
+                    self.richTextColorWork[$0] == .captured
+                }) {
+                    return .deferUntilAfterCaptures
+                }
+                return .retry
             }
             guard !Task.isCancelled else { return }
             let wasStillPending = richTextColorWork.removeValue(forKey: item.id) != nil
             switch outcome {
             case .unchecked:
                 break
-            case .waitForHTMLHelper:
+            case .retryBehindCaptures, .waitForHTMLHelper:
                 if wasStillPending, work != .retryAfterRecovery,
                    let index = richTextColorItemIndex(for: item.id),
                    items[index].payloadDigest == item.payloadDigest, items[index].needsRichTextColorVerification {
-                    richTextColorWaitingForHTMLHelper.insert(item.id)
+                    if case .retryBehindCaptures = outcome {
+                        richTextColorWork[item.id] = .deferredRetry
+                        pendingBackgroundRichTextColorIDs.append(item.id)
+                    } else {
+                        richTextColorWaitingForHTMLHelper.insert(item.id)
+                    }
                 }
             case let .verified(verified, helperResponded):
                 if helperResponded { retryRichTextColorsAfterHelperRecovery() }
@@ -2224,7 +2243,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         for item: ClipboardHistoryItem,
         htmlReader: ClipboardPasteboardReaderProcess?,
         didRepairSummary: @MainActor @Sendable (ClipboardHistoryItem) -> Void,
-        canRetry: @MainActor @Sendable () -> Bool
+        retryDecision: @MainActor @Sendable () -> RichTextColorRetry
     ) async -> RichTextColorOutcome {
         guard !Task.isCancelled, let payload = try? await item.loadPayloadAsync(),
               !Task.isCancelled else { return .unchecked }
@@ -2235,11 +2254,18 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
             await didRepairSummary(verified)
         }
         var verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
-        if verification == .retryableFailure, await canRetry() {
+        if verification == .retryableFailure, await retryDecision() != .stop {
             do { try await Task.sleep(for: .milliseconds(250)) }
             catch { return .unchecked }
-            guard await canRetry() else { return .unchecked }
-            verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
+            // A capture may have arrived during the helper backoff.
+            switch await retryDecision() {
+            case .stop:
+                return .unchecked
+            case .deferUntilAfterCaptures:
+                return .retryBehindCaptures
+            case .retry:
+                verification = await ClipboardRichTextColorDetection.verify(payload, htmlReader: htmlReader)
+            }
         }
         if verification == .retryableFailure { return .waitForHTMLHelper }
         guard case let .checked(literal, helperResponded) = verification else { return .unchecked }
@@ -2309,7 +2335,7 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         for metadata in batch {
             guard let index = richTextColorItemIndex(for: metadata.id),
                   updated[index].payloadDigest == metadata.payloadDigest,
-                  updated[index].needsRichTextColorVerification else { continue }
+                  updated[index].needsRichTextColorVerification || metadata.richTextColorLiteral != nil else { continue }
             let previous = updated[index]
             updated[index].applyRichTextColorMetadata(from: metadata)
             guard updated[index] != previous else { continue }
