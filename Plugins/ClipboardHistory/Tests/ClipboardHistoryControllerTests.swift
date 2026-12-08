@@ -698,6 +698,53 @@ final class ClipboardHistoryControllerTests: XCTestCase {
         fixture.controller.stop()
     }
 
+    func testCaptureAndPreviewTakePriorityOverQueuedLegacyColors() async throws {
+        let now = Date()
+        func legacyColor(_ hex: String, age: TimeInterval) -> ClipboardHistoryItem {
+            let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+                .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 \(hex)}".utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data(hex.utf8)),
+            ])])
+            return ClipboardHistoryItem(id: UUID(), payload: payload, capturedAt: now.addingTimeInterval(-age),
+                sourceApplication: nil, isPinned: false, lastUsedAt: nil)
+        }
+        let first = legacyColor("#123456", age: 1)
+        let second = legacyColor("#234567", age: 2)
+        let selected = legacyColor("#345678", age: 3)
+        let firstLoad = try BlockingCountingClipboardPayloadLoader(payload: first.loadPayload())
+        let secondLoad = try BlockingCountingClipboardPayloadLoader(payload: second.loadPayload())
+        first.configurePayloadLoader({ try firstLoad.load() }, discardCachedPayload: true)
+        second.configurePayloadLoader({ try secondLoad.load() }, discardCachedPayload: true)
+        let captured = legacyColor("#456789", age: 0)
+        let fixture = makeFixture(initialItems: [first, second, selected])
+        fixture.controller.start()
+        defer {
+            firstLoad.release.signal()
+            secondLoad.release.signal()
+            fixture.controller.stop()
+        }
+        await waitUntilLoaded(fixture.controller)
+        let firstStarted = await waitUntil { firstLoad.loadCount == 1 }
+        XCTAssertTrue(firstStarted)
+
+        fixture.pasteboard.simulateCopy(try captured.loadPayload())
+        fixture.controller.processPasteboardChange(now: now)
+        await fixture.controller.waitForCaptureProcessingForTesting()
+        let newID = try XCTUnwrap(fixture.controller.items.first?.id)
+        let previewCache = ClipboardRichTextPreviewCache(publishColorMetadata: fixture.controller.publishRichTextColorMetadata)
+        let preview = await previewCache.preview(for: selected)
+        XCTAssertTrue(preview.showsSwatch(try XCTUnwrap(ClipboardColorValue(hex: "#345678"))))
+        XCTAssertEqual(fixture.controller.items.first { $0.id == selected.id }?.richTextColorLiteral, "#345678")
+
+        firstLoad.release.signal()
+        let secondStarted = await waitUntil { secondLoad.loadCount == 1 }
+        XCTAssertTrue(secondStarted)
+        XCTAssertEqual(fixture.controller.items.first { $0.id == newID }?.richTextColorLiteral, "#456789")
+        secondLoad.release.signal()
+        await fixture.controller.waitForRichTextColorVerificationForTesting()
+        XCTAssertTrue(fixture.controller.items.allSatisfy(ClipboardHistoryContentFilter.color.matches))
+    }
+
     func testCopyRevalidatesQueueOwnershipAfterPayloadLoadBeforeWriting() async {
         let loader = BlockingCountingClipboardPayloadLoader(payload: .plainText("old queue payload"))
         let item = ClipboardHistoryItem(id: UUID(), text: "metadata", capturedAt: Date(),

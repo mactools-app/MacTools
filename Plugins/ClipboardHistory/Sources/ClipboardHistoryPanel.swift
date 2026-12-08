@@ -5123,7 +5123,9 @@ struct ClipboardHistoryPanelView: View {
         let isSaved = model.effectiveSavedState(for: item)
         let isSavePending = model.pendingSavedItemIDs.contains(item.id)
         let shouldResolvePlainTextEligibility = model.isPreviewPresentationActive
-            && !model.runtimeStatus.isClearingHistory && item.allowsPlainTextRichImport == nil
+            && !model.runtimeStatus.isClearingHistory
+            && item.allowsPlainTextRichImport == nil
+            && !ClipboardPlainTextConversion.isAvailable(for: item)
         return HStack(alignment: .center, spacing: PluginPaletteMetrics.rowContentSpacing) {
             rowLeadingControl(
                 item: item,
