@@ -77,17 +77,30 @@ final class PanelAdaptiveLayoutTests: XCTestCase {
                   description: "", helpText: "", descriptionTone: .secondary, span: span,
                   isActive: true, isEnabled: true, fillsAvailableBand: fills)
         }
-        for (width, expectedWidth) in [(CGFloat(304), ComponentPanelLayout.itemWidth(for: span)),
-                                       (616, 616)] {
-            for fills in [true, false] {
-                let layout = ConfiguredMenuBarPanelLayout.placement(entries: [widgetEntry, rowEntry],
-                    components: [widget(fills: fills)], features: [row(rowEntry.id, compact: false)], width: width)
-                let frame = PanelLayoutDestination.frame(try XCTUnwrap(layout.components.first))
-                XCTAssertEqual(frame.minX, 0)
-                XCTAssertEqual(frame.width, fills ? expectedWidth : ComponentPanelLayout.itemWidth(for: span))
-                XCTAssertGreaterThan(try XCTUnwrap(layout.featureFrames[rowEntry.id]).minY, frame.maxY)
-            }
+        func frames(width: CGFloat, fills: Bool) throws -> (card: CGRect, next: CGRect) {
+            let layout = ConfiguredMenuBarPanelLayout.placement(entries: [widgetEntry, rowEntry],
+                components: [widget(fills: fills)], features: [row(rowEntry.id, compact: false)], width: width)
+            return (PanelLayoutDestination.frame(try XCTUnwrap(layout.components.first)),
+                    try XCTUnwrap(layout.featureFrames[rowEntry.id]))
         }
+        // One column never stretches the card and always stacks the next item.
+        for fills in [true, false] {
+            let layout = try frames(width: 304, fills: fills)
+            XCTAssertEqual(layout.card.minX, 0)
+            XCTAssertEqual(layout.card.width, ComponentPanelLayout.itemWidth(for: span))
+            XCTAssertGreaterThan(layout.next.minY, layout.card.maxY)
+        }
+        // A multi-column band belongs to the opted-in card alone.
+        let filled = try frames(width: 616, fills: true)
+        XCTAssertEqual(filled.card.minX, 0)
+        XCTAssertEqual(filled.card.width, 616)
+        XCTAssertGreaterThan(filled.next.minY, filled.card.maxY)
+        // Without the opt-in the card keeps its declared size and the next item
+        // fills the free column instead of waiting below it.
+        let untouched = try frames(width: 616, fills: false)
+        XCTAssertEqual(untouched.card.width, ComponentPanelLayout.itemWidth(for: span))
+        XCTAssertFalse(untouched.card.intersects(untouched.next))
+        XCTAssertGreaterThanOrEqual(untouched.next.minX, untouched.card.maxX)
     }
 
     func testFillRowsEndTheFlowAndDropTargetsUseTheRenderedFrames() throws {

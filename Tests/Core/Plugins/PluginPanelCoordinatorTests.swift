@@ -28,13 +28,17 @@ final class PluginPanelCoordinatorTests: XCTestCase {
     func testFullWidthWidgetOptInReachesTheWidgetSnapshot() throws {
         let coordinator = PluginPanelCoordinator()
         let definitions = [widget("overview", width: 4) { _ in AnyView(EmptyView()) }]
+        let key = PluginPanelItemKey(pluginID: "example", itemID: "overview")
+        func snapshotFillsBand() throws -> Bool {
+            let item = try XCTUnwrap(coordinator.item(for: key))
+            return try XCTUnwrap(coordinator.widgetSnapshot(item)).fillsAvailableBand
+        }
         try coordinator.update(pluginID: "example", metadata: metadata(), definitions: definitions,
                                allowedKinds: [.widget], fullWidthWidgetItemIDs: ["overview"])
-        let item = try XCTUnwrap(coordinator.catalog.first)
-        XCTAssertTrue(try XCTUnwrap(coordinator.widgetSnapshot(item)).fillsAvailableBand)
+        XCTAssertTrue(try snapshotFillsBand())
         try coordinator.update(pluginID: "example", metadata: metadata(), definitions: definitions,
                                allowedKinds: [.widget])
-        XCTAssertFalse(try XCTUnwrap(coordinator.widgetSnapshot(item)).fillsAvailableBand)
+        XCTAssertFalse(try snapshotFillsBand())
     }
 
     func testCompactSwitchRequiresOptInAndPreservesPreferenceDuringFallback() throws {
