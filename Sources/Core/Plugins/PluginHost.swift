@@ -1001,18 +1001,22 @@ final class PluginHost: ObservableObject {
         rebuildDerivedState(synchronizingShortcuts: true)
     }
 
-    /// Refreshes only providers whose live presentation is about to be shown.
-    /// Stateful action surfaces use this to avoid stale external system state
-    /// without turning Action Grid presentation into a full plugin refresh.
+    /// Asynchronous providers such as Apple Shortcuts notify the host when their data changes.
+    /// Opening a search surface can use the current snapshot while the provider refreshes.
+    func requestActionPresentationRefresh(providerIDs: Set<String>) {
+        for plugin in activePlugins where providerIDs.contains(plugin.metadata.id) {
+            guardPluginCall(plugin, operation: "refresh action presentation") {
+                plugin.refresh()
+            }
+        }
+    }
+
+    /// Action Grid and permission refreshes need the updated state before returning.
     func refreshActionPresentations(providerIDs: Set<String>) {
         guard !providerIDs.isEmpty else { return }
 
         handlePluginAction(rebuildAfterAction: false) {
-            for plugin in activePlugins where providerIDs.contains(plugin.metadata.id) {
-                guardPluginCall(plugin, operation: "refresh action presentation") {
-                    plugin.refresh()
-                }
-            }
+            requestActionPresentationRefresh(providerIDs: providerIDs)
         }
 
         actionRegistry.invalidateAvailability()

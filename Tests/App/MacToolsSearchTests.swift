@@ -207,6 +207,15 @@ final class MacToolsSearchTests: XCTestCase {
             return XCTFail("Expected the shared action executor route")
         }
         XCTAssertEqual(reference.key, ActionKey(providerID: "searchable", actionID: "sleep"))
+        let opening = MacToolsSearchIndexBuilder.openingSections(
+            pluginHost: host,
+            recentReferences: [
+                ActionReference(key: ActionKey(providerID: "missing", actionID: "unused")),
+                reference
+            ]
+        )
+        XCTAssertEqual(opening.first?.kind, .recent)
+        XCTAssertEqual(opening.first?.results, [result])
         XCTAssertNotNil(try? host.actionRegistry.registeredAction(for: reference).get())
         XCTAssertEqual(
             host.actionShortcutCatalogItems.first(where: { $0.reference == reference })?.status,
@@ -273,10 +282,43 @@ final class MacToolsSearchTests: XCTestCase {
         XCTAssertEqual(transitions.count, 2)
     }
 
-    func testSearchUsesTitleDescriptionAndKeywordsWithAllTokenMatching() {
+    func testReopeningClearsTheQueryAndSelectsTheLatestRecentCommand() throws {
+        let suiteName = "MacToolsSearchReopenTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = CommandPaletteRecentStore(userDefaults: defaults)
+        let model = UnifiedSearchPaletteModel(
+            commandContext: AppHostCommandContext(
+                pluginHost: makePluginHostForTests(plugins: [SearchableTestPlugin()]),
+                launchAtLoginController: LaunchAtLoginController(service: SearchTestLaunchAtLoginService()),
+                appearanceUserDefaults: defaults
+            ),
+            recentStore: store
+        )
+
+        model.updateQuery("快捷键目标")
+        model.endPresentation()
+        let reference = ActionReference(key: ActionKey(providerID: "searchable", actionID: "sleep"))
+        XCTAssertTrue(store.recordSuccessful(reference))
+        model.beginPresentation()
+        XCTAssertEqual(model.query, "")
+        XCTAssertEqual(model.presentation.selectedResult?.action, .executeAction(reference))
+
+        model.endPresentation()
+        XCTAssertTrue(store.clear())
+        model.beginPresentation()
+        XCTAssertEqual(model.sections.map(\.kind), [.suggested])
+        XCTAssertEqual(model.presentation.selectedIndex, 0)
+        model.endPresentation()
+    }
+
+    func testSearchUsesTitleDescriptionAndKeywordsWithAllTokenMatching() async {
         let plugin = SearchableTestPlugin()
         let host = makePluginHostForTests(plugins: [plugin])
-        let index = MacToolsSearchIndexBuilder.build(pluginHost: host)
+        let index = await MacToolsSearchIndex(preparing: MacToolsSearchIndexBuilder.searchItems(
+            pluginHost: host,
+            appHostCommandDefinitions: []
+        ))
 
         XCTAssertEqual(
             index.results(matching: "快捷键 目标").first?.title,
@@ -335,15 +377,36 @@ final class MacToolsSearchTests: XCTestCase {
         let recent = searchResult(id: "recent", kind: .command)
         let suggested = searchResult(id: "suggested", kind: .navigation)
 
-        let sections = MacToolsSearchPresentation.sections(
-            query: "",
-            results: [recent, suggested],
+        let sections = MacToolsSearchPresentation.openingSections(
+            suggestions: [recent, suggested],
             recentResults: [recent]
         )
 
         XCTAssertEqual(sections.map(\.kind), [.recent, .suggested])
         XCTAssertEqual(sections[0].results.map(\.id), ["recent"])
         XCTAssertEqual(sections[1].results.map(\.id), ["suggested"])
+        let presentation = MacToolsSearchPresentation(sections: sections)
+        let rows = sections.flatMap { presentation.rows(in: $0) }
+        XCTAssertEqual(rows.compactMap(\.quickSelectionNumber), [1, 2])
+        XCTAssertEqual(rows.filter(\.isSelected).map(\.result.id), [recent.id])
+    }
+
+    func testSelectionAndQuickNumbersFollowReorderedResults() {
+        let command = searchResult(id: "increase-volume", kind: .command)
+        let setting = searchResult(id: "volume-shortcuts", kind: .setting)
+        let recent = MacToolsSearchSection(kind: .recent, results: [command])
+        let opening = MacToolsSearchPresentation(sections: [recent])
+        let section = MacToolsSearchSection(kind: .results, results: [setting, command])
+        var presentation = MacToolsSearchPresentation(sections: [section])
+        let rows = Array(presentation.rows(in: section))
+        XCTAssertEqual(rows.filter(\.isSelected).map(\.result.id), [setting.id])
+        XCTAssertEqual(rows.compactMap(\.quickSelectionNumber), [1, 2])
+        XCTAssertNotEqual(opening.selectedRowID, rows[1].id)
+
+        presentation.select(at: 1)
+        XCTAssertEqual(presentation.selectedResult, command)
+        XCTAssertEqual(presentation.selectedRowID, rows[1].id)
+        XCTAssertEqual(presentation.rows(in: section).filter(\.isSelected).map(\.result.id), [command.id])
     }
 
     func testSearchIndexUsesUniqueStableIdentifiers() {
