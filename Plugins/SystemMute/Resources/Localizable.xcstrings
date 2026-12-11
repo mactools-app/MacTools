@@ -1085,73 +1085,73 @@
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "خرج الصوت الحالي لا يدعم التحكم في مستوى الصوت."
+            "value": "يتعذر حاليًا ضبط مستوى صوت النظام."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die aktuelle Audioausgabe unterstützt keine Lautstärkeregelung."
+            "value": "Die Systemlautstärke lässt sich derzeit nicht ändern."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The current audio output does not support volume control."
+            "value": "System volume control is currently unavailable."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "La salida de audio actual no admite el control de volumen."
+            "value": "En este momento no se puede ajustar el volumen del sistema."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "La sortie audio actuelle ne permet pas de régler le volume."
+            "value": "Impossible de régler le volume du système pour le moment."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "現在のオーディオ出力は音量調整に対応していません。"
+            "value": "現在、システム音量を調整できません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "현재 오디오 출력은 음량 조절을 지원하지 않습니다."
+            "value": "현재 시스템 음량을 조절할 수 없습니다."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "A saída de áudio atual não oferece controle de volume."
+            "value": "Não é possível ajustar o volume do sistema no momento."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Текущий аудиовыход не поддерживает регулировку громкости."
+            "value": "Сейчас изменить громкость системы невозможно."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Geçerli ses çıkışı ses düzeyi denetimini desteklemiyor."
+            "value": "Şu anda sistem ses düzeyi ayarlanamıyor."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前音频输出不支持调节音量。"
+            "value": "当前无法调节系统音量。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "目前的音訊輸出不支援調整音量。"
+            "value": "目前無法調整系統音量。"
           }
         }
       }

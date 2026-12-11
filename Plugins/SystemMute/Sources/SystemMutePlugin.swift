@@ -449,7 +449,7 @@ final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
             return .cancelled
         } catch SystemOutputVolumeError.unavailable {
             return .failed(message: localization.string(
-                "error.volumeUnavailable", defaultValue: "当前音频输出不支持调节音量。"
+                "error.volumeUnavailable", defaultValue: "当前无法调节系统音量。"
             ))
         } catch SystemOutputVolumeError.unverified {
             return .failed(message: localization.string(
