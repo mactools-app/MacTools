@@ -20,7 +20,12 @@ private struct SystemMutePluginProvider: PluginProvider {
     }
 }
 
-private let volumeReadbackTolerance = 0.0001
+private func volumeMatches(_ observed: Double, requested: Double) -> Bool {
+    // Compare the inclusive 0.01 percentage point limits at Core Audio's scalar precision.
+    let lower = Float32((requested - 0.01) / 100)
+    let upper = Float32((requested + 0.01) / 100)
+    return (lower...upper).contains(Float32(observed / 100))
+}
 
 enum SystemOutputVolumeError: Error {
     case unavailable
@@ -85,7 +90,7 @@ struct CoreAudioSystemOutputController: SystemAudioControlling {
             guard Self.defaultOutputDeviceID() == deviceID else {
                 throw SystemOutputVolumeError.unverified
             }
-            if let observed, abs(observed - percent) <= volumeReadbackTolerance {
+            if let observed, volumeMatches(observed, requested: percent) {
                 return observed
             }
         }
@@ -312,7 +317,10 @@ final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
                     "action.setVolume.description",
                     defaultValue: "将当前音频输出的音量设为 0 到 100 之间的百分比。"
                 ),
-                keywords: ["system volume", "output volume", "speakers", "percent"],
+                keywords: [
+                    "system volume", "output volume", "speakers", "percent",
+                    "系统音量", "系統音量", "设置系统音量", "設定系統音量",
+                ],
                 systemImage: "speaker.wave.2",
                 parameters: [
                     .init(
@@ -424,15 +432,14 @@ final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
     private func applyVolume(_ percent: Double) async -> ActionExecutionResult {
         do {
             let observed = try await controller.setVolumePercent(percent)
-            if abs(observed - percent) <= volumeReadbackTolerance {
-                let value = percent.formatted(.number.locale(PluginRuntimeLocalization.locale))
-                return .succeeded(message: localization.format(
-                    "action.setVolume.verified", defaultValue: "系统输出音量已设为 %@%%。", value
-                ))
-            }
             let actual = observed.formatted(.number.precision(.fractionLength(0...4)).locale(
                 PluginRuntimeLocalization.locale
             ))
+            if volumeMatches(observed, requested: percent) {
+                return .succeeded(message: localization.format(
+                    "action.setVolume.verified", defaultValue: "系统输出音量已设为 %@%%。", actual
+                ))
+            }
             return .failed(message: localization.format(
                 "error.volumeRounded", defaultValue: "此设备无法精确设定所请求的音量，当前为 %@%%。", actual
             ))

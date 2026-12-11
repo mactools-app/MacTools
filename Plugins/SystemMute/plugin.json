@@ -300,7 +300,11 @@
               "system volume",
               "output volume",
               "speakers",
-              "percent"
+              "percent",
+              "系统音量",
+              "系統音量",
+              "设置系统音量",
+              "設定系統音量"
             ],
             "systemImage": "speaker.wave.2",
             "parameters": [
