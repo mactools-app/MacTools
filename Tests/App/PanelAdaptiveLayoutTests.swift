@@ -68,6 +68,28 @@ final class PanelAdaptiveLayoutTests: XCTestCase {
         }
     }
 
+    func testOptedInFullWidthWidgetFillsOnlyMultiColumnBands() throws {
+        let span = PluginPanelWidgetSpan(width: 4, height: 24)!
+        let widgetEntry = MenuBarPanelEntry(placement: .init(item: .init(pluginID: "example", itemID: "container")), kind: .widget)
+        let rowEntry = MenuBarPanelEntry(placement: .init(item: .init(pluginID: "example", itemID: "after")), kind: .row)
+        func widget(fills: Bool) -> PluginPanelWidgetSnapshot {
+            .init(id: widgetEntry.id, title: "Container", iconName: "circle", iconTint: .blue,
+                  description: "", helpText: "", descriptionTone: .secondary, span: span,
+                  isActive: true, isEnabled: true, fillsAvailableBand: fills)
+        }
+        for (width, expectedWidth) in [(CGFloat(304), ComponentPanelLayout.itemWidth(for: span)),
+                                       (616, 616)] {
+            for fills in [true, false] {
+                let layout = ConfiguredMenuBarPanelLayout.placement(entries: [widgetEntry, rowEntry],
+                    components: [widget(fills: fills)], features: [row(rowEntry.id, compact: false)], width: width)
+                let frame = PanelLayoutDestination.frame(try XCTUnwrap(layout.components.first))
+                XCTAssertEqual(frame.minX, 0)
+                XCTAssertEqual(frame.width, fills ? expectedWidth : ComponentPanelLayout.itemWidth(for: span))
+                XCTAssertGreaterThan(try XCTUnwrap(layout.featureFrames[rowEntry.id]).minY, frame.maxY)
+            }
+        }
+    }
+
     func testFillRowsEndTheFlowAndDropTargetsUseTheRenderedFrames() throws {
         let compact = (0..<4).map { row(String($0)) }
         let full = row("complex", compact: false, width: .fill)

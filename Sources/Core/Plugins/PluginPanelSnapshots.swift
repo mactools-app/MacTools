@@ -33,6 +33,9 @@ struct PluginPanelWidgetSnapshot: Identifiable {
     let helpText: String
     let descriptionTone: PluginPanelDescriptionTone
     let span: PluginPanelWidgetSpan
+    /// A full-width card that may fill the whole panel band in a multi-column
+    /// panel. The plugin opts in; single-column panels keep the narrow grid.
+    let fillsAvailableBand: Bool
     let isActive: Bool
     let isEnabled: Bool
 
@@ -47,6 +50,7 @@ struct PluginPanelWidgetSnapshot: Identifiable {
         span: PluginPanelWidgetSpan,
         isActive: Bool,
         isEnabled: Bool,
+        fillsAvailableBand: Bool = false,
         pluginID: String? = nil
     ) {
         self.id = id
@@ -58,6 +62,7 @@ struct PluginPanelWidgetSnapshot: Identifiable {
         self.helpText = helpText
         self.descriptionTone = descriptionTone
         self.span = span
+        self.fillsAvailableBand = fillsAvailableBand
         self.isActive = isActive
         self.isEnabled = isEnabled
     }

@@ -3815,11 +3815,14 @@ final class PluginHost: ObservableObject {
                                            descriptor.plugin.panelItems) else { continue }
             let compactSwitchIDs = guardedValue(for: descriptor.plugin, operation: "read compact switch items",
                 (descriptor.plugin as? PluginPanelCompactSwitchProviding)?.compactSwitchItemIDs ?? []) ?? []
+            let fullWidthWidgetIDs = guardedValue(for: descriptor.plugin, operation: "read full-width widget items",
+                (descriptor.plugin as? PluginPanelFullWidthWidgetProviding)?.fullWidthWidgetItemIDs ?? []) ?? []
             do {
                 try panelCoordinator.update(pluginID: id, metadata: descriptor.metadata,
                     definitions: items, allowedKinds: descriptor.capabilities.panelKinds,
                     sourceDefaultDescription: descriptor.plugin.metadata.defaultDescription,
-                    compactSwitchItemIDs: compactSwitchIDs)
+                    compactSwitchItemIDs: compactSwitchIDs,
+                    fullWidthWidgetItemIDs: fullWidthWidgetIDs)
             } catch {
                 // Keep the last validated snapshot and its identity contract until
                 // the plugin publishes valid definitions or is actually unloaded.
