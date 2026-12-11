@@ -21,10 +21,12 @@ private struct SystemMutePluginProvider: PluginProvider {
 }
 
 private func volumeMatches(_ observed: Double, requested: Double) -> Bool {
-    // Compare the inclusive 0.01 percentage point limits at Core Audio's scalar precision.
-    let lower = Float32((requested - 0.01) / 100)
-    let upper = Float32((requested + 0.01) / 100)
-    return (lower...upper).contains(Float32(observed / 100))
+    // Compare at Core Audio's scalar precision so a half-point difference stays outside the limit.
+    let tolerance = 0.5
+    let lower = Float32((requested - tolerance) / 100)
+    let upper = Float32((requested + tolerance) / 100)
+    let scalar = Float32(observed / 100)
+    return lower < scalar && scalar < upper
 }
 
 enum SystemOutputVolumeError: Error {

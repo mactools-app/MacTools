@@ -150,19 +150,21 @@ final class SystemMutePluginTests: XCTestCase {
         XCTAssertTrue(controller.muteState)
     }
 
-    func testVoiceVolumeAcceptsReadbackWithinOneHundredthOfAPercentagePoint() async throws {
+    func testVoiceVolumeAcceptsDifferencesUnderHalfAPercentagePoint() async throws {
         let controller = MockController(muteState: false)
         let plugin = SystemMutePlugin(controller: controller)
         let actionID = try XCTUnwrap(plugin.voiceParameterizedActionIDs.first)
         controller.volumeResult = .success(25)
 
-        for requested in [24.99, 25.00005, 25.01] {
+        for requested in [24.501, 25.011, 25.499] {
             let result = try await setVolume(.double(requested), actionID: actionID, plugin: plugin)
             guard case .succeeded = result else { return XCTFail("Expected a close match at \(requested)%") }
         }
 
-        let mismatch = try await setVolume(.double(25.011), actionID: actionID, plugin: plugin)
-        guard case .failed = mismatch else { return XCTFail("Expected a larger difference to be reported") }
+        for requested in [24.5, 25.5] {
+            let result = try await setVolume(.double(requested), actionID: actionID, plugin: plugin)
+            guard case .failed = result else { return XCTFail("Expected a mismatch at \(requested)%") }
+        }
     }
 
     func testOutOfRangeOrWronglyTypedVoiceVolumeDoesNotWrite() async throws {

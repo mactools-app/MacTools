@@ -20,7 +20,7 @@ Only the `voice-control` plugin receives `PluginVoiceControlHostContext`. An exp
 
 Complete canonical catalog references are discoverable automatically unless their provider excludes the `voice-control` exposure surface. Parameterized definitions require `PluginVoiceParameterizedActionProviding` opt-in. The host validates supplied parameters and executes through `ActionExecutor` in foreground mode; existing availability, native confirmation, cancellation, and provider revalidation remain authoritative. Fixed catalog references cannot accept replacement parameters.
 
-Ask “Set the system volume to 25%” to set the current audio output. Percentages range from 0 to 100. The assistant reports the measured level and treats a difference of up to 0.01 percentage points as a match.
+Ask “Set the system volume to 25%” to set the current audio output. Percentages range from 0 to 100. The assistant reports the measured level and treats a difference of less than 0.5 percentage points as a match.
 
 The host also offers feature-opening capabilities. These open the existing native interface for review or selection; the assistant must not report that opening an interface completed its operation.
 
