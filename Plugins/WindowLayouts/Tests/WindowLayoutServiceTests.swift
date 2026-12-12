@@ -566,6 +566,32 @@ final class WindowLayoutServiceTests: XCTestCase {
         XCTAssertEqual(frameAdapter.writtenResizes, [true])
     }
 
+    func testRestoreAfterFocusChangesDuringResizeVerification() async {
+        let window = makeWindow()
+        let other = makeWindow(token: "other")
+        let original = CGRect(x: 300, y: 200, width: 400, height: 300)
+        let adapter = MockWindowFrameAdapter(window: window, frame: original)
+        adapter.acceptedSize = CGSize(width: 447, height: 300)
+        adapter.reportsUnsupportedResize = true
+        let resolver = MutableFocusedWindowResolver(window: window)
+        let service = makeService(
+            window: window,
+            frameAdapter: adapter,
+            focusedWindowResolver: resolver,
+            waitForFrameSettlement: { _ in resolver.window = other }
+        )
+
+        assertFailure(await service.execute(.increaseWidth, options: options()), equals: .windowUnavailable)
+        XCTAssertEqual(adapter.frames[window.identity]?.width, 447)
+        XCTAssertNil(adapter.frames[other.identity])
+
+        resolver.window = window
+        adapter.acceptedSize = nil
+        adapter.reportsUnsupportedResize = false
+        assertSuccess(await service.execute(.restorePreviousFrame, options: options()))
+        XCTAssertEqual(adapter.frames[window.identity], original)
+    }
+
     func testPartiallyAcceptedIncrementalResizeKeepsMovement() async {
         let window = makeWindow()
         let original = CGRect(x: 300, y: 200, width: 400, height: 300)

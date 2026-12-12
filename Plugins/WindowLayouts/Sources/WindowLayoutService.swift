@@ -453,9 +453,17 @@ final class WindowLayoutService: WindowLayoutExecuting {
         let target = placement.targetFrame
         var observedFrame = currentFrame
         var expectedFrame = target
+
+        func writeTarget(to window: AccessibilityWindowHandle) async throws -> WindowFrameWriteResult {
+            let result = try await frameWriter.setFrame(target, of: window, resize: placement.shouldResize)
+            // The AX transaction may already have confirmed a resize even if the next read fails.
+            if case let .resizedDespiteUnsupported(size) = result { observedFrame.size = size }
+            observedFrame = try await frameReader.frame(of: window)
+            return result
+        }
+
         do {
-            var result = try await frameWriter.setFrame(target, of: currentWindow, resize: placement.shouldResize)
-            observedFrame = try await frameReader.frame(of: currentWindow)
+            var result = try await writeTarget(to: currentWindow)
             var didRetryWrite = false
             for delay in Self.frameSettlementDelays {
                 if approximatelyEqual(observedFrame, target) { break }
@@ -480,22 +488,9 @@ final class WindowLayoutService: WindowLayoutExecuting {
                 }
                 if !didRetryWrite {
                     try Task.checkCancellation()
-                    result = try await frameWriter.setFrame(target, of: settledWindow, resize: placement.shouldResize)
+                    result = try await writeTarget(to: settledWindow)
                     didRetryWrite = true
-                    observedFrame = try await frameReader.frame(of: settledWindow)
                 }
-            }
-            if let axis = placement.incrementalResizeAxis {
-                // Incremental resizing recenters or anchors an edge before the size change.
-                // When that axis stays the same, put the window back so repeated attempts
-                // cannot walk it across the screen.
-                try await restorePositionIfIncrementalResizeWasIgnored(
-                    axis: axis,
-                    targetFrame: placement.targetFrame,
-                    originalFrame: currentFrame,
-                    observedFrame: observedFrame,
-                    window: currentWindow
-                )
             }
             if expectedFrame != target, !approximatelyEqual(observedFrame.origin, expectedFrame.origin) {
                 let focused = try await revalidatedWindow(matching: currentWindow.identity)
@@ -514,10 +509,22 @@ final class WindowLayoutService: WindowLayoutExecuting {
             halfCycleStates.removeValue(forKey: currentWindow.identity)
             throw WindowLayoutError.frameWriteFailed
         } catch {
-            if placement.tileArea != nil, observedFrame != currentFrame {
+            if observedFrame != currentFrame {
                 history.record(currentFrame, for: currentWindow)
+                halfCycleStates.removeValue(forKey: currentWindow.identity)
             }
             throw error
+        }
+        // An ignored incremental resize can move the window temporarily. Its recovery
+        // preserves the previous undo entry when it puts the window back successfully.
+        if let axis = placement.incrementalResizeAxis {
+            try await restorePositionIfIncrementalResizeWasIgnored(
+                axis: axis,
+                targetFrame: target,
+                originalFrame: currentFrame,
+                observedFrame: observedFrame,
+                window: currentWindow
+            )
         }
         if observedFrame != currentFrame { history.record(currentFrame, for: currentWindow) }
         if let plan = placement.halfCyclePlan {
@@ -645,8 +652,6 @@ final class WindowLayoutService: WindowLayoutExecuting {
             guard approximatelyEqual(recoveredFrame, originalFrame) else {
                 throw WindowLayoutError.frameWriteFailed
             }
-        } catch WindowEnhancedUIFrameGuard.Failure.restorationFailedAfterWrite {
-            throw WindowEnhancedUIFrameGuard.Failure.restorationFailedAfterWrite
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as WindowLayoutError {
