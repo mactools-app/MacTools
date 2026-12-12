@@ -110,7 +110,7 @@
       "tr": "Seçilen ekranı mutlak bir parlaklık yüzdesine ayarlayın."
     }
   },
-  "version": "2.1.1",
+  "version": "2.1.2",
   "minHostVersion": "2.2.0",
   "pluginKitVersion": 7,
   "bundleRelativePath": "DisplayBrightness.bundle",

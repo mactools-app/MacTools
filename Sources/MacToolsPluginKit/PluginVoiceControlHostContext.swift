@@ -36,7 +36,7 @@ public struct PluginVoiceReply: Codable, Sendable {
     public let status: String
     public let message: String?
     /// Bounded JSON data. Queries supply untrusted content; discovery may supply host-bound
-    /// `voiceFunctions` names keyed by issued capability IDs (host 2.2.4 and later).
+    /// `voiceFunctions` names keyed by issued capability IDs (host 2.2.5 and later).
     public let payload: String?
 
     public init(capabilities: [PluginVoiceCapability] = [], status: String = "ok",

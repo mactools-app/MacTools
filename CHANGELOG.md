@@ -7,6 +7,63 @@ All notable changes to this project are documented here. The format follows
 Pending release notes live in `changes/unreleased/*.md` and are compiled during
 the app and plugin release processes.
 
+## [v2.2.5] - 2026-12-07
+
+### Added
+
+- Automation workflows can save and schedule an exact brightness percentage for the built-in display.
+- MacTools 2.2.5 or later includes the Reminders usage descriptions required by the Calendar widget to show macOS reminders.
+- Clicking a plugin notification about a file, such as a finished download, now shows that file in Finder.
+- Support bundled Voice Assistant computer actions, floating-panel approvals, and interface-navigation distinction while retaining host permission and session checks.
+
+### Changed
+
+- The notch panel can morph out of the Dynamic Island, respect Reduce Motion, and follow the selected panel theme. Escape returns keyboard focus to the previous window, and a pointer return reverses a pointer-driven close.
+
+### Fixed
+
+- Running a MacTools action from Spotlight or Shortcuts, or clicking a MacTools notification, no longer opens Settings, and features such as Keep Awake keep running afterwards.
+- Preserve existing shortcut assignments when clipboard filter defaults overlap, including after reset. Restore global Clipboard shortcuts alongside window shortcuts from preferences backups.
+- Fixed the Settings toolbar overlapping page content, including the Permissions description and the app icon on About.
+
+### Maintenance
+
+- Added `make run-plugin PLUGIN=<name>` for a fast single-plugin debug cycle, and `make clean-installed` to remove the installed Debug app and installed plugin packages (keeping `make clean` local to the checkout).
+
+## [plugins-2.2.5] - 2026-12-07
+
+### Added
+
+- The calendar now shows China's 2027 public holidays and adjusted workdays.
+- New Apple Music Lyrics plugin shows a draggable frosted-glass lyrics window with karaoke word highlighting, font and opacity controls, and appearance backup. Requires Music Automation access.
+- The Calendar widget can now show macOS reminders with due dates in the recent agenda and mark completed ones as done. Optional Reminders access requires MacTools 2.2.5 or later.
+- Hide the clipboard preview for a compact list, remember your choice, and toggle it from the toolbar or Actions.
+- The container plugin now lets you confirm deletion of a stopped container and reports when it cannot verify the selected container.
+- Scheduled built-in brightness verifies the hardware result. Pending adjustments stay tied to their display, and cancelling a schedule during its initial read frees manual controls.
+- New Quit Protection plugin adds optional ⌘Q confirmation with Hold, Double Press, app scopes, and VoiceOver timing. Activation stays local; requires MacTools 2.2.5 or later.
+- Select screenshot annotation tools with Command-1 through Command-9, including Spotlight, while keeping existing letter shortcuts.
+- Voice Assistant can perform approved computer tasks across apps, web searches, clipboard, menus, keyboard input, and commands with cancellation and verification. Requires MacTools 2.2.5 or later.
+- Choose Ask first with floating-panel approval buttons or Direct control during conversations, and end sessions immediately with a single Stop control. Permission choices stay on this Mac.
+
+### Changed
+
+- Filter clipboard history with compact menus and icons, remember filters, and use shortcuts or Actions. Reassigned shortcuts update immediately; requires MacTools 2.2.5 or later.
+- Image entries now show compact thumbnails and meaningful titles in the history list, making similar screenshots easier to distinguish.
+- IP Overview now falls back to InternetData and IP2Location.io for location and network details when ipwho.is and ipapi.co are unavailable.
+- The Dynamic Island hover panel can morph from the notch with adjustable speed or use the Classic popover with optional side and lower triggers. Requires MacTools 2.2.5 or later.
+- Quit Protection pauses while an older Window Switcher, Input Remapping, or Trackpad Gestures plugin is active. Update the affected plugin and run MacTools 2.2.5 or later.
+
+### Fixed
+
+- Keep Auto Input’s input source HUD working when another app rejects Accessibility requests, and restore it when Accessibility access returns.
+- Fixed Screenshot plugin compatibility with macOS 14 and 15.
+- System Status shows the correct battery power direction and hides unreliable wattage or remaining-time estimates when power readings disagree.
+- Window Switcher puts a newly launched foreground window first in Recent Use when the window can be identified while Accessibility is still catching up.
+
+### Security
+
+- Voice Assistant skips protected app content when reading menus or sending input, and verifies control ancestry before rereading values.
+
 ## [v2.2.0] - 2026-11-02
 
 ### Added

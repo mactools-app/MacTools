@@ -60,8 +60,8 @@
     "discovery.lunar-calendar": "@localizable.settings.alternateCalendar.chinese",
     "discovery.recent-events": "@localizable.agenda.title"
   },
-  "version": "2.2.0",
-  "minHostVersion": "2.2.4",
+  "version": "2.2.1",
+  "minHostVersion": "2.2.5",
   "pluginKitVersion": 7,
   "bundleRelativePath": "Calendar.bundle",
   "factoryClass": "CalendarPlugin.CalendarPluginFactory",

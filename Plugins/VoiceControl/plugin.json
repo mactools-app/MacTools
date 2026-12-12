@@ -336,8 +336,8 @@
       "zh-Hant": "停止命令"
     }
   },
-  "version": "0.1.0",
-  "minHostVersion": "2.2.4",
+  "version": "0.1.1",
+  "minHostVersion": "2.2.5",
   "pluginKitVersion": 7,
   "bundleRelativePath": "VoiceControl.bundle",
   "factoryClass": "VoiceControlPlugin.VoiceControlPluginFactory",

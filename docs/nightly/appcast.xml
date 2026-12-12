@@ -5,9 +5,9 @@
     <description>Unstable public Nightly updates for MacTools.</description>
     <language>en</language>
     <item>
-      <title>MacTools Nightly 2.2.5 (108.1)</title>
-      <link>https://github.com/mactools-app/MacTools/releases/tag/nightly-108-1</link>
-      <sparkle:version>108.1</sparkle:version>
+      <title>MacTools Nightly 2.2.5 (123.1)</title>
+      <link>https://github.com/mactools-app/MacTools/releases/tag/nightly-123-1</link>
+      <sparkle:version>123.1</sparkle:version>
       <sparkle:shortVersionString>2.2.5</sparkle:shortVersionString>
       <description sparkle:format="markdown"><![CDATA[> [!WARNING]
 > **MacTools Nightly is unstable.** It may contain unfinished features, regressions, or data-format changes. Keep the stable app installed and do not rely on Nightly for critical workflows.
@@ -15,15 +15,15 @@
 This prerelease is an automated snapshot of the current MacTools source. It installs alongside stable MacTools and uses isolated preferences, Application Support data, plugins, URL routing, and update metadata.
 
 - App version: `2.2.5`
-- Nightly build: `108.1`
-- Source commit: [`ff36aebfc48792e6c3691ed6fb0ef250e762266d`](https://github.com/mactools-app/MacTools/commit/ff36aebfc48792e6c3691ed6fb0ef250e762266d)
-- Optional CLI: `mactools-cli-2.2.5-108.1-macos-arm64.zip`
+- Nightly build: `123.1`
+- Source commit: [`d0376c8ea0ce69e6fb071edc368a6a1adcafa08f`](https://github.com/mactools-app/MacTools/commit/d0376c8ea0ce69e6fb071edc368a6a1adcafa08f)
+- Optional CLI: `mactools-cli-2.2.5-123.1-macos-arm64.zip`
 
-The CLI is a separate, optional download and requires the matching Nightly app's Command-Line Integration. Follow the [download and verification guide](https://github.com/mactools-app/MacTools/blob/ff36aebfc48792e6c3691ed6fb0ef250e762266d/docs/testing/cli-nightly-distribution.md) before running it. To roll back, publish a known-good source commit that supports Nightly release interface v4. Signed assets for an existing Nightly tag are never replaced.
+The CLI is a separate, optional download and requires the matching Nightly app's Command-Line Integration. Follow the [download and verification guide](https://github.com/mactools-app/MacTools/blob/d0376c8ea0ce69e6fb071edc368a6a1adcafa08f/docs/testing/cli-nightly-distribution.md) before running it. To roll back, publish a known-good source commit that supports Nightly release interface v4. Signed assets for an existing Nightly tag are never replaced.
 ]]></description>
-      <sparkle:fullReleaseNotesLink>https://github.com/mactools-app/MacTools/releases/tag/nightly-108-1</sparkle:fullReleaseNotesLink>
-      <pubDate>Wed, 25 Nov 2026 18:10:39 +0000</pubDate>
-      <enclosure url="https://github.com/mactools-app/MacTools/releases/download/nightly-108-1/MacTools-Nightly.dmg" length="14888912" type="application/octet-stream" sparkle:edSignature="E7zX4jVMVwBaOcIaa2878QuM65f6tFOSi87r3rvtYNpiHLZ6+/MvE9XNNKkmhP8fyFaIf8PLDTncKxmSzWVhBg==" />
+      <sparkle:fullReleaseNotesLink>https://github.com/mactools-app/MacTools/releases/tag/nightly-123-1</sparkle:fullReleaseNotesLink>
+      <pubDate>Sat, 12 Dec 2026 00:12:28 +0000</pubDate>
+      <enclosure url="https://github.com/mactools-app/MacTools/releases/download/nightly-123-1/MacTools-Nightly.dmg" length="14928235" type="application/octet-stream" sparkle:edSignature="5V6pDdznmwytnhpqDvXOeZaIoJ644XSSLNmJjV1ws1mhkYn40C7joRO+VQQd3e2wLS4T71NU+Wj3yHZxrA+BBA==" />
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
     </item>
   </channel>

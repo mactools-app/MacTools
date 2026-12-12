@@ -48,6 +48,7 @@ struct WindowSwitcherPublishedWindows {
     mutating func update(snapshots: [pid_t: [WindowSwitcherAppEntry]], records: [WindowSwitcherWindowRecord],
                          recordsAreFresh: Bool, localEntries: [WindowSwitcherAppEntry] = [],
                          helperProcessIdentifiers: [pid_t: Set<pid_t>] = [:],
+                         excludedFallbackNumbers: [pid_t: Set<CGWindowID>] = [:],
                          completeWindowLists: [pid_t: CompleteWindowList] = [:],
                          recordsStartedAt: ContinuousClock.Instant? = nil,
                          displayContext: (CGRect) -> (id: UInt32, name: String)? = { _ in nil }) {
@@ -120,7 +121,8 @@ struct WindowSwitcherPublishedWindows {
                 knownWindowIDs: knownWindowIDs[pid] ?? [:],
                 confirmedAXWindowNumbers: confirmedAXWindowNumbers[pid] ?? [],
                 windowNumbersExcludedByEmptyAXList: excludedWindowNumbers,
-                helperProcessIdentifiers: helpers, unconfirmedWindowNumbers: unconfirmed)
+                helperProcessIdentifiers: helpers, unconfirmedWindowNumbers: unconfirmed,
+                excludedFallbackNumbers: excludedFallbackNumbers[pid] ?? [])
             var nextAliases: [String: String] = [:]
             var publishedRetained: [CGWindowID: RetainedWindow] = [:]
             var seenIDs = Set<String>()

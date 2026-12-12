@@ -1,6 +1,6 @@
 import Foundation
 
-/// A host-prepared approval for one concrete operation. Introduced in host 2.2.4.
+/// A host-prepared approval for one concrete operation. Introduced in host 2.2.5.
 public struct PluginVoiceConfirmationRequest: Equatable, Sendable, Identifiable {
     public let id: UUID
     public let title: String

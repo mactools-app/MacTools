@@ -35,6 +35,6 @@ The remember preference participates in preferences backups. The last selected f
 
 These shortcuts apply only while the Clipboard window is focused and can be changed under Clipboard Window Shortcuts in Advanced settings. Command-K Actions and the Shortcuts guide show effective bindings, including custom assignments; filter menus show only names and checkmarks. Existing custom assignments retain ownership when a new default conflicts; the new filter remains unassigned and can still be chosen with its menu or Actions.
 
-This plugin update requires MacTools 2.2.4 for shortcut ownership arbitration, including preferences restores, and effective binding notifications for local shortcuts. The Clipboard window reuses these notifications for labels and key handling instead of resolving every shortcut during rendering. Older hosts keep their compatible installed plugin until the host is updated.
+This plugin update requires MacTools 2.2.5 for shortcut ownership arbitration, including preferences restores, and effective binding notifications for local shortcuts. The Clipboard window reuses these notifications for labels and key handling instead of resolving every shortcut during rendering. Older hosts keep their compatible installed plugin until the host is updated.
 
 Control–1, Control–2, and Control–3 select All, History, and Snippets. Command–1 through Command–9 retain their quick-paste behavior. Command–K opens searchable Type, Contains, Scope, Saved only, clear, and remember actions, alongside available item actions.

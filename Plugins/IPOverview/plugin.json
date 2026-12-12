@@ -169,7 +169,7 @@
     "discovery.webrtc-leak-test": "@localizable.webrtc.title",
     "discovery.network-speed-test": "@localizable.speed.title"
   },
-  "version": "2.2.0",
+  "version": "2.2.1",
   "minHostVersion": "2.0.1",
   "pluginKitVersion": 7,
   "bundleRelativePath": "IPOverview.bundle",
@@ -332,6 +332,7 @@
       "ipapi.co",
       "ipwho.is",
       "api.internetdata.io",
+      "api.ip2location.io",
       "res.wx.qq.com",
       "www.google.com",
       "www.cloudflare.com",

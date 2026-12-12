@@ -725,7 +725,7 @@ final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
                 try? await Task.sleep(for: self?.discoveryTimeout ?? .seconds(2))
                 guard !Task.isCancelled, let self, sessionGeneration == generation, pendingInvocation != nil else { return }
                 catalogDidChange(deadlineReached: true)
-                if pendingInvocation == nil { return }
+                guard pendingInvocation != nil else { return }
                 cancelSession()
                 lastError = .discoveryTimeout
                 onStateChange?()

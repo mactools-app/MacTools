@@ -1,6 +1,6 @@
 {
   "catalogID" : "com.ggbond.mactools.plugins",
-  "generatedAt" : "2026-11-02T09:14:10Z",
+  "generatedAt" : "2026-12-07T08:56:17Z",
   "minimumHostVersion" : "1.2.1",
   "pluginKitVersion" : 7,
   "plugins" : [
@@ -234,11 +234,11 @@
           "summary" : "在指標附近開啟使用者設定的常用操作網格。"
         }
       },
-      "minimumHostVersion" : "1.3.1",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "db136e79f430c36a13897b427b44c85b2a4fabd574b30a81a2c3983c346bb3fc",
-        "size" : 553655,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/action-grid.mactoolsplugin.zip"
+        "sha256" : "929ddf2bbc1c659282be9767b073d5a7b1389401e3c2830d2846b9e79e3e865a",
+        "size" : 553805,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/action-grid.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -326,7 +326,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -357,7 +357,7 @@
         ]
       },
       "summary" : "在指针附近打开用户配置的常用操作网格。",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -714,9 +714,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "9f2a91488455713a22cb4b485fee7290c134d6ff131fbbfd18a4f0ee2557c7f5",
-        "size" : 1025837,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/activity-bar.mactoolsplugin.zip"
+        "sha256" : "196a6c691b73bfb134f3b1f229fffdf41f61d95bfc786e96bd130293e60c3c45",
+        "size" : 1025845,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/activity-bar.mactoolsplugin.zip"
       },
       "permissions" : [
         "inputMonitoring"
@@ -811,7 +811,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -842,7 +842,7 @@
         ]
       },
       "summary" : "统计输入、前台应用使用时长和 AI 编程活动",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -1247,9 +1247,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "5e71aed855f68da4299f4b558796abd2963ae54050af2cfe85111f6978eea3b5",
-        "size" : 1148664,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/ai-assistant.mactoolsplugin.zip"
+        "sha256" : "c0dc614a0746b75c988aae26a2caf2d1fb5831e75646186d77adbceda956726a",
+        "size" : 1148669,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/ai-assistant.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -1342,7 +1342,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -1404,7 +1404,7 @@
         ]
       },
       "summary" : "划词调用 AI 翻译、总结、润色等",
-      "version" : "0.3.0"
+      "version" : "0.3.1"
     },
     {
       "capabilities" : {
@@ -1571,9 +1571,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "7ab824f195457deb77fc29546294560a9f8a154c38120efa7fcdb9aa0efe3f66",
-        "size" : 517725,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/ai-usage.mactoolsplugin.zip"
+        "sha256" : "7bf028f37669fafbf7165d97606b10bbe6afc51dd52228967555737c5cddee06",
+        "size" : 517742,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/ai-usage.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -1665,7 +1665,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -1696,7 +1696,7 @@
         ]
       },
       "summary" : "查看 Codex 与 Claude Code 订阅额度和重置时间",
-      "version" : "1.2.0"
+      "version" : "1.2.1"
     },
     {
       "actions" : {
@@ -1940,9 +1940,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "3b44365e619a4afbd4d477356b4fd634ea66fd138439d8b205e95917a3d83dce",
-        "size" : 350998,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/app-hotkey.mactoolsplugin.zip"
+        "sha256" : "4f00ff7ac948c62f47c2bec15802cf4b310e058d2fe1747cd42f86afa2f3cd56",
+        "size" : 351022,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/app-hotkey.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -2031,7 +2031,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -2062,7 +2062,7 @@
         ]
       },
       "summary" : "为常用应用绑定全局快捷键，快速打开或切换到前台",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -2340,9 +2340,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "fbb7e92723d6b5e6c569964325a213d74c46385ad2b9169ac34edfb7f1cdd318",
-        "size" : 350971,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/app-volume.mactoolsplugin.zip"
+        "sha256" : "d447ab501d88ee6b30aabea2a262ed1f5eb9be9dc8c550bea8b229e18e215f31",
+        "size" : 350981,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/app-volume.mactoolsplugin.zip"
       },
       "permissions" : [
         "system-audio-recording"
@@ -2433,7 +2433,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -2497,7 +2497,7 @@
         ]
       },
       "summary" : "分别调节正在播放音频的应用音量",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -2857,9 +2857,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "d1faffc7cf4478ed14051d38b50e4eaa631df7c51aa433f290d0ee4b8b3cfe91",
-        "size" : 141081,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/appearance.mactoolsplugin.zip"
+        "sha256" : "a86e7f46ec8aef55bf57a4668d0457ce281f9ab9ab552650d6ada72a84f9e71b",
+        "size" : 141078,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/appearance.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -2948,7 +2948,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -2985,6 +2985,287 @@
         }
       },
       "summary" : "切换系统亮色与深色外观",
+      "version" : "2.2.1"
+    },
+    {
+      "capabilities" : {
+        "panelItems" : [
+          "row"
+        ],
+        "settings" : "form"
+      },
+      "category" : "audio",
+      "discovery" : {
+        "alternativePluginIDs" : [
+
+        ],
+        "goalCategories" : [
+          "media"
+        ],
+        "keywords" : [
+          "apple music",
+          "lyrics",
+          "desktop lyrics",
+          "music",
+          "karaoke",
+          "歌词",
+          "桌面歌词"
+        ],
+        "localizedSynonyms" : {
+          "ar" : [
+            "كلمات الأغاني",
+            "موسيقى"
+          ],
+          "de" : [
+            "Liedtexte",
+            "Musik"
+          ],
+          "en" : [
+            "apple music lyrics",
+            "desktop lyrics",
+            "music"
+          ],
+          "es" : [
+            "letras",
+            "música"
+          ],
+          "fr" : [
+            "paroles",
+            "musique"
+          ],
+          "ja" : [
+            "歌詞",
+            "ミュージック"
+          ],
+          "ko" : [
+            "가사",
+            "음악"
+          ],
+          "pt" : [
+            "letras",
+            "música"
+          ],
+          "ru" : [
+            "тексты",
+            "музыка"
+          ],
+          "tr" : [
+            "şarkı sözleri",
+            "müzik"
+          ],
+          "zh-Hans" : [
+            "Apple Music 歌词",
+            "桌面歌词",
+            "音乐"
+          ],
+          "zh-Hant" : [
+            "Apple Music 歌詞",
+            "桌面歌詞",
+            "音樂"
+          ]
+        },
+        "relatedPluginIDs" : [
+
+        ],
+        "useCases" : [
+          {
+            "id" : "show-desktop-lyrics",
+            "title" : {
+              "ar" : "كلمات Apple Music",
+              "de" : "Apple Music Liedtexte",
+              "en" : "Apple Music Lyrics",
+              "es" : "Letras de Apple Music",
+              "fr" : "Paroles Apple Music",
+              "ja" : "Apple Music 歌詞",
+              "ko" : "Apple Music 가사",
+              "pt" : "Letras do Apple Music",
+              "ru" : "Тексты Apple Music",
+              "tr" : "Apple Music Şarkı Sözleri",
+              "zh-Hans" : "Apple Music 歌词",
+              "zh-Hant" : "Apple Music 歌詞"
+            }
+          }
+        ]
+      },
+      "displayName" : "Apple Music 歌词",
+      "id" : "apple-music-lyrics",
+      "localizedMetadata" : {
+        "ar" : {
+          "displayName" : "كلمات Apple Music",
+          "summary" : "اعرض كلمات الأغاني من Apple Music في الزاوية العلوية اليمنى من الشاشة مع تأثير زجاجي."
+        },
+        "de" : {
+          "displayName" : "Apple Music Liedtexte",
+          "summary" : "Zeigt Apple-Music-Liedtexte mit Glas-Effekt in der oberen rechten Bildschirmecke an."
+        },
+        "en" : {
+          "displayName" : "Apple Music Lyrics",
+          "summary" : "Show frosted-glass Apple Music lyrics in the top-right corner of the screen."
+        },
+        "es" : {
+          "displayName" : "Letras de Apple Music",
+          "summary" : "Muestra letras de Apple Music con efecto de vidrio esmerilado en la esquina superior derecha de la pantalla."
+        },
+        "fr" : {
+          "displayName" : "Paroles Apple Music",
+          "summary" : "Affiche les paroles Apple Music avec un effet verre dépoli dans le coin supérieur droit de l’écran."
+        },
+        "ja" : {
+          "displayName" : "Apple Music 歌詞",
+          "summary" : "Apple Musicの歌詞をすりガラス効果付きで画面の右上に表示します。"
+        },
+        "ko" : {
+          "displayName" : "Apple Music 가사",
+          "summary" : "Apple Music 가사를 유리 효과와 함께 화면 오른쪽 상단에 표시합니다."
+        },
+        "pt" : {
+          "displayName" : "Letras do Apple Music",
+          "summary" : "Mostra letras do Apple Music com efeito de vidro fosco no canto superior direito da tela."
+        },
+        "ru" : {
+          "displayName" : "Тексты Apple Music",
+          "summary" : "Показывайте тексты песен Apple Music с эффектом матового стекла в правом верхнем углу экрана."
+        },
+        "tr" : {
+          "displayName" : "Apple Music Şarkı Sözleri",
+          "summary" : "Apple Music şarkı sözlerini buzlu cam efektli olarak ekranın sağ üst köşesinde gösterin."
+        },
+        "zh-Hans" : {
+          "displayName" : "Apple Music 歌词",
+          "summary" : "在屏幕右上角显示毛玻璃效果的 Apple Music 桌面歌词"
+        },
+        "zh-Hant" : {
+          "displayName" : "Apple Music 歌詞",
+          "summary" : "在螢幕右上角顯示毛玻璃效果的 Apple Music 桌面歌詞"
+        }
+      },
+      "minimumHostVersion" : "1.3.1",
+      "package" : {
+        "sha256" : "25db71cb02532d115f708077709f0182c0fe7f16b32fe7e67ab019167ece8291",
+        "size" : 475937,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/apple-music-lyrics.mactoolsplugin.zip"
+      },
+      "permissions" : [
+        "automation"
+      ],
+      "pluginKitVersion" : 7,
+      "preferencesBackup" : {
+        "exclusions" : [
+          "permissions",
+          "local-policy"
+        ],
+        "status" : "partial"
+      },
+      "presentation" : {
+        "documentationURL" : "https://github.com/ggbond268/MacTools#plugins-and-settings",
+        "examples" : [
+          {
+            "id" : "primary-use",
+            "text" : {
+              "ar" : "اعرض كلمات الأغاني من Apple Music في الزاوية العلوية اليمنى من الشاشة مع تأثير زجاجي.",
+              "de" : "Zeigt Apple-Music-Liedtexte mit Glas-Effekt in der oberen rechten Bildschirmecke an.",
+              "en" : "Show frosted-glass Apple Music lyrics in the top-right corner of the screen.",
+              "es" : "Muestra letras de Apple Music con efecto de vidrio esmerilado en la esquina superior derecha de la pantalla.",
+              "fr" : "Affiche les paroles Apple Music avec un effet verre dépoli dans le coin supérieur droit de l’écran.",
+              "ja" : "Apple Musicの歌詞をすりガラス効果付きで画面の右上に表示します。",
+              "ko" : "Apple Music 가사를 유리 효과와 함께 화면 오른쪽 상단에 표시합니다.",
+              "pt" : "Mostra letras do Apple Music com efeito de vidro fosco no canto superior direito da tela.",
+              "ru" : "Показывайте тексты песен Apple Music с эффектом матового стекла в правом верхнем углу экрана.",
+              "tr" : "Apple Music şarkı sözlerini buzlu cam efektli olarak ekranın sağ üst köşesinde gösterin.",
+              "zh-Hans" : "在屏幕右上角显示毛玻璃效果的 Apple Music 桌面歌词",
+              "zh-Hant" : "在螢幕右上角顯示毛玻璃效果的 Apple Music 桌面歌詞"
+            }
+          }
+        ],
+        "license" : "GPL-3.0-only",
+        "longDescription" : {
+          "ar" : "اعرض كلمات الأغاني من Apple Music في الزاوية العلوية اليمنى من الشاشة مع تأثير زجاجي.",
+          "de" : "Zeigt Apple-Music-Liedtexte mit Glas-Effekt in der oberen rechten Bildschirmecke an.",
+          "en" : "Show frosted-glass Apple Music lyrics in the top-right corner of the screen.",
+          "es" : "Muestra letras de Apple Music con efecto de vidrio esmerilado en la esquina superior derecha de la pantalla.",
+          "fr" : "Affiche les paroles Apple Music avec un effet verre dépoli dans le coin supérieur droit de l’écran.",
+          "ja" : "Apple Musicの歌詞をすりガラス効果付きで画面の右上に表示します。",
+          "ko" : "Apple Music 가사를 유리 효과와 함께 화면 오른쪽 상단에 표시합니다.",
+          "pt" : "Mostra letras do Apple Music com efeito de vidro fosco no canto superior direito da tela.",
+          "ru" : "Показывайте тексты песен Apple Music с эффектом матового стекла в правом верхнем углу экрана.",
+          "tr" : "Apple Music şarkı sözlerini buzlu cam efektli olarak ekranın sağ üst köşesinde gösterin.",
+          "zh-Hans" : "在屏幕右上角显示毛玻璃效果的 Apple Music 桌面歌词",
+          "zh-Hant" : "在螢幕右上角顯示毛玻璃效果的 Apple Music 桌面歌詞"
+        },
+        "publisher" : "MacTools",
+        "screenshots" : [
+
+        ],
+        "supportURL" : "https://github.com/ggbond268/MacTools/issues"
+      },
+      "privacy" : {
+        "allowsUserConfiguredDomains" : false,
+        "dataObserved" : [
+          "media-playback-state"
+        ],
+        "dataPersisted" : [
+          "plugin-configuration"
+        ],
+        "diagnosticExportsContainUserData" : false,
+        "networkDomains" : [
+
+        ],
+        "networkUse" : "none",
+        "processesSensitiveUserContent" : false,
+        "retention" : {
+          "policy" : "user-controlled"
+        },
+        "telemetry" : "none"
+      },
+      "relationships" : {
+        "includedPackIDs" : [
+
+        ],
+        "relatedPluginIDs" : [
+
+        ],
+        "suggestedRecipeIDs" : [
+
+        ],
+        "supersedesPluginIDs" : [
+
+        ]
+      },
+      "releaseChannel" : null,
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
+      "requirements" : {
+        "applications" : [
+          {
+            "bundleID" : "com.apple.Music",
+            "name" : "Music"
+          }
+        ],
+        "architectures" : [
+          "arm64",
+          "x86_64"
+        ],
+        "executables" : [
+
+        ],
+        "hardware" : [
+
+        ],
+        "minimumMacOSVersion" : "14.0",
+        "permissionIDs" : [
+          "automation"
+        ],
+        "requiresRelaunch" : false,
+        "setupComplexity" : "simple"
+      },
+      "setup" : {
+        "optionalSurfaces" : [
+
+        ],
+        "steps" : [
+
+        ]
+      },
+      "summary" : "在屏幕右上角显示毛玻璃效果的 Apple Music 桌面歌词",
       "version" : "2.2.0"
     },
     {
@@ -3233,9 +3514,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "88c38ab8398628c4764209bb967825c5320d44a85ad8d7f9689100b6b042a07a",
-        "size" : 749904,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/apple-shortcuts.mactoolsplugin.zip"
+        "sha256" : "f6fdd914462f4c10e720c09a2887b914bba4efeb4c7c236ab61ef56fa3ea0068",
+        "size" : 749911,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/apple-shortcuts.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -3324,7 +3605,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
           {
@@ -3388,7 +3669,7 @@
         ]
       },
       "summary" : "发现并运行现有的 Apple 快捷指令。",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -3693,9 +3974,9 @@
       },
       "minimumHostVersion" : "2.1.0",
       "package" : {
-        "sha256" : "1c545e88816e843108e6c436306aaf876284cec498df0340e75713666e3bf257",
-        "size" : 100055,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/auto-hide-dock.mactoolsplugin.zip"
+        "sha256" : "a695cadf791109a14e9316553b18b414fa15dd6ae15292829942a6cca80c2741",
+        "size" : 100077,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/auto-hide-dock.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -3783,7 +4064,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -3814,7 +4095,7 @@
         ]
       },
       "summary" : "自动隐藏程序坞，提供更干净的桌面环境",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -4214,9 +4495,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "d6b5034d800011612b772151225dad17f021cb43d53a2a95bb14eb198bcb3496",
-        "size" : 127813,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/auto-hide-menu-bar.mactoolsplugin.zip"
+        "sha256" : "ba53bb2a4ea5205ff8671c9a4aa7aaba6e8cf99daeb0e4da517542be0dea4106",
+        "size" : 127824,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/auto-hide-menu-bar.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -4304,7 +4585,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -4335,7 +4616,7 @@
         ]
       },
       "summary" : "自动隐藏菜单栏，提供更完整的屏幕显示空间",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -4727,9 +5008,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "f64b11ad793af833bd87b3a105cbce2cc6d9392586adfc5e41c087c1a940287b",
-        "size" : 885091,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/auto-input.mactoolsplugin.zip"
+        "sha256" : "94a922c57c5b1841c57a075b8cf690caedd2a551dabe728449f80fb72530b767",
+        "size" : 885116,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/auto-input.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -4818,7 +5099,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -4879,7 +5160,7 @@
         ]
       },
       "summary" : "按应用记住并自动切换输入法",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -5358,9 +5639,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "6ea68380a3c1603ca0c5f19a6b1381cda2205051273af4189b4ae3210b56023b",
-        "size" : 399584,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/battery-charge-limit.mactoolsplugin.zip"
+        "sha256" : "ca981c22a13af6fcc0ecaf3c31490e8457279e2f342fd149ba68d8afb8358d2d",
+        "size" : 399607,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/battery-charge-limit.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -5449,7 +5730,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -5541,7 +5822,7 @@
         ]
       },
       "summary" : "设置电池充电上限，达到上限后停止充电；不自动恢复，由用户决定何时继续充电",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "capabilities" : {
@@ -5701,11 +5982,11 @@
           "summary" : "查看日期、節假日和系統行程"
         }
       },
-      "minimumHostVersion" : "2.0.1",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "6b3ce0dcb1ef7e41e1fd09144c7ec4990f3fe3a09dbab323d2304660466e7991",
-        "size" : 692488,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/calendar.mactoolsplugin.zip"
+        "sha256" : "156bd0fbd9ed62cd93b2823a1f3bc3728c747b169e658327567a8be54b8e2924",
+        "size" : 737088,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/calendar.mactoolsplugin.zip"
       },
       "permissions" : [
         "calendarFullAccess",
@@ -5764,7 +6045,8 @@
       "privacy" : {
         "allowsUserConfiguredDomains" : false,
         "dataObserved" : [
-          "calendar-events"
+          "calendar-events",
+          "reminders"
         ],
         "dataPersisted" : [
           "plugin-configuration"
@@ -5795,7 +6077,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -5857,7 +6139,7 @@
         ]
       },
       "summary" : "查看日期、节假日和系统日程",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -6556,11 +6838,11 @@
           "summary" : "搜尋記錄並管理可重複使用的片段和已儲存項目。"
         }
       },
-      "minimumHostVersion" : "2.0.1",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "3d467fa4eb408d55ca44bcb38e73ea789676d990235c45af50514b9edc111e60",
-        "size" : 6226574,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/clipboard.mactoolsplugin.zip"
+        "sha256" : "5a32f302a9a67e70b2e7dac59e2739ef6bfc43122bd2665791b7dc1c804480ea",
+        "size" : 6352826,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/clipboard.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -6653,7 +6935,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -6749,7 +7031,7 @@
         }
       },
       "summary" : "搜索历史记录并管理可重复使用的片段和已存项目。",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -6957,9 +7239,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "9506a48f759364281e95692796a38d04c1e40ef27a21405dcb569cb98b915cbd",
-        "size" : 80619,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/clipboard-clear.mactoolsplugin.zip"
+        "sha256" : "615db1b39d1a151e0eed92354da5d484aaa61b641bb9f08a3d586fc4fdbf357b",
+        "size" : 80622,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/clipboard-clear.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -7047,7 +7329,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -7078,7 +7360,7 @@
         ]
       },
       "summary" : "一键清空当前剪贴板内容",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -7316,9 +7598,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "5a4322bd0135180b1fa338938646552404d10bdefda1933f387f507ca4cbf174",
-        "size" : 487929,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/cloudflare-r2.mactoolsplugin.zip"
+        "sha256" : "3210b63bb634bfce310559109770b94d68654d97e92c9b22bb8ae168fe6888dc",
+        "size" : 487936,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/cloudflare-r2.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -7409,7 +7691,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -7470,7 +7752,7 @@
         ]
       },
       "summary" : "上传文件到 Cloudflare R2",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "capabilities" : {
@@ -7650,9 +7932,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "2595a40e4e5f8302941e24b8d62a7fa5518bd768766bebd92d541ba095aff5fa",
-        "size" : 1465947,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/com.mactools.plugin.storage-explorer.mactoolsplugin.zip"
+        "sha256" : "078557a2d00a1c2883fff15d18edfc9c51941f2bd61c2f7aa862091de36c271c",
+        "size" : 1465952,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/com.mactools.plugin.storage-explorer.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -7756,7 +8038,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -7787,7 +8069,7 @@
         ]
       },
       "summary" : "以层级视图直观分析磁盘占用，找出大文件，在审阅确认后移至废纸篓",
-      "version" : "1.2.0"
+      "version" : "1.2.1"
     },
     {
       "capabilities" : {
@@ -7941,9 +8223,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "579f92db5755bdd8a3d9a9ebbd860ffd1d115f0fa0aaebe0a20bb8e7d6edbd53",
-        "size" : 791971,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/container-indicator.mactoolsplugin.zip"
+        "sha256" : "4a20f42ea9669f337f62a122e4ba284dc7e3624a7a4ece64f9dace04d760a1d6",
+        "size" : 862297,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/container-indicator.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -8031,7 +8313,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -8092,7 +8374,7 @@
         ]
       },
       "summary" : "查看并控制 container 服务、容器与虚拟机",
-      "version" : "1.1.0"
+      "version" : "1.1.1"
     },
     {
       "capabilities" : {
@@ -8248,9 +8530,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "d92896f2cd1d3600c15aff4abefc8f9ec9b004c14d0ef234cb83732ad44d1b33",
-        "size" : 1361684,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/device-battery.mactoolsplugin.zip"
+        "sha256" : "10b557f9dc62cb5dd322e0427bd423f828d9629eb730fe3085562066527def66",
+        "size" : 1361700,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/device-battery.mactoolsplugin.zip"
       },
       "permissions" : [
         "inputMonitoring"
@@ -8339,7 +8621,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -8370,7 +8652,7 @@
         ]
       },
       "summary" : "查看 Mac、Apple 移动设备、蓝牙外设和雷柏/迈从鼠标电量",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -8620,9 +8902,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "73b23ed4f9cc514e4ea763086ee288a94529f9e31e621cefd13ddd0b2019a62d",
-        "size" : 1823264,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/disk-clean.mactoolsplugin.zip"
+        "sha256" : "00bad43e2485bc8f1c1789df4253e8ddd32df76baff0c531e7bd907c72d39841",
+        "size" : 1823279,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/disk-clean.mactoolsplugin.zip"
       },
       "permissions" : [
         "full-disk-access"
@@ -8727,7 +9009,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -8758,7 +9040,7 @@
         ]
       },
       "summary" : "扫描系统缓存、开发产物与残留安装包，默认移到废纸篓，执行前校验路径安全",
-      "version" : "3.2.0"
+      "version" : "3.2.1"
     },
     {
       "actions" : {
@@ -9005,6 +9287,61 @@
                 }
               },
               {
+                "automaticEligible" : true,
+                "description" : {
+                  "ar" : "اضبط الشاشة المدمجة على سطوع محدد.",
+                  "de" : "Stelle das integrierte Display auf eine bestimmte Helligkeit ein.",
+                  "en" : "Set the built-in display to a specific brightness.",
+                  "es" : "Ajusta la pantalla integrada a un brillo específico.",
+                  "fr" : "Règle l’écran intégré sur une luminosité précise.",
+                  "ja" : "内蔵ディスプレイを指定の明るさに調整します。",
+                  "ko" : "내장 디스플레이를 지정한 밝기로 조절합니다.",
+                  "pt" : "Ajusta a tela integrada para um brilho específico.",
+                  "ru" : "Устанавливает заданную яркость встроенного дисплея.",
+                  "tr" : "Yerleşik ekranı belirli bir parlaklığa ayarlar.",
+                  "zh-Hans" : "将内建显示屏调节到指定亮度。",
+                  "zh-Hant" : "將內建顯示器調整到指定亮度。"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "set-built-in-brightness",
+                "keywords" : [
+                  "brightness",
+                  "built-in display",
+                  "percent"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "percent",
+                    "isRequired" : true,
+                    "kind" : "integer",
+                    "portability" : "portable"
+                  }
+                ],
+                "permissionIDs" : [
+
+                ],
+                "risk" : "safe",
+                "surfaces" : [
+                  "workflow",
+                  "automatic-rule"
+                ],
+                "systemImage" : "sun.max",
+                "title" : {
+                  "ar" : "ضبط سطوع الشاشة المدمجة",
+                  "de" : "Helligkeit des integrierten Displays einstellen",
+                  "en" : "Set Built-In Display Brightness",
+                  "es" : "Ajustar el brillo de la pantalla integrada",
+                  "fr" : "Régler la luminosité de l’écran intégré",
+                  "ja" : "内蔵ディスプレイの明るさを設定",
+                  "ko" : "내장 디스플레이 밝기 설정",
+                  "pt" : "Definir o brilho da tela integrada",
+                  "ru" : "Установить яркость встроенного дисплея",
+                  "tr" : "Yerleşik ekran parlaklığını ayarla",
+                  "zh-Hans" : "设置内建显示屏亮度",
+                  "zh-Hant" : "設定內建顯示器亮度"
+                }
+              },
+              {
                 "automaticEligible" : false,
                 "description" : {
                   "ar" : "ضبط سطوع الشاشة",
@@ -9221,9 +9558,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "2b2e1835fc66c8734a2ad479b7c85acfa63f0e3845b8ab9eb2eeda282fa6f14d",
-        "size" : 707857,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/display-brightness.mactoolsplugin.zip"
+        "sha256" : "98ebad92b4f631483336595be250736d0342b7c659980ba82fb043871fb0f221",
+        "size" : 771642,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/display-brightness.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -9311,7 +9648,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -9372,7 +9709,7 @@
         ]
       },
       "summary" : "快速调节每个显示器的亮度",
-      "version" : "2.1.1"
+      "version" : "2.1.2"
     },
     {
       "actions" : {
@@ -9630,9 +9967,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "0406a634af09cfee60b58d947ef2c3dd4780d2af514ac44916eb7604151bf68f",
+        "sha256" : "6595068b1109d8b1e22ad09825ae0597a9b45dd6a870c7eb4c94d8283046f545",
         "size" : 174430,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/display-resolution.mactoolsplugin.zip"
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/display-resolution.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -9720,7 +10057,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -9781,7 +10118,7 @@
         ]
       },
       "summary" : "查看并切换每个显示器的分辨率",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -10004,9 +10341,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "3a32f61dd00806037e45a216e929e6f34066f1b3f7cf5dd0f772ffbb311f2bc6",
-        "size" : 87297,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/display-sleep.mactoolsplugin.zip"
+        "sha256" : "54648be20a8d9826b2945bc1fe85dde72dd7d1d6853e800c4a9f66a124806c67",
+        "size" : 87314,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/display-sleep.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -10094,7 +10431,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -10125,7 +10462,7 @@
         ]
       },
       "summary" : "一键让所有显示器立即进入休眠",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -10419,9 +10756,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "aa642fc8c49ad2c2cc0948d9358b0b392e97765f81212b831ff81a62222b58f5",
-        "size" : 91140,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/display-true-color.mactoolsplugin.zip"
+        "sha256" : "1407052a2930acc854ba03a7d4dfa73e22a6923015bf9f63e63e8620024bc539",
+        "size" : 91155,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/display-true-color.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -10509,7 +10846,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -10540,7 +10877,7 @@
         ]
       },
       "summary" : "自动调节显示器颜色以适应环境光",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -10834,9 +11171,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "abfd2dd8cf77347777942c68f8eae9acdd458d4514f9074d8bc00b7e20d4879c",
-        "size" : 463129,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/display-volume.mactoolsplugin.zip"
+        "sha256" : "780ef3e4a47a3f5407956a1d4c881d0abed2dc4ff4f1e7ece45947c8f3fff1e4",
+        "size" : 463130,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/display-volume.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -10924,7 +11261,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -10984,7 +11321,7 @@
         ]
       },
       "summary" : "快速调节每个显示器的音量",
-      "version" : "1.2.0"
+      "version" : "1.2.1"
     },
     {
       "capabilities" : {
@@ -11127,9 +11464,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "bbe543494be2395a5b6551d09a1a65b79c5511fe61c27215489585f850fa4faa",
-        "size" : 264891,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/dock-click-minimize.mactoolsplugin.zip"
+        "sha256" : "835e983dbf43d598861d73c4a2a5f82dcbd18b99fa12fe718c8bc907b4560558",
+        "size" : 264902,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/dock-click-minimize.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -11218,7 +11555,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -11280,7 +11617,7 @@
         ]
       },
       "summary" : "点击活跃 App 的程序坞图标即可将其隐藏（如 Windows）。",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -11572,9 +11909,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "5e417757c74f9d74eccb69d520f38996bcc2725c5f5f4763f1dce4e1b2740245",
-        "size" : 210537,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/dock-lock.mactoolsplugin.zip"
+        "sha256" : "91200bcf83872ec592d14ff3c9fd73dd8a629838b8ba4e12277c0ba9b556b4ab",
+        "size" : 210562,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/dock-lock.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -11662,7 +11999,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -11723,7 +12060,7 @@
         ]
       },
       "summary" : "防止程序坞在多显示器之间意外移动",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "capabilities" : {
@@ -11906,9 +12243,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "04924e77a984cbf1af7a152c7d85bf98195c3176eace01cb5aa9d76ef4641911",
-        "size" : 383231,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/duo-status.mactoolsplugin.zip"
+        "sha256" : "9de82330bf48e25e262970238435badfba4beaed7f9b2d5e2af58827504eeaa3",
+        "size" : 383259,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/duo-status.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -12000,7 +12337,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -12031,7 +12368,7 @@
         ]
       },
       "summary" : "通过独立图标或应用主图标查看电量、网络与输出音量状态",
-      "version" : "1.2.0"
+      "version" : "1.2.1"
     },
     {
       "actions" : {
@@ -12257,9 +12594,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "9ae8777cbca3389ec3322cf4bb3b0d889eb802ea9256cb4bc7070e07624e1683",
-        "size" : 161941,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/eject-disk.mactoolsplugin.zip"
+        "sha256" : "4d6009fe11e0f358157debd634ae5d1bfce08a873ed6d630b84b1f21f225dd50",
+        "size" : 161958,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/eject-disk.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -12347,7 +12684,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -12378,7 +12715,7 @@
         ]
       },
       "summary" : "推出所有可移动磁盘",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -12586,9 +12923,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "57c8b815f680f43506b1c42d943928912b1a0a180fde540ee8a2b1c5e9b25c69",
-        "size" : 124816,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/empty-trash.mactoolsplugin.zip"
+        "sha256" : "c528bb51c65b8955c4b786907f4c1a74915b07dd5862a95cf840ade01b708207",
+        "size" : 124813,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/empty-trash.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -12676,7 +13013,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -12707,7 +13044,7 @@
         ]
       },
       "summary" : "清空废纸篓中的所有项目",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -12978,9 +13315,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "a0fd9f26bbb680c81571e72c233522b5ca45330c0a42d7b13e153f1b2ae9e601",
-        "size" : 448031,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/fan-control.mactoolsplugin.zip"
+        "sha256" : "380fb8593fdd9972297936163f198216c1e364cc6c8649576043635404376297",
+        "size" : 448035,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/fan-control.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -13068,7 +13405,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -13160,7 +13497,7 @@
         ]
       },
       "summary" : "管理风扇转速预设，支持自动、全速和自定义策略",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -13373,9 +13710,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "33915fad81c00c04f6c9c8b264cd6194ffcbe98a0e1edcb07ad10482d779776a",
-        "size" : 330183,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/fix-damaged-app.mactoolsplugin.zip"
+        "sha256" : "81047f87a087641fd4bd6bdf0c1f8f11a4bffb4e74662f0d3fc920d4a97089e9",
+        "size" : 330166,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/fix-damaged-app.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -13463,7 +13800,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -13494,7 +13831,7 @@
         ]
       },
       "summary" : "移除隔离属性，解决「已损坏」或「不受信任」提示",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -13783,9 +14120,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "a5752d5d47af7e76befaf3c9d0ad6cf738e761831f04071af9dfaf73cf28fb36",
-        "size" : 285240,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/hide-notch.mactoolsplugin.zip"
+        "sha256" : "44ca9c4886ce68fa9dbe0e4b186ad039e62c59988fd9991909a9604de55b0e1f",
+        "size" : 285234,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/hide-notch.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -13873,7 +14210,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -13904,7 +14241,7 @@
         ]
       },
       "summary" : "自动遮挡刘海屏顶部区域",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -14325,9 +14662,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "45d5af8e74cfa7d4777adaeb3500aedc551141fc63876db3ac7b6fd02815929f",
-        "size" : 986500,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/homebrew.mactoolsplugin.zip"
+        "sha256" : "5ff7c96406d33ecb4b5853f228a17038df1a2a2929140810bf27d3dd64eaa2b8",
+        "size" : 986512,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/homebrew.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -14418,7 +14755,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -14479,7 +14816,7 @@
         ]
       },
       "summary" : "管理 Homebrew 包、库仓库并执行系统诊断",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "capabilities" : {
@@ -14808,11 +15145,11 @@
           "summary" : "將輸入對應至操作。"
         }
       },
-      "minimumHostVersion" : "1.3.1",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "28ec8b48166d7fa8d5f16b457e364feb34171ef93df66ed92b5c4a50ef3112e3",
-        "size" : 582136,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/input-remapping.mactoolsplugin.zip"
+        "sha256" : "e12d53a25a74870ffaee3e6a3f5833b3457fb4074310945f7a00f63d3e9b2dad",
+        "size" : 582989,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/input-remapping.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -14901,7 +15238,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -14963,7 +15300,7 @@
         ]
       },
       "summary" : "将输入映射为操作",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -15282,9 +15619,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "0180400162838c62ee88a5afb82b3ca69d0f8650bc45e23a4bfe3787507ab912",
-        "size" : 1207875,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/ip-overview.mactoolsplugin.zip"
+        "sha256" : "0f90592f6dba0f3eabf1142346181908be7a95bdc401ffdc8757b7c6db13bb61",
+        "size" : 1216360,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/ip-overview.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -15368,6 +15705,8 @@
           "api6.ipify.org",
           "ipapi.co",
           "ipwho.is",
+          "api.internetdata.io",
+          "api.ip2location.io",
           "res.wx.qq.com",
           "www.google.com",
           "www.cloudflare.com",
@@ -15404,7 +15743,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -15455,7 +15794,7 @@
         }
       },
       "summary" : "查看出口 IP、本地 IP、归属地与网络测速摘要",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -15863,9 +16202,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "7116e467384c250a6fe0f23fbeef76916b3211c849bf19ffe44285082ebab8ed",
-        "size" : 395983,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/keep-awake.mactoolsplugin.zip"
+        "sha256" : "abcf75c3dff3562072e4690801136fa6968d1e4e0f2f1ce91529f6a1ad850c4e",
+        "size" : 395989,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/keep-awake.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -15954,7 +16293,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -15985,7 +16324,7 @@
         ]
       },
       "summary" : "保持 Mac 唤醒；可选保持屏幕常亮或让屏幕工具继续工作。MacBook 合盖运行要求连接电源",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "capabilities" : {
@@ -16142,9 +16481,9 @@
       },
       "minimumHostVersion" : "2.1.0",
       "package" : {
-        "sha256" : "9d546f8733ca59b271373ad6bb3726aa21f37e5e081d6f860b77c1ac42ccc32e",
+        "sha256" : "b7069df6b57d46f56fdb7c5ba375837e0c3b26b9dfbff6c43a2cb67696231169",
         "size" : 655998,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/key-stats.mactoolsplugin.zip"
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/key-stats.mactoolsplugin.zip"
       },
       "permissions" : [
         "inputMonitoring"
@@ -16235,7 +16574,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -16266,7 +16605,7 @@
         ]
       },
       "summary" : "统计每个按键与触控板的使用次数，保留近七天数据",
-      "version" : "1.1.0"
+      "version" : "1.1.1"
     },
     {
       "actions" : {
@@ -16687,9 +17026,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "2afd59deea17c5040889b534801d934fa9f87a008baa80741b7a10032030a5a3",
-        "size" : 897336,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/launch-control.mactoolsplugin.zip"
+        "sha256" : "416566f0f62c22489420edf72c0fe89bfd1c5a5b4d251bc2f841b592de546574",
+        "size" : 897337,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/launch-control.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -16780,7 +17119,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -16811,7 +17150,7 @@
         ]
       },
       "summary" : "查看和管理 launchctl 启动项",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -17068,11 +17407,11 @@
           "summary" : "用全域快速鍵或選單列打開 App 網格，搜尋並啟動。"
         }
       },
-      "minimumHostVersion" : "1.3.1",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "b95846d6f0db41bea0694913268d1a96d1aea6725b1bd2b8f3ef0cadc72ef310",
-        "size" : 1236193,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/launchpad.mactoolsplugin.zip"
+        "sha256" : "98e7185bb09543ce8b3c08fdf2eebc3bd669ecdbc2a6836c2af9a2dda94c1446",
+        "size" : 1236201,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/launchpad.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -17160,7 +17499,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -17191,7 +17530,7 @@
         ]
       },
       "summary" : "用全局热键或菜单栏打开应用网格，搜索并启动。",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -17402,9 +17741,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "08d78f583be611932c0a0a9b6dc75ddec6a7ad8f0442eb49f6fe2949d76c788c",
-        "size" : 85345,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/lock-screen.mactoolsplugin.zip"
+        "sha256" : "e0cad7d06a593c83d1f28c92e371cc0ddaf88d457671ff4905f3239c9e31eb05",
+        "size" : 85353,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/lock-screen.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -17492,7 +17831,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -17523,7 +17862,7 @@
         ]
       },
       "summary" : "一键立即锁定屏幕，进入密码解锁界面",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -18252,11 +18591,11 @@
           "summary" : "搜尋並集中調整目前 Mac 的常用設定"
         }
       },
-      "minimumHostVersion" : "1.3.1",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "bfa610b21bcca4a73e59bd68b15c2eafd33ed805a35f7400e3be96c9dab01dc9",
-        "size" : 2384578,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/mac-settings.mactoolsplugin.zip"
+        "sha256" : "1cabf8c51b833e2a0435838f05c460fe952607a157bd032fd191563833a6d7b3",
+        "size" : 2384626,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/mac-settings.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -18369,7 +18708,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -18435,7 +18774,7 @@
         }
       },
       "summary" : "搜索并集中调整当前 Mac 的常用设置",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -18689,9 +19028,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "b8f0141b9aaf63c387d89abce0a7de81f2968f1dd242353bb1cd40df89c36dcc",
-        "size" : 989526,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/menu-bar-hidden.mactoolsplugin.zip"
+        "sha256" : "71eb2519e1734b4d65c1971a09e419d601a479e956ad20db1bf43495a5009152",
+        "size" : 989537,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/menu-bar-hidden.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -18784,7 +19123,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -18846,7 +19185,7 @@
         ]
       },
       "summary" : "菜单栏图标隐藏功能的设置与弹窗界面",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -19148,9 +19487,9 @@
       },
       "minimumHostVersion" : "2.1.0",
       "package" : {
-        "sha256" : "6798feb4e6f38ee3b392d987c48edfd4bdef1c8d46b7d0e79609b7320ff7d399",
-        "size" : 90752,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/microphone-mute.mactoolsplugin.zip"
+        "sha256" : "6fa9bb926f1934ca5382f469c9b09a353d17979bdaef06e0d163dc4ee5ede1d5",
+        "size" : 90767,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/microphone-mute.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -19238,7 +19577,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -19269,7 +19608,7 @@
         ]
       },
       "summary" : "快速静音或恢复默认麦克风输入",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -19517,9 +19856,9 @@
       },
       "minimumHostVersion" : "2.1.0",
       "package" : {
-        "sha256" : "fb6d38f5b1ef355ef022f9925b41a39c323b1b7d95b602255cac47fc3f875a81",
-        "size" : 275024,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/middle-click.mactoolsplugin.zip"
+        "sha256" : "17c148e0fdf65975bd9045d13bcdde175962a597fe9165f0ac6d65782fd206ac",
+        "size" : 275027,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/middle-click.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -19607,7 +19946,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -19668,7 +20007,7 @@
         ]
       },
       "summary" : "触控板轻点 → 模拟鼠标中键",
-      "version" : "2.1.0"
+      "version" : "2.1.1"
     },
     {
       "capabilities" : {
@@ -19858,9 +20197,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "d03069ab073b1564021a9f56d99b30e36d0f962b905d78c7f04d3f3334832c35",
-        "size" : 338849,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/mouse-enhancer.mactoolsplugin.zip"
+        "sha256" : "dcaae0d5992d5d5980ba07d26b356a79eecaba9355c56329a5e6e7817a091ebb",
+        "size" : 338861,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/mouse-enhancer.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -19949,7 +20288,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -20011,7 +20350,7 @@
         ]
       },
       "summary" : "分别调整鼠标与触控板的滚动方向",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -20300,9 +20639,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "d93d52d4f499866ece11693290fdd095c1656d9272a9e2aeb91980309dec0864",
-        "size" : 110114,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/night-shift.mactoolsplugin.zip"
+        "sha256" : "afe625c76f22ae404d0625eb7b21c7c1aa06512ac7f0548ba63e9b6b35947e9d",
+        "size" : 110124,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/night-shift.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -20391,7 +20730,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -20422,7 +20761,7 @@
         ]
       },
       "summary" : "降低蓝光，使屏幕颜色更暖",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "capabilities" : {
@@ -20514,58 +20853,58 @@
       "localizedMetadata" : {
         "ar" : {
           "displayName" : "لوحة تحويم Dynamic Island",
-          "summary" : "أظهر لوحة MacTools عند تمرير المؤشر بجانب Dynamic Island أو التحرك لأعلى من أسفله."
+          "summary" : "افتح لوحة MacTools عند إبقاء المؤشر فوق Dynamic Island."
         },
         "de" : {
           "displayName" : "Dynamic-Island-Schwebepanel",
-          "summary" : "MacTools-Bedienfeld einblenden, wenn der Zeiger neben der Dynamic Island schwebt oder von direkt darunter nach oben bewegt wird."
+          "summary" : "MacTools-Bedienfeld öffnen, wenn der Zeiger auf der Dynamic Island ruht."
         },
         "en" : {
           "displayName" : "Dynamic Island Hover Panel",
-          "summary" : "Slide out the MacTools panel when the pointer hovers beside the Dynamic Island or moves up from directly below it."
+          "summary" : "Open the MacTools panel when the pointer rests over the Dynamic Island."
         },
         "es" : {
           "displayName" : "Panel al pasar por Dynamic Island",
-          "summary" : "Muestra el panel de MacTools al pasar el puntero junto a Dynamic Island o moverlo hacia arriba desde justo debajo."
+          "summary" : "Abre el panel de MacTools al dejar el puntero sobre Dynamic Island."
         },
         "fr" : {
           "displayName" : "Panneau de survol de Dynamic Island",
-          "summary" : "Affichez le panneau MacTools lorsque le pointeur survole le bord de Dynamic Island ou remonte depuis juste en dessous."
+          "summary" : "Ouvrez le panneau MacTools lorsque le pointeur s’arrête sur Dynamic Island."
         },
         "ja" : {
           "displayName" : "Dynamic Island ホバーパネル",
-          "summary" : "ポインタを Dynamic Island の横に重ねるか、真下から上へ動かすと MacTools パネルを表示します。"
+          "summary" : "ポインタを Dynamic Island の上に置くと MacTools パネルを開きます。"
         },
         "ko" : {
           "displayName" : "Dynamic Island 호버 패널",
-          "summary" : "포인터를 Dynamic Island 옆에 올리거나 바로 아래에서 위로 이동하면 MacTools 패널을 표시합니다."
+          "summary" : "포인터를 Dynamic Island 위에 올리면 MacTools 패널을 엽니다."
         },
         "pt" : {
           "displayName" : "Painel ao passar no Dynamic Island",
-          "summary" : "Mostre o painel do MacTools ao passar o ponteiro ao lado do Dynamic Island ou movê-lo para cima a partir de baixo dele."
+          "summary" : "Abra o painel do MacTools ao deixar o ponteiro sobre o Dynamic Island."
         },
         "ru" : {
           "displayName" : "Панель при наведении на Dynamic Island",
-          "summary" : "Показывать панель MacTools при наведении курсора рядом с Dynamic Island или движении вверх из-под него."
+          "summary" : "Открывать панель MacTools при наведении курсора на Dynamic Island."
         },
         "tr" : {
           "displayName" : "Dynamic Island Üzerine Gelme Paneli",
-          "summary" : "İmleci Dynamic Island'ın yanına getirdiğinizde veya hemen altından yukarı hareket ettirdiğinizde MacTools panelini gösterin."
+          "summary" : "İmleci Dynamic Island'ın üzerinde tuttuğunuzda MacTools panelini açın."
         },
         "zh-Hans" : {
           "displayName" : "灵动岛悬浮面板",
-          "summary" : "鼠标悬停灵动岛两侧，或从灵动岛正下方往上移动时滑出 MacTools 面板"
+          "summary" : "鼠标悬停在灵动岛上时打开 MacTools 面板"
         },
         "zh-Hant" : {
           "displayName" : "靈動島懸浮面板",
-          "summary" : "滑鼠懸停靈動島兩側，或從靈動島正下方往上移動時滑出 MacTools 面板"
+          "summary" : "滑鼠懸停在靈動島上時打開 MacTools 面板"
         }
       },
-      "minimumHostVersion" : "2.2.0",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "7c90b470cc9ff58914a6ca271c17a562ebf1f1c80711452c832955bb86a0d8ae",
-        "size" : 162399,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/notch-hover-panel.mactoolsplugin.zip"
+        "sha256" : "52df8bf476e1f3124b5250643a7344afc5991d210c67af6ea6ce595456582092",
+        "size" : 171127,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/notch-hover-panel.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -20583,35 +20922,35 @@
           {
             "id" : "primary-use",
             "text" : {
-              "ar" : "أظهر لوحة MacTools عند تمرير المؤشر بجانب Dynamic Island أو التحرك لأعلى من أسفله.",
-              "de" : "MacTools-Bedienfeld einblenden, wenn der Zeiger neben der Dynamic Island schwebt oder von direkt darunter nach oben bewegt wird.",
-              "en" : "Slide out the MacTools panel when the pointer hovers beside the Dynamic Island or moves up from directly below it.",
-              "es" : "Muestra el panel de MacTools al pasar el puntero junto a Dynamic Island o moverlo hacia arriba desde justo debajo.",
-              "fr" : "Affichez le panneau MacTools lorsque le pointeur survole le bord de Dynamic Island ou remonte depuis juste en dessous.",
-              "ja" : "ポインタを Dynamic Island の横に重ねるか、真下から上へ動かすと MacTools パネルを表示します。",
-              "ko" : "포인터를 Dynamic Island 옆에 올리거나 바로 아래에서 위로 이동하면 MacTools 패널을 표시합니다.",
-              "pt" : "Mostre o painel do MacTools ao passar o ponteiro ao lado do Dynamic Island ou movê-lo para cima a partir de baixo dele.",
-              "ru" : "Показывать панель MacTools при наведении курсора рядом с Dynamic Island или движении вверх из-под него.",
-              "tr" : "İmleci Dynamic Island'ın yanına getirdiğinizde veya hemen altından yukarı hareket ettirdiğinizde MacTools panelini gösterin.",
-              "zh-Hans" : "鼠标悬停灵动岛两侧，或从灵动岛正下方往上移动时滑出 MacTools 面板",
-              "zh-Hant" : "滑鼠懸停靈動島兩側，或從靈動島正下方往上移動時滑出 MacTools 面板"
+              "ar" : "افتح لوحة MacTools عند إبقاء المؤشر فوق Dynamic Island.",
+              "de" : "MacTools-Bedienfeld öffnen, wenn der Zeiger auf der Dynamic Island ruht.",
+              "en" : "Open the MacTools panel when the pointer rests over the Dynamic Island.",
+              "es" : "Abre el panel de MacTools al dejar el puntero sobre Dynamic Island.",
+              "fr" : "Ouvrez le panneau MacTools lorsque le pointeur s’arrête sur Dynamic Island.",
+              "ja" : "ポインタを Dynamic Island の上に置くと MacTools パネルを開きます。",
+              "ko" : "포인터를 Dynamic Island 위에 올리면 MacTools 패널을 엽니다.",
+              "pt" : "Abra o painel do MacTools ao deixar o ponteiro sobre o Dynamic Island.",
+              "ru" : "Открывать панель MacTools при наведении курсора на Dynamic Island.",
+              "tr" : "İmleci Dynamic Island'ın üzerinde tuttuğunuzda MacTools panelini açın.",
+              "zh-Hans" : "鼠标悬停在灵动岛上时打开 MacTools 面板",
+              "zh-Hant" : "滑鼠懸停在靈動島上時打開 MacTools 面板"
             }
           }
         ],
         "license" : "GPL-3.0-only",
         "longDescription" : {
-          "ar" : "أظهر لوحة MacTools عند تمرير المؤشر بجانب Dynamic Island أو التحرك لأعلى من أسفله.",
-          "de" : "MacTools-Bedienfeld einblenden, wenn der Zeiger neben der Dynamic Island schwebt oder von direkt darunter nach oben bewegt wird.",
-          "en" : "Slide out the MacTools panel when the pointer hovers beside the Dynamic Island or moves up from directly below it.",
-          "es" : "Muestra el panel de MacTools al pasar el puntero junto a Dynamic Island o moverlo hacia arriba desde justo debajo.",
-          "fr" : "Affichez le panneau MacTools lorsque le pointeur survole le bord de Dynamic Island ou remonte depuis juste en dessous.",
-          "ja" : "ポインタを Dynamic Island の横に重ねるか、真下から上へ動かすと MacTools パネルを表示します。",
-          "ko" : "포인터를 Dynamic Island 옆에 올리거나 바로 아래에서 위로 이동하면 MacTools 패널을 표시합니다.",
-          "pt" : "Mostre o painel do MacTools ao passar o ponteiro ao lado do Dynamic Island ou movê-lo para cima a partir de baixo dele.",
-          "ru" : "Показывать панель MacTools при наведении курсора рядом с Dynamic Island или движении вверх из-под него.",
-          "tr" : "İmleci Dynamic Island'ın yanına getirdiğinizde veya hemen altından yukarı hareket ettirdiğinizde MacTools panelini gösterin.",
-          "zh-Hans" : "鼠标悬停灵动岛两侧，或从灵动岛正下方往上移动时滑出 MacTools 面板",
-          "zh-Hant" : "滑鼠懸停靈動島兩側，或從靈動島正下方往上移動時滑出 MacTools 面板"
+          "ar" : "افتح لوحة MacTools عند إبقاء المؤشر فوق Dynamic Island.",
+          "de" : "MacTools-Bedienfeld öffnen, wenn der Zeiger auf der Dynamic Island ruht.",
+          "en" : "Open the MacTools panel when the pointer rests over the Dynamic Island.",
+          "es" : "Abre el panel de MacTools al dejar el puntero sobre Dynamic Island.",
+          "fr" : "Ouvrez le panneau MacTools lorsque le pointeur s’arrête sur Dynamic Island.",
+          "ja" : "ポインタを Dynamic Island の上に置くと MacTools パネルを開きます。",
+          "ko" : "포인터를 Dynamic Island 위에 올리면 MacTools 패널을 엽니다.",
+          "pt" : "Abra o painel do MacTools ao deixar o ponteiro sobre o Dynamic Island.",
+          "ru" : "Открывать панель MacTools при наведении курсора на Dynamic Island.",
+          "tr" : "İmleci Dynamic Island'ın üzerinde tuttuğunuzda MacTools panelini açın.",
+          "zh-Hans" : "鼠标悬停在灵动岛上时打开 MacTools 面板",
+          "zh-Hant" : "滑鼠懸停在靈動島上時打開 MacTools 面板"
         },
         "publisher" : "MacTools",
         "screenshots" : [
@@ -20654,7 +20993,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -20684,8 +21023,8 @@
 
         ]
       },
-      "summary" : "鼠标悬停灵动岛两侧，或从灵动岛正下方往上移动时滑出 MacTools 面板",
-      "version" : "2.2.0"
+      "summary" : "鼠标悬停在灵动岛上时打开 MacTools 面板",
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -20895,9 +21234,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "88859596873b2ee52a0f249c15805e0793a7326371dfb81d3323ae76497dc656",
-        "size" : 224925,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/physical-clean-mode.mactoolsplugin.zip"
+        "sha256" : "bd5241bda2b11b5915343701c647fcb9800f4a7e27cd188e78d12af8a533f347",
+        "size" : 224931,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/physical-clean-mode.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -20985,7 +21324,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -21046,7 +21385,7 @@
         ]
       },
       "summary" : "屏幕全黑并临时禁用键盘输入",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "capabilities" : {
@@ -21186,9 +21525,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "c35050527ec9236b5987fe600dbd19661afe4304d5b7effe7a71f46c998ba9a0",
-        "size" : 548450,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/power-status.mactoolsplugin.zip"
+        "sha256" : "406b9357fe9e15adb222590478c0132764d7da1db42960d3b698802888ae3f9c",
+        "size" : 548470,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/power-status.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -21277,7 +21616,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -21308,7 +21647,7 @@
         ]
       },
       "summary" : "实时查看系统功耗、电池状态和充电信息",
-      "version" : "1.0.1"
+      "version" : "1.0.2"
     },
     {
       "actions" : {
@@ -21526,11 +21865,11 @@
           "summary" : "選擇並退出正在運行的App，或一鍵退出全部"
         }
       },
-      "minimumHostVersion" : "2.0.1",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "161413999dd90a2394fa9528dd84a045480246bf9248ce00c775ca708b3a5ee0",
-        "size" : 230211,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/quit-apps.mactoolsplugin.zip"
+        "sha256" : "aa9381b7ce1b81e0078cfd8d0bdddcca1124a1bbd67b413d08c9107cc638a881",
+        "size" : 230364,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/quit-apps.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -21618,7 +21957,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -21649,7 +21988,299 @@
         ]
       },
       "summary" : "选择并退出正在运行的应用，或一键退出全部",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
+    },
+    {
+      "capabilities" : {
+        "panelItems" : [
+          "row"
+        ],
+        "settings" : "form"
+      },
+      "category" : "productivity",
+      "discovery" : {
+        "alternativePluginIDs" : [
+
+        ],
+        "goalCategories" : [
+          "productivity"
+        ],
+        "keywords" : [
+          "quit protection",
+          "command q",
+          "keyboard shortcut"
+        ],
+        "localizedSynonyms" : {
+          "ar" : [
+            "حماية من الإنهاء"
+          ],
+          "de" : [
+            "Beenden-Schutz"
+          ],
+          "en" : [
+            "Quit Protection"
+          ],
+          "es" : [
+            "Protección al salir"
+          ],
+          "fr" : [
+            "Protection à la fermeture"
+          ],
+          "ja" : [
+            "終了保護"
+          ],
+          "ko" : [
+            "종료 보호"
+          ],
+          "pt" : [
+            "Proteção ao sair"
+          ],
+          "ru" : [
+            "Защита от выхода"
+          ],
+          "tr" : [
+            "Çıkış Koruması"
+          ],
+          "zh-Hans" : [
+            "退出保护"
+          ],
+          "zh-Hant" : [
+            "結束保護"
+          ]
+        },
+        "relatedPluginIDs" : [
+
+        ],
+        "useCases" : [
+          {
+            "id" : "primary-use",
+            "title" : {
+              "ar" : "حماية من الإنهاء",
+              "de" : "Beenden-Schutz",
+              "en" : "Quit Protection",
+              "es" : "Protección al salir",
+              "fr" : "Protection à la fermeture",
+              "ja" : "終了保護",
+              "ko" : "종료 보호",
+              "pt" : "Proteção ao sair",
+              "ru" : "Защита от выхода",
+              "tr" : "Çıkış Koruması",
+              "zh-Hans" : "退出保护",
+              "zh-Hant" : "結束保護"
+            }
+          }
+        ]
+      },
+      "displayName" : "退出保护",
+      "id" : "quit-protection",
+      "localizedMetadata" : {
+        "ar" : {
+          "displayName" : "حماية من الإنهاء",
+          "summary" : "امنع إنهاء التطبيقات بالخطأ باستخدام اختصار للتأكيد."
+        },
+        "de" : {
+          "displayName" : "Beenden-Schutz",
+          "summary" : "Verhindere versehentliches Beenden mit einem Bestätigungskurzbefehl."
+        },
+        "en" : {
+          "displayName" : "Quit Protection",
+          "summary" : "Prevent accidental quits with a confirmation shortcut."
+        },
+        "es" : {
+          "displayName" : "Protección al salir",
+          "summary" : "Evita salir por error con un atajo de confirmación."
+        },
+        "fr" : {
+          "displayName" : "Protection à la fermeture",
+          "summary" : "Évitez de quitter par erreur avec un raccourci de confirmation."
+        },
+        "ja" : {
+          "displayName" : "終了保護",
+          "summary" : "確認用ショートカットで誤ってアプリを終了するのを防ぎます。"
+        },
+        "ko" : {
+          "displayName" : "종료 보호",
+          "summary" : "확인 단축키로 앱이 실수로 종료되는 것을 방지합니다."
+        },
+        "pt" : {
+          "displayName" : "Proteção ao sair",
+          "summary" : "Evite encerrar apps por engano com um atalho de confirmação."
+        },
+        "ru" : {
+          "displayName" : "Защита от выхода",
+          "summary" : "Предотвращайте случайный выход из приложений с помощью сочетания для подтверждения."
+        },
+        "tr" : {
+          "displayName" : "Çıkış Koruması",
+          "summary" : "Onay kısayoluyla uygulamadan yanlışlıkla çıkmayı önleyin."
+        },
+        "zh-Hans" : {
+          "displayName" : "退出保护",
+          "summary" : "确认快捷键后再退出应用，防止误操作。"
+        },
+        "zh-Hant" : {
+          "displayName" : "結束保護",
+          "summary" : "確認快速鍵後再結束 App，避免誤操作。"
+        }
+      },
+      "minimumHostVersion" : "2.2.5",
+      "package" : {
+        "sha256" : "081c3526c7968f478c34d0931463dce94ae2db7e8d9ce2dda40e8524c12d7892",
+        "size" : 417348,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/quit-protection.mactoolsplugin.zip"
+      },
+      "permissions" : [
+        "accessibility",
+        "inputMonitoring"
+      ],
+      "pluginKitVersion" : 7,
+      "preferencesBackup" : {
+        "exclusions" : [
+          "permissions",
+          "local-activation",
+          "local-policy"
+        ],
+        "status" : "partial"
+      },
+      "presentation" : {
+        "documentationURL" : "https://github.com/mactools-app/MacTools/issues/527",
+        "examples" : [
+          {
+            "id" : "primary-use",
+            "text" : {
+              "ar" : "امنع إنهاء التطبيقات بالخطأ باستخدام اختصار للتأكيد.",
+              "de" : "Verhindere versehentliches Beenden mit einem Bestätigungskurzbefehl.",
+              "en" : "Prevent accidental quits with a confirmation shortcut.",
+              "es" : "Evita salir por error con un atajo de confirmación.",
+              "fr" : "Évitez de quitter par erreur avec un raccourci de confirmation.",
+              "ja" : "確認用ショートカットで誤ってアプリを終了するのを防ぎます。",
+              "ko" : "확인 단축키로 앱이 실수로 종료되는 것을 방지합니다.",
+              "pt" : "Evite encerrar apps por engano com um atalho de confirmação.",
+              "ru" : "Предотвращайте случайный выход из приложений с помощью сочетания для подтверждения.",
+              "tr" : "Onay kısayoluyla uygulamadan yanlışlıkla çıkmayı önleyin.",
+              "zh-Hans" : "确认快捷键后再退出应用，防止误操作。",
+              "zh-Hant" : "確認快速鍵後再結束 App，避免誤操作。"
+            }
+          }
+        ],
+        "license" : "GPL-3.0-only",
+        "longDescription" : {
+          "ar" : "امنع إنهاء التطبيقات بالخطأ باستخدام اختصار للتأكيد.",
+          "de" : "Verhindere versehentliches Beenden mit einem Bestätigungskurzbefehl.",
+          "en" : "Prevent accidental quits with a confirmation shortcut.",
+          "es" : "Evita salir por error con un atajo de confirmación.",
+          "fr" : "Évitez de quitter par erreur avec un raccourci de confirmation.",
+          "ja" : "確認用ショートカットで誤ってアプリを終了するのを防ぎます。",
+          "ko" : "확인 단축키로 앱이 실수로 종료되는 것을 방지합니다.",
+          "pt" : "Evite encerrar apps por engano com um atalho de confirmação.",
+          "ru" : "Предотвращайте случайный выход из приложений с помощью сочетания для подтверждения.",
+          "tr" : "Onay kısayoluyla uygulamadan yanlışlıkla çıkmayı önleyin.",
+          "zh-Hans" : "确认快捷键后再退出应用，防止误操作。",
+          "zh-Hant" : "確認快速鍵後再結束 App，避免誤操作。"
+        },
+        "publisher" : "MacTools",
+        "screenshots" : [
+
+        ],
+        "supportURL" : "https://github.com/mactools-app/MacTools/issues"
+      },
+      "privacy" : {
+        "allowsUserConfiguredDomains" : false,
+        "dataObserved" : [
+          "input-events"
+        ],
+        "dataPersisted" : [
+          "plugin-configuration"
+        ],
+        "diagnosticExportsContainUserData" : false,
+        "networkDomains" : [
+
+        ],
+        "networkUse" : "none",
+        "processesSensitiveUserContent" : false,
+        "retention" : {
+          "policy" : "user-controlled"
+        },
+        "telemetry" : "none"
+      },
+      "relationships" : {
+        "includedPackIDs" : [
+
+        ],
+        "relatedPluginIDs" : [
+
+        ],
+        "suggestedRecipeIDs" : [
+
+        ],
+        "supersedesPluginIDs" : [
+
+        ]
+      },
+      "releaseChannel" : null,
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
+      "requirements" : {
+        "applications" : [
+
+        ],
+        "architectures" : [
+          "arm64",
+          "x86_64"
+        ],
+        "executables" : [
+
+        ],
+        "hardware" : [
+
+        ],
+        "minimumMacOSVersion" : "14.0",
+        "permissionIDs" : [
+          "accessibility",
+          "inputMonitoring"
+        ],
+        "requiresRelaunch" : false,
+        "setupComplexity" : "guided"
+      },
+      "setup" : {
+        "optionalSurfaces" : [
+
+        ],
+        "steps" : [
+          {
+            "description" : {
+              "ar" : "قبل استخدام هذه الإضافة، راجع المتطلبات التالية واستوفها: إذن تسهيلات الاستخدام، إذن مراقبة الإدخال.",
+              "de" : "Prüfe und erfülle vor der Verwendung dieses Plugins folgende Anforderungen: Bedienungshilfen-Berechtigung, Eingabeüberwachung-Berechtigung.",
+              "en" : "Before using this plugin, review and satisfy these requirements: Accessibility permission, Input Monitoring permission.",
+              "es" : "Antes de usar este plugin, revisa y cumple estos requisitos: permiso de Accesibilidad, permiso de Monitorización de entrada.",
+              "fr" : "Avant d’utiliser ce module, vérifiez et remplissez les conditions suivantes : autorisation Accessibilité, autorisation Surveillance de l’entrée.",
+              "ja" : "このプラグインを使用する前に、次の要件を確認して満たしてください：アクセシビリティ権限、入力監視権限。",
+              "ko" : "이 플러그인을 사용하기 전에 다음 요구 사항을 확인하고 충족하세요: 손쉬운 사용 권한, 입력 모니터링 권한.",
+              "pt" : "Antes de usar este plugin, revise e cumpra estes requisitos: permissão de Acessibilidade, permissão de Monitoramento de Entrada.",
+              "ru" : "Перед использованием плагина проверьте и выполните следующие требования: доступ к Универсальному доступу, доступ к Мониторингу ввода.",
+              "tr" : "Bu eklentiyi kullanmadan önce şu gereksinimleri gözden geçirin ve karşılayın: Erişilebilirlik izni, Giriş İzleme izni.",
+              "zh-Hans" : "使用此插件前，请检查并满足以下要求：辅助功能权限、输入监控权限。",
+              "zh-Hant" : "使用此外掛程式前，請檢查並滿足以下要求：輔助使用權限、輸入監控權限。"
+            },
+            "id" : "review-requirements",
+            "title" : {
+              "ar" : "إعداد حماية من الإنهاء",
+              "de" : "Beenden-Schutz einrichten",
+              "en" : "Set Up Quit Protection",
+              "es" : "Configurar Protección al salir",
+              "fr" : "Configurer Protection à la fermeture",
+              "ja" : "終了保護を設定",
+              "ko" : "종료 보호 설정",
+              "pt" : "Configurar Proteção ao sair",
+              "ru" : "Настройка «Защита от выхода»",
+              "tr" : "Çıkış Koruması Kurulumu",
+              "zh-Hans" : "设置退出保护",
+              "zh-Hant" : "設定結束保護"
+            }
+          }
+        ]
+      },
+      "summary" : "确认快捷键后再退出应用，防止误操作。",
+      "version" : "1.0.0"
     },
     {
       "capabilities" : {
@@ -21877,9 +22508,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "9ea6addc5f16ac1c3f0e2b1fd0d47553134a6fc4cc7eb6ee73a877a0e14eaae8",
-        "size" : 319360,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/right-click.mactoolsplugin.zip"
+        "sha256" : "d2bd8bfc821d3623a541455c8a782eb2a6079f4784162945947311d539412593",
+        "size" : 319375,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/right-click.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -21968,7 +22599,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -22029,7 +22660,7 @@
         ]
       },
       "summary" : "为 Finder 右键菜单添加新建文件夹和路径复制",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -22268,9 +22899,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "bd5834762cc0864bd40af8f7be812c6553b299265ef3eb47956927474655e6c3",
-        "size" : 675306,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/saved-scripts.mactoolsplugin.zip"
+        "sha256" : "cd13daa218c63f557e20af3f688f8c00b4287918ca4754d3314c5cd4e64d015e",
+        "size" : 675320,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/saved-scripts.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -22363,7 +22994,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -22394,7 +23025,7 @@
         ]
       },
       "summary" : "保存并运行 AppleScript 和 Shell 脚本。",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -22773,9 +23404,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "5d12c61c97c26f1d4321fef7b89b52a91e3dd8f222ec176b0dc21fd855e5a238",
-        "size" : 979441,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/screenshot.mactoolsplugin.zip"
+        "sha256" : "e15b3514e2140dfd73b3c76b920f4808251309f2b276736a21906e032d32edcf",
+        "size" : 985740,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/screenshot.mactoolsplugin.zip"
       },
       "permissions" : [
         "screen-recording"
@@ -22901,7 +23532,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -22966,7 +23597,7 @@
         }
       },
       "summary" : "区域和窗口截图、标注、文字与二维码识别、贴图、滚动截图和录屏。",
-      "version" : "1.2.0"
+      "version" : "1.2.1"
     },
     {
       "actions" : {
@@ -23330,9 +23961,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "6fa6272761b8db2e3a23c451d156c23d123d7b304ad7342ee556dbe90f338148",
-        "size" : 611732,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/sidecar.mactoolsplugin.zip"
+        "sha256" : "fa335ccce8e4fa967b235737dd973fdabaae96e4df3dda0ba8aa7e7222e82e42",
+        "size" : 611737,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/sidecar.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -23420,7 +24051,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -23481,7 +24112,7 @@
         ]
       },
       "summary" : "连接附近可用的 Sidecar 显示器作为扩展显示器",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -23686,9 +24317,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "ff0ed89fdce187e2dc06b87e436a720faaedd59b7e12d7d68b38540ab490fbe4",
-        "size" : 236935,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/siri.mactoolsplugin.zip"
+        "sha256" : "f5277bf4875548e11e6e3c59f1c93c6e2f30fd7ae0ea5e32c1488d79d0ce351b",
+        "size" : 236944,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/siri.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -23777,7 +24408,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
           {
@@ -23811,7 +24442,7 @@
         ]
       },
       "summary" : "从命令面板向 Siri 发送消息",
-      "version" : "1.2.0"
+      "version" : "1.2.1"
     },
     {
       "actions" : {
@@ -24102,9 +24733,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "991a88d91726b766f534aa00b3ab14f8a3a26acc8e0b19bd69844bd5daadad9c",
-        "size" : 93184,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/stage-manager.mactoolsplugin.zip"
+        "sha256" : "4cc678a270bb1f3701d568f56008eed7098845d06b03f111637b9c8ab0b89d22",
+        "size" : 93191,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/stage-manager.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -24192,7 +24823,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -24223,7 +24854,7 @@
         ]
       },
       "summary" : "开启台前调度，集中显示当前窗口并把其他窗口收纳到侧边",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "capabilities" : {
@@ -24459,9 +25090,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "14f2f1f0d7002698db735023894f8687a684fbc96baa6bc4d23717f3a5a6b09e",
-        "size" : 655230,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/system-data.mactoolsplugin.zip"
+        "sha256" : "c3d9402102ea7324d2ef995d23aa918ba7d26246261fb81211cf9aa840cf76fd",
+        "size" : 655233,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/system-data.mactoolsplugin.zip"
       },
       "permissions" : [
         "full-disk-access"
@@ -24551,7 +25182,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -24582,7 +25213,7 @@
         ]
       },
       "summary" : "分类汇总 macOS 系统数据的真实占用，在 Finder 中快速定位",
-      "version" : "1.2.0"
+      "version" : "1.2.1"
     },
     {
       "actions" : {
@@ -24871,9 +25502,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "e0873a8dd1e29e4aa3a95e8da58e59abcc9f7e1d1128adf4c6ac29e816b010ab",
-        "size" : 97664,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/system-mute.mactoolsplugin.zip"
+        "sha256" : "700ebe19b831bf9dd340fcf34a7968e852e3a2b1ba56f2d66db91dffcb09722b",
+        "size" : 97674,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/system-mute.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -24962,7 +25593,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -24993,7 +25624,7 @@
         ]
       },
       "summary" : "快速静音或恢复系统音频输出",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -25368,9 +25999,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "b69e0d6efbb81bd875b1a67fdc4c93fa8c146bb438420920a9088b4d873aa7c4",
-        "size" : 118793,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/system-power.mactoolsplugin.zip"
+        "sha256" : "f98377560f816a48ae36a5005d632a252f4395d62c576eeafc3ff003500e1a4c",
+        "size" : 118806,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/system-power.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -25461,7 +26092,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -25492,7 +26123,7 @@
         ]
       },
       "summary" : "让 Mac 睡眠、退出登录、重新启动或关机",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -25743,9 +26374,9 @@
       },
       "minimumHostVersion" : "1.3.1",
       "package" : {
-        "sha256" : "05b24a528d31149f0f00003bed46950fdb338e0da8c55e14053fe11ec9b8d37a",
-        "size" : 592649,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/system-soft-restart.mactoolsplugin.zip"
+        "sha256" : "e1088b6003c3f3a567cc5e8aa6c0b607b7fcf551254f8917bece86287e3e4306",
+        "size" : 592682,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/system-soft-restart.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -25833,7 +26464,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -25864,7 +26495,7 @@
         ]
       },
       "summary" : "重启 macOS 用户服务，尝试恢复常见运行时异常",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -26172,11 +26803,11 @@
           "summary" : "實時查看系統狀態"
         }
       },
-      "minimumHostVersion" : "2.2.0",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "a2e98688334e0d1bb68a80ff63444ef304e632a32f7dcb83203450b627cf5d97",
-        "size" : 1786294,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/system-status.mactoolsplugin.zip"
+        "sha256" : "01955b38b85abe88a5042de50cd36301b5f4fef737b40befecb9e66769de8b28",
+        "size" : 1787315,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/system-status.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -26279,7 +26910,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -26310,7 +26941,7 @@
         ]
       },
       "summary" : "实时查看系统状态",
-      "version" : "2.1.1"
+      "version" : "2.1.2"
     },
     {
       "capabilities" : {
@@ -26500,11 +27131,11 @@
           "summary" : "將自訂觸控板手勢對應為 MacTools 操作、快速鍵或中鍵點按"
         }
       },
-      "minimumHostVersion" : "2.1.0",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "fbcd6b8f770fe9be84a630c9a070af042d1aad45f970e2318487af0e16330705",
-        "size" : 1653927,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/trackpad-gestures.mactoolsplugin.zip"
+        "sha256" : "e2c77edccc1e494aee9153a76892662b5bcbb5201dd51507e01382c77c7bf3a9",
+        "size" : 1654899,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/trackpad-gestures.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -26593,7 +27224,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -26655,7 +27286,7 @@
         ]
       },
       "summary" : "将自定义触控板手势映射为 MacTools 操作、快捷键或中键点击",
-      "version" : "2.1.0"
+      "version" : "2.1.1"
     },
     {
       "capabilities" : {
@@ -26794,9 +27425,9 @@
       },
       "minimumHostVersion" : "2.1.0",
       "package" : {
-        "sha256" : "c4ef1a78640359ccdc921615726bf65011a07bd4bc4834f3d7012c376cdc1c74",
-        "size" : 434970,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/trackpad-scale.mactoolsplugin.zip"
+        "sha256" : "2c3dbc87b836ebf5c3e2d5587087267fe359ce197ccde5a8ea21552a17e18baf",
+        "size" : 434984,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/trackpad-scale.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -26884,7 +27515,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -26945,7 +27576,7 @@
         ]
       },
       "summary" : "用内置 Force Touch 触控板估算小物件重量（实验性）",
-      "version" : "1.1.0"
+      "version" : "1.1.1"
     },
     {
       "actions" : {
@@ -27261,9 +27892,9 @@
       },
       "minimumHostVersion" : "2.2.0",
       "package" : {
-        "sha256" : "f51cc8c51bfe544404d59b35d69ffe82b41197245b79edcb0e2babdc6c0bb596",
-        "size" : 992783,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/translator.mactoolsplugin.zip"
+        "sha256" : "5e83145555e10997ff987ff54b1f4d2331744bed387a5f9525f591fff216d343",
+        "size" : 992792,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/translator.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility",
@@ -27358,7 +27989,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -27421,7 +28052,7 @@
         ]
       },
       "summary" : "划词与截图快捷键翻译",
-      "version" : "1.2.0"
+      "version" : "1.2.1"
     },
     {
       "actions" : {
@@ -27538,6 +28169,965 @@
                   "zh-Hans" : "停止自动允许新安装的插件",
                   "zh-Hant" : "停止自動允許新安裝的外掛"
                 }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "نسخ النص",
+                  "de" : "Text kopieren",
+                  "en" : "Copy text",
+                  "es" : "Copiar texto",
+                  "fr" : "Copier le texte",
+                  "ja" : "テキストをコピー",
+                  "ko" : "텍스트 복사",
+                  "pt" : "Copiar texto",
+                  "ru" : "Скопировать текст",
+                  "tr" : "Metni kopyala",
+                  "zh-Hans" : "复制文本",
+                  "zh-Hant" : "複製文字"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-copy-text",
+                "keywords" : [
+                  "computer",
+                  "browser",
+                  "clipboard",
+                  "app controls"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "text",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+
+                ],
+                "risk" : "safe",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "نسخ النص",
+                  "de" : "Text kopieren",
+                  "en" : "Copy text",
+                  "es" : "Copiar texto",
+                  "fr" : "Copier le texte",
+                  "ja" : "テキストをコピー",
+                  "ko" : "텍스트 복사",
+                  "pt" : "Copiar texto",
+                  "ru" : "Скопировать текст",
+                  "tr" : "Metni kopyala",
+                  "zh-Hans" : "复制文本",
+                  "zh-Hant" : "複製文字"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "فتح صفحة ويب",
+                  "de" : "Webseite öffnen",
+                  "en" : "Open web page",
+                  "es" : "Abrir página web",
+                  "fr" : "Ouvrir une page web",
+                  "ja" : "Webページを開く",
+                  "ko" : "웹 페이지 열기",
+                  "pt" : "Abrir página Web",
+                  "ru" : "Открыть веб-страницу",
+                  "tr" : "Web sayfasını aç",
+                  "zh-Hans" : "打开网页",
+                  "zh-Hant" : "開啟網頁"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-open-url",
+                "keywords" : [
+                  "computer",
+                  "browser",
+                  "clipboard",
+                  "app controls"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "url",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "browser",
+                    "isRequired" : false,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+
+                ],
+                "risk" : "safe",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "فتح صفحة ويب",
+                  "de" : "Webseite öffnen",
+                  "en" : "Open web page",
+                  "es" : "Abrir página web",
+                  "fr" : "Ouvrir une page web",
+                  "ja" : "Webページを開く",
+                  "ko" : "웹 페이지 열기",
+                  "pt" : "Abrir página Web",
+                  "ru" : "Открыть веб-страницу",
+                  "tr" : "Web sayfasını aç",
+                  "zh-Hans" : "打开网页",
+                  "zh-Hant" : "開啟網頁"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "البحث في الويب",
+                  "de" : "Im Web suchen",
+                  "en" : "Search the web",
+                  "es" : "Buscar en la web",
+                  "fr" : "Rechercher sur le Web",
+                  "ja" : "Webで検索",
+                  "ko" : "웹 검색",
+                  "pt" : "Pesquisar na Web",
+                  "ru" : "Поиск в интернете",
+                  "tr" : "Web’de ara",
+                  "zh-Hans" : "搜索网页",
+                  "zh-Hant" : "搜尋網頁"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-search-web",
+                "keywords" : [
+                  "computer",
+                  "browser",
+                  "clipboard",
+                  "app controls"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "query",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "browser",
+                    "isRequired" : false,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+
+                ],
+                "risk" : "safe",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "البحث في الويب",
+                  "de" : "Im Web suchen",
+                  "en" : "Search the web",
+                  "es" : "Buscar en la web",
+                  "fr" : "Rechercher sur le Web",
+                  "ja" : "Webで検索",
+                  "ko" : "웹 검색",
+                  "pt" : "Pesquisar na Web",
+                  "ru" : "Поиск в интернете",
+                  "tr" : "Web’de ara",
+                  "zh-Hans" : "搜索网页",
+                  "zh-Hant" : "搜尋網頁"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "فحص عناصر التطبيق",
+                  "de" : "App-Steuerelemente prüfen",
+                  "en" : "Inspect application controls",
+                  "es" : "Inspeccionar controles de una app",
+                  "fr" : "Inspecter les commandes d’une app",
+                  "ja" : "アプリのコントロールを確認",
+                  "ko" : "앱 컨트롤 확인",
+                  "pt" : "Inspecionar controlos da aplicação",
+                  "ru" : "Просмотреть элементы приложения",
+                  "tr" : "Uygulama denetimlerini incele",
+                  "zh-Hans" : "查看应用控件",
+                  "zh-Hant" : "檢視應用程式控制項"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-inspect-app",
+                "keywords" : [
+                  "computer",
+                  "browser",
+                  "clipboard",
+                  "app controls"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "app",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "windowID",
+                    "isRequired" : false,
+                    "kind" : "integer",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "scope",
+                    "isRequired" : false,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+                  "accessibility"
+                ],
+                "risk" : "safe",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "فحص عناصر التطبيق",
+                  "de" : "App-Steuerelemente prüfen",
+                  "en" : "Inspect application controls",
+                  "es" : "Inspeccionar controles de una app",
+                  "fr" : "Inspecter les commandes d’une app",
+                  "ja" : "アプリのコントロールを確認",
+                  "ko" : "앱 컨트롤 확인",
+                  "pt" : "Inspecionar controlos da aplicação",
+                  "ru" : "Просмотреть элементы приложения",
+                  "tr" : "Uygulama denetimlerini incele",
+                  "zh-Hans" : "查看应用控件",
+                  "zh-Hant" : "檢視應用程式控制項"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "تعيين قيمة عنصر",
+                  "de" : "Steuerelement ausfüllen",
+                  "en" : "Set control value",
+                  "es" : "Establecer valor de un control",
+                  "fr" : "Définir la valeur d’une commande",
+                  "ja" : "コントロールの値を設定",
+                  "ko" : "컨트롤 값 설정",
+                  "pt" : "Definir valor de um controlo",
+                  "ru" : "Задать значение элемента",
+                  "tr" : "Denetim değerini ayarla",
+                  "zh-Hans" : "填写应用控件",
+                  "zh-Hant" : "填寫應用程式控制項"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-set-control-value",
+                "keywords" : [
+                  "computer",
+                  "browser",
+                  "clipboard",
+                  "app controls"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "observationID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "controlID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "value",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+                  "accessibility"
+                ],
+                "risk" : "confirmationRequired",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "تعيين قيمة عنصر",
+                  "de" : "Steuerelement ausfüllen",
+                  "en" : "Set control value",
+                  "es" : "Establecer valor de un control",
+                  "fr" : "Définir la valeur d’une commande",
+                  "ja" : "コントロールの値を設定",
+                  "ko" : "컨트롤 값 설정",
+                  "pt" : "Definir valor de um controlo",
+                  "ru" : "Задать значение элемента",
+                  "tr" : "Denetim değerini ayarla",
+                  "zh-Hans" : "填写应用控件",
+                  "zh-Hant" : "填寫應用程式控制項"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "النقر على عنصر",
+                  "de" : "Steuerelement anklicken",
+                  "en" : "Click control",
+                  "es" : "Pulsar un control",
+                  "fr" : "Cliquer sur une commande",
+                  "ja" : "コントロールをクリック",
+                  "ko" : "컨트롤 클릭",
+                  "pt" : "Clicar num controlo",
+                  "ru" : "Нажать элемент",
+                  "tr" : "Denetime tıkla",
+                  "zh-Hans" : "点击应用控件",
+                  "zh-Hant" : "點擊應用程式控制項"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-click-control",
+                "keywords" : [
+                  "computer",
+                  "browser",
+                  "clipboard",
+                  "app controls"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "observationID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "controlID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+                  "accessibility"
+                ],
+                "risk" : "confirmationRequired",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "النقر على عنصر",
+                  "de" : "Steuerelement anklicken",
+                  "en" : "Click control",
+                  "es" : "Pulsar un control",
+                  "fr" : "Cliquer sur une commande",
+                  "ja" : "コントロールをクリック",
+                  "ko" : "컨트롤 클릭",
+                  "pt" : "Clicar num controlo",
+                  "ru" : "Нажать элемент",
+                  "tr" : "Denetime tıkla",
+                  "zh-Hans" : "点击应用控件",
+                  "zh-Hant" : "點擊應用程式控制項"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "تمرير عنصر",
+                  "de" : "Steuerelement scrollen",
+                  "en" : "Scroll control",
+                  "es" : "Desplazar un control",
+                  "fr" : "Faire défiler une commande",
+                  "ja" : "コントロールをスクロール",
+                  "ko" : "컨트롤 스크롤",
+                  "pt" : "Deslocar um controlo",
+                  "ru" : "Прокрутить элемент",
+                  "tr" : "Denetimi kaydır",
+                  "zh-Hans" : "滚动应用控件",
+                  "zh-Hant" : "捲動應用程式控制項"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-scroll-control",
+                "keywords" : [
+                  "computer",
+                  "browser",
+                  "clipboard",
+                  "app controls"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "observationID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "controlID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "direction",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+                  "accessibility"
+                ],
+                "risk" : "confirmationRequired",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "تمرير عنصر",
+                  "de" : "Steuerelement scrollen",
+                  "en" : "Scroll control",
+                  "es" : "Desplazar un control",
+                  "fr" : "Faire défiler une commande",
+                  "ja" : "コントロールをスクロール",
+                  "ko" : "컨트롤 스크롤",
+                  "pt" : "Deslocar um controlo",
+                  "ru" : "Прокрутить элемент",
+                  "tr" : "Denetimi kaydır",
+                  "zh-Hans" : "滚动应用控件",
+                  "zh-Hant" : "捲動應用程式控制項"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "بدء مهمة على الكمبيوتر",
+                  "de" : "Computeraufgabe starten",
+                  "en" : "Start computer task",
+                  "es" : "Iniciar tarea en el ordenador",
+                  "fr" : "Démarrer une tâche sur le Mac",
+                  "ja" : "コンピュータタスクを開始",
+                  "ko" : "컴퓨터 작업 시작",
+                  "pt" : "Iniciar tarefa no computador",
+                  "ru" : "Начать задачу на компьютере",
+                  "tr" : "Bilgisayar görevi başlat",
+                  "zh-Hans" : "执行电脑任务",
+                  "zh-Hant" : "執行電腦任務"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-task-begin",
+                "keywords" : [
+                  "computer",
+                  "task",
+                  "menu",
+                  "keyboard",
+                  "terminal",
+                  "command",
+                  "quit",
+                  "paste"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "goal",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "apps",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+                  "accessibility"
+                ],
+                "risk" : "confirmationRequired",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "بدء مهمة على الكمبيوتر",
+                  "de" : "Computeraufgabe starten",
+                  "en" : "Start computer task",
+                  "es" : "Iniciar tarea en el ordenador",
+                  "fr" : "Démarrer une tâche sur le Mac",
+                  "ja" : "コンピュータタスクを開始",
+                  "ko" : "컴퓨터 작업 시작",
+                  "pt" : "Iniciar tarefa no computador",
+                  "ru" : "Начать задачу на компьютере",
+                  "tr" : "Bilgisayar görevi başlat",
+                  "zh-Hans" : "执行电脑任务",
+                  "zh-Hant" : "執行電腦任務"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "مراقبة مهمة الكمبيوتر",
+                  "de" : "Computeraufgabe beobachten",
+                  "en" : "Observe computer task",
+                  "es" : "Observar tarea del ordenador",
+                  "fr" : "Observer la tâche sur le Mac",
+                  "ja" : "コンピュータタスクを確認",
+                  "ko" : "컴퓨터 작업 관찰",
+                  "pt" : "Observar tarefa no computador",
+                  "ru" : "Наблюдать за задачей",
+                  "tr" : "Bilgisayar görevini gözlemle",
+                  "zh-Hans" : "观察电脑任务",
+                  "zh-Hant" : "觀察電腦任務"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-task-observe",
+                "keywords" : [
+                  "computer",
+                  "task",
+                  "menu",
+                  "keyboard",
+                  "terminal",
+                  "command",
+                  "quit",
+                  "paste"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "taskID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "app",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "windowID",
+                    "isRequired" : false,
+                    "kind" : "integer",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "menuPath",
+                    "isRequired" : false,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "scope",
+                    "isRequired" : false,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+                  "accessibility"
+                ],
+                "risk" : "safe",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "مراقبة مهمة الكمبيوتر",
+                  "de" : "Computeraufgabe beobachten",
+                  "en" : "Observe computer task",
+                  "es" : "Observar tarea del ordenador",
+                  "fr" : "Observer la tâche sur le Mac",
+                  "ja" : "コンピュータタスクを確認",
+                  "ko" : "컴퓨터 작업 관찰",
+                  "pt" : "Observar tarefa no computador",
+                  "ru" : "Наблюдать за задачей",
+                  "tr" : "Bilgisayar görevini gözlemle",
+                  "zh-Hans" : "观察电脑任务",
+                  "zh-Hant" : "觀察電腦任務"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "تنفيذ خطوة من المهمة",
+                  "de" : "Aufgabenschritt ausführen",
+                  "en" : "Perform task step",
+                  "es" : "Ejecutar paso de la tarea",
+                  "fr" : "Exécuter une étape",
+                  "ja" : "タスクのステップを実行",
+                  "ko" : "작업 단계 실행",
+                  "pt" : "Executar etapa da tarefa",
+                  "ru" : "Выполнить шаг задачи",
+                  "tr" : "Görev adımını çalıştır",
+                  "zh-Hans" : "执行任务步骤",
+                  "zh-Hant" : "執行任務步驟"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-task-step",
+                "keywords" : [
+                  "computer",
+                  "task",
+                  "menu",
+                  "keyboard",
+                  "terminal",
+                  "command",
+                  "quit",
+                  "paste"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "taskID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "app",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "stepID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "operation",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "payload",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+                  "accessibility"
+                ],
+                "risk" : "safe",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "تنفيذ خطوة من المهمة",
+                  "de" : "Aufgabenschritt ausführen",
+                  "en" : "Perform task step",
+                  "es" : "Ejecutar paso de la tarea",
+                  "fr" : "Exécuter une étape",
+                  "ja" : "タスクのステップを実行",
+                  "ko" : "작업 단계 실행",
+                  "pt" : "Executar etapa da tarefa",
+                  "ru" : "Выполнить шаг задачи",
+                  "tr" : "Görev adımını çalıştır",
+                  "zh-Hans" : "执行任务步骤",
+                  "zh-Hant" : "執行任務步驟"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "إنهاء مهمة الكمبيوتر",
+                  "de" : "Computeraufgabe beenden",
+                  "en" : "End computer task",
+                  "es" : "Finalizar tarea del ordenador",
+                  "fr" : "Terminer la tâche sur le Mac",
+                  "ja" : "コンピュータタスクを終了",
+                  "ko" : "컴퓨터 작업 종료",
+                  "pt" : "Terminar tarefa no computador",
+                  "ru" : "Завершить задачу",
+                  "tr" : "Bilgisayar görevini bitir",
+                  "zh-Hans" : "结束电脑任务",
+                  "zh-Hant" : "結束電腦任務"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-task-finish",
+                "keywords" : [
+                  "computer",
+                  "task",
+                  "menu",
+                  "keyboard",
+                  "terminal",
+                  "command",
+                  "quit",
+                  "paste"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "taskID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "outcome",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+
+                ],
+                "risk" : "safe",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "إنهاء مهمة الكمبيوتر",
+                  "de" : "Computeraufgabe beenden",
+                  "en" : "End computer task",
+                  "es" : "Finalizar tarea del ordenador",
+                  "fr" : "Terminer la tâche sur le Mac",
+                  "ja" : "コンピュータタスクを終了",
+                  "ko" : "컴퓨터 작업 종료",
+                  "pt" : "Terminar tarefa no computador",
+                  "ru" : "Завершить задачу",
+                  "tr" : "Bilgisayar görevini bitir",
+                  "zh-Hans" : "结束电脑任务",
+                  "zh-Hant" : "結束電腦任務"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "تشغيل أمر",
+                  "de" : "Befehl ausführen",
+                  "en" : "Run command",
+                  "es" : "Ejecutar comando",
+                  "fr" : "Exécuter une commande",
+                  "ja" : "コマンドを実行",
+                  "ko" : "명령 실행",
+                  "pt" : "Executar comando",
+                  "ru" : "Выполнить команду",
+                  "tr" : "Komut çalıştır",
+                  "zh-Hans" : "运行命令",
+                  "zh-Hant" : "執行命令"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-command-start",
+                "keywords" : [
+                  "computer",
+                  "task",
+                  "menu",
+                  "keyboard",
+                  "terminal",
+                  "command",
+                  "quit",
+                  "paste"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "command",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "directory",
+                    "isRequired" : false,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  },
+                  {
+                    "id" : "timeout",
+                    "isRequired" : false,
+                    "kind" : "integer",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+
+                ],
+                "risk" : "confirmationRequired",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "تشغيل أمر",
+                  "de" : "Befehl ausführen",
+                  "en" : "Run command",
+                  "es" : "Ejecutar comando",
+                  "fr" : "Exécuter une commande",
+                  "ja" : "コマンドを実行",
+                  "ko" : "명령 실행",
+                  "pt" : "Executar comando",
+                  "ru" : "Выполнить команду",
+                  "tr" : "Komut çalıştır",
+                  "zh-Hans" : "运行命令",
+                  "zh-Hant" : "執行命令"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "عرض نتيجة الأمر",
+                  "de" : "Befehlsergebnis lesen",
+                  "en" : "Read command result",
+                  "es" : "Ver resultado del comando",
+                  "fr" : "Lire le résultat de la commande",
+                  "ja" : "コマンド結果を確認",
+                  "ko" : "명령 결과 확인",
+                  "pt" : "Ver resultado do comando",
+                  "ru" : "Посмотреть результат команды",
+                  "tr" : "Komut sonucunu oku",
+                  "zh-Hans" : "查看命令结果",
+                  "zh-Hant" : "檢視命令結果"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-command-status",
+                "keywords" : [
+                  "computer",
+                  "task",
+                  "menu",
+                  "keyboard",
+                  "terminal",
+                  "command",
+                  "quit",
+                  "paste"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "commandID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+
+                ],
+                "risk" : "safe",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "عرض نتيجة الأمر",
+                  "de" : "Befehlsergebnis lesen",
+                  "en" : "Read command result",
+                  "es" : "Ver resultado del comando",
+                  "fr" : "Lire le résultat de la commande",
+                  "ja" : "コマンド結果を確認",
+                  "ko" : "명령 결과 확인",
+                  "pt" : "Ver resultado do comando",
+                  "ru" : "Посмотреть результат команды",
+                  "tr" : "Komut sonucunu oku",
+                  "zh-Hans" : "查看命令结果",
+                  "zh-Hant" : "檢視命令結果"
+                }
+              },
+              {
+                "automaticEligible" : false,
+                "description" : {
+                  "ar" : "إيقاف الأمر",
+                  "de" : "Befehl stoppen",
+                  "en" : "Stop command",
+                  "es" : "Detener comando",
+                  "fr" : "Arrêter la commande",
+                  "ja" : "コマンドを停止",
+                  "ko" : "명령 중지",
+                  "pt" : "Parar comando",
+                  "ru" : "Остановить команду",
+                  "tr" : "Komutu durdur",
+                  "zh-Hans" : "停止命令",
+                  "zh-Hant" : "停止命令"
+                },
+                "externalInvocation" : "unavailable",
+                "id" : "computer-command-cancel",
+                "keywords" : [
+                  "computer",
+                  "task",
+                  "menu",
+                  "keyboard",
+                  "terminal",
+                  "command",
+                  "quit",
+                  "paste"
+                ],
+                "parameters" : [
+                  {
+                    "id" : "commandID",
+                    "isRequired" : true,
+                    "kind" : "string",
+                    "portability" : "localOnly",
+                    "privacy" : "sensitive"
+                  }
+                ],
+                "permissionIDs" : [
+
+                ],
+                "risk" : "safe",
+                "surfaces" : [
+                  "manual"
+                ],
+                "systemImage" : "cursorarrow",
+                "title" : {
+                  "ar" : "إيقاف الأمر",
+                  "de" : "Befehl stoppen",
+                  "en" : "Stop command",
+                  "es" : "Detener comando",
+                  "fr" : "Arrêter la commande",
+                  "ja" : "コマンドを停止",
+                  "ko" : "명령 중지",
+                  "pt" : "Parar comando",
+                  "ru" : "Остановить команду",
+                  "tr" : "Komutu durdur",
+                  "zh-Hans" : "停止命令",
+                  "zh-Hant" : "停止命令"
+                }
               }
             ]
           }
@@ -27567,51 +29157,87 @@
         "localizedSynonyms" : {
           "ar" : [
             "المساعد الصوتي",
-            "التحكم الصوتي"
+            "التحكم الصوتي",
+            "بدء مهمة على الكمبيوتر",
+            "مراقبة مهمة الكمبيوتر",
+            "تشغيل أمر"
           ],
           "de" : [
             "Sprachassistent",
-            "Sprachsteuerung"
+            "Sprachsteuerung",
+            "Computeraufgabe starten",
+            "Computeraufgabe beobachten",
+            "Befehl ausführen"
           ],
           "en" : [
             "Voice Assistant",
-            "Voice Control"
+            "Voice Control",
+            "Start computer task",
+            "Observe computer task",
+            "Run command"
           ],
           "es" : [
             "Asistente de voz",
-            "Control por voz"
+            "Control por voz",
+            "Iniciar tarea en el ordenador",
+            "Observar tarea del ordenador",
+            "Ejecutar comando"
           ],
           "fr" : [
             "Assistant vocal",
-            "Commande vocale"
+            "Commande vocale",
+            "Démarrer une tâche sur le Mac",
+            "Observer la tâche sur le Mac",
+            "Exécuter une commande"
           ],
           "ja" : [
             "音声アシスタント",
-            "音声コントロール"
+            "音声コントロール",
+            "コンピュータタスクを開始",
+            "コンピュータタスクを確認",
+            "コマンドを実行"
           ],
           "ko" : [
             "음성 도우미",
-            "음성 제어"
+            "음성 제어",
+            "컴퓨터 작업 시작",
+            "컴퓨터 작업 관찰",
+            "명령 실행"
           ],
           "pt" : [
             "Assistente de voz",
-            "Controle por voz"
+            "Controle por voz",
+            "Iniciar tarefa no computador",
+            "Observar tarefa no computador",
+            "Executar comando"
           ],
           "ru" : [
             "Голосовой помощник",
-            "Голосовое управление"
+            "Голосовое управление",
+            "Начать задачу на компьютере",
+            "Наблюдать за задачей",
+            "Выполнить команду"
           ],
           "tr" : [
             "Sesli Asistan",
-            "Sesle kontrol"
+            "Sesle kontrol",
+            "Bilgisayar görevi başlat",
+            "Bilgisayar görevini gözlemle",
+            "Komut çalıştır"
           ],
           "zh-Hans" : [
             "语音助手",
-            "语音控制"
+            "语音控制",
+            "执行电脑任务",
+            "观察电脑任务",
+            "运行命令"
           ],
           "zh-Hant" : [
             "語音助手",
-            "語音控制"
+            "語音控制",
+            "執行電腦任務",
+            "觀察電腦任務",
+            "執行命令"
           ]
         },
         "relatedPluginIDs" : [
@@ -27689,14 +29315,15 @@
           "summary" : "透過語音對話控制已啟用的 MacTools 功能"
         }
       },
-      "minimumHostVersion" : "2.2.0",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "f326606841f99387ba35cf24ab9a9c25afc462257b462721c6e0b2248ad37361",
-        "size" : 1707267,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/voice-control.mactoolsplugin.zip"
+        "sha256" : "eae3d96afc9b75ac851ad0f8ea520e8db01857710e3b900ed2411cae1313623d",
+        "size" : 23230453,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/voice-control.mactoolsplugin.zip"
       },
       "permissions" : [
-        "microphone"
+        "microphone",
+        "accessibility"
       ],
       "pluginKitVersion" : 7,
       "preferencesBackup" : {
@@ -27751,16 +29378,23 @@
         "supportURL" : "https://github.com/mactools-app/MacTools/issues"
       },
       "privacy" : {
-        "allowsUserConfiguredDomains" : false,
+        "allowsUserConfiguredDomains" : true,
         "dataObserved" : [
           "microphone-audio",
           "conversation-transcript",
           "plugin-command-metadata",
-          "requested-plugin-state"
+          "requested-plugin-state",
+          "requested-app-accessibility-content",
+          "requested-clipboard-text",
+          "requested-app-menus",
+          "requested-shell-command",
+          "command-output"
         ],
         "dataPersisted" : [
           "api-key-in-local-keychain",
-          "excluded-plugin-ids"
+          "excluded-plugin-ids",
+          "computer-interaction-enabled",
+          "app-reading-consent"
         ],
         "diagnosticExportsContainUserData" : false,
         "networkDomains" : [
@@ -27788,7 +29422,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -27805,7 +29439,8 @@
         ],
         "minimumMacOSVersion" : "14.0",
         "permissionIDs" : [
-          "microphone"
+          "microphone",
+          "accessibility"
         ],
         "requiresRelaunch" : false,
         "setupComplexity" : "simple"
@@ -27849,7 +29484,7 @@
         ]
       },
       "summary" : "通过语音对话控制已启用的 MacTools 功能",
-      "version" : "0.1.0"
+      "version" : "0.1.1"
     },
     {
       "actions" : {
@@ -30540,9 +32175,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "24dac3a0c06168139c0304eb1ddb5abf9883d3d4f2bb847b1a149e8e41b7fd9d",
-        "size" : 1132137,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/window-layouts.mactoolsplugin.zip"
+        "sha256" : "4ce9d59cd55cfecb61021c7fa9920960e5a431177064bb880e94690dfe3cd9ce",
+        "size" : 1132144,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/window-layouts.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -30631,7 +32266,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -30692,7 +32327,7 @@
         ]
       },
       "summary" : "移动聚焦窗口并调整其大小",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -31015,11 +32650,11 @@
           "summary" : "用可設定快速鍵快速切換正在執行的視窗"
         }
       },
-      "minimumHostVersion" : "2.0.1",
+      "minimumHostVersion" : "2.2.5",
       "package" : {
-        "sha256" : "4a73ec069e856babcc0ccd9325cba9e61f14a328b21ece8f0cd36483d23146ae",
-        "size" : 1609034,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/window-switcher.mactoolsplugin.zip"
+        "sha256" : "a6e84e940a7ed2b1d79cb8aa50871fd36030759c6be0ac0a43a7bbf287a8b859",
+        "size" : 1654319,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/window-switcher.mactoolsplugin.zip"
       },
       "permissions" : [
         "accessibility"
@@ -31110,7 +32745,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -31189,7 +32824,7 @@
         }
       },
       "summary" : "用可配置快捷键快速切换正在运行的窗口",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "actions" : {
@@ -31426,9 +33061,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "e479056adcc2a8499ea9e3f1bc3d40af9810964d711a95e83ba0ac884f724e60",
-        "size" : 557868,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/xcode-clean.mactoolsplugin.zip"
+        "sha256" : "e40ab2eaab98e0b72c2d173e610e934e01c77f090fc508fdc1b32c0e1b75aca7",
+        "size" : 557874,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/xcode-clean.mactoolsplugin.zip"
       },
       "permissions" : [
 
@@ -31517,7 +33152,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -31548,7 +33183,7 @@
         ]
       },
       "summary" : "分类清理 Xcode DerivedData、设备支持、归档与缓存",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     },
     {
       "capabilities" : {
@@ -31727,9 +33362,9 @@
       },
       "minimumHostVersion" : "2.0.1",
       "package" : {
-        "sha256" : "53b4499a8973d21621b379a039c34ef561d8ebb83f03feb9e4848e7f446d2394",
-        "size" : 508135,
-        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.0/zsh-config.mactoolsplugin.zip"
+        "sha256" : "25bd4e45847b10f078fb0b64316b8bc1c546a07599d7a3e0afaedeec2a7d7ba6",
+        "size" : 508142,
+        "url" : "https://github.com/mactools-app/MacTools/releases/download/plugins-2.2.5/zsh-config.mactoolsplugin.zip"
       },
       "permissions" : [
         "automation"
@@ -31833,7 +33468,7 @@
         ]
       },
       "releaseChannel" : null,
-      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.0",
+      "releaseNotesURL" : "https://github.com/mactools-app/MacTools/releases/tag/plugins-2.2.5",
       "requirements" : {
         "applications" : [
 
@@ -31864,7 +33499,7 @@
         ]
       },
       "summary" : "快速编辑 ~/.zshrc 等 zsh 配置文件，支持内联编辑和常用片段快速插入",
-      "version" : "2.2.0"
+      "version" : "2.2.1"
     }
   ],
   "revoked" : [
@@ -31873,6 +33508,6 @@
   "schemaVersion" : 3,
   "signature" : {
     "algorithm" : "ed25519",
-    "value" : "e2knbZnwtuJHFu46Ktv4Ry/kebdflKFxYz3jvxKwvh0Q6PTNDH1LfZxHGlNlsgTElkBu2oOlQMJxHcQvEu9eCw=="
+    "value" : "W/58QP2IFfndgaJkf5m8tNxMWxv8FPIf4lIpnh/HVK2oMVd06WcyuTCDQfkkzfbSheF1p131uBT1fklTPWDLCw=="
   }
 }

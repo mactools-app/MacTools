@@ -229,9 +229,7 @@ private struct ContainerIndicatorDetailView: View {
     }
 
     private func statusBadge(_ container: ContainerInstance) -> some View {
-        let text = container.isRunning
-            ? localization.string("panel.status.running", defaultValue: "运行中")
-            : localization.string("panel.status.stopped", defaultValue: "已停止")
+        let text = container.runtimeStatus.localizedTitle(using: localization)
         let color = container.isRunning ? Color(nsColor: .systemGreen) : Color.secondary
         return Text(text)
             .font(.caption.weight(.semibold))
@@ -248,9 +246,7 @@ private struct ContainerIndicatorDetailView: View {
         Section {
             field(
                 localization.string("detail.field.status", defaultValue: "状态"),
-                container.isRunning
-                    ? localization.string("panel.status.running", defaultValue: "运行中")
-                    : localization.string("panel.status.stopped", defaultValue: "已停止")
+                container.runtimeStatus.localizedTitle(using: localization)
             )
             field(
                 localization.string("detail.field.containerID", defaultValue: "容器 ID"),

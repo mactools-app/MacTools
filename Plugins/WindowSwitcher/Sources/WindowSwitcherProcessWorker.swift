@@ -20,6 +20,7 @@ struct WindowSwitcherScan: Sendable {
     var focusedID: String?
     var unavailable: Bool
     var windowListReadSucceeded = true
+    var reportedFocusedWindow = false
     var windowListReadAt: ContinuousClock.Instant? = nil
 }
 
@@ -187,6 +188,7 @@ final class WindowSwitcherProcessWorker: @unchecked Sendable {
         let focused = uptime() < deadline ? copyElement(app, kAXFocusedWindowAttribute) : nil
         let focusedID = focused.flatMap { element in records.first { CFEqual($0.element, element) }?.id }
         return WindowSwitcherScan(windows: records, focusedID: focusedID, unavailable: metadataFailed || didRead < count,
+                                  reportedFocusedWindow: focused != nil,
                                   windowListReadAt: windowListReadAt)
     }
 

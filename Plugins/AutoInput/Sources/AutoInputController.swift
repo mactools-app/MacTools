@@ -971,7 +971,7 @@ final class AutoInputController: ObservableObject {
 
     private func handleAccessibilityInvalidated() {
         isAccessibilityGranted = false
-        hudPresenter.dismiss()
+        stopFocusMonitoring()
         hudTriggerPolicy.reset(currentSourceID: sourceController.currentSourceID)
         hudFrequencyPolicy.reset()
         reconcileActiveServices()
