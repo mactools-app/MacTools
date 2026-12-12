@@ -3058,11 +3058,18 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    // The panel can stay open while the user switches apps. Choose the target
+    // when they request a paste, before any asynchronous preparation.
+    private var pasteTarget: NSRunningApplication? {
+        if let app = NSWorkspace.shared.frontmostApplication, app != .current { return app }
+        return previousApplicationState.application
+    }
+
     private func pasteCombinedItems(ids: [UUID]) {
         guard model.canPasteCurrentResults else { return }
         guard !ids.isEmpty else { return }
         guard let token = actionState.beginAction() else { return }
-        let previousApplication = previousApplicationState.application
+        let previousApplication = pasteTarget
         itemActionTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.finishItemAction(token) }
@@ -3084,20 +3091,11 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
                 return
             }
             let preparedClipboardVersion = self.historyController.currentPasteboardVersion
-            previousApplication.activate(options: [])
-            let activationDeadline = ProcessInfo.processInfo.systemUptime + 0.4
-            while !previousApplication.isActive,
-                  ProcessInfo.processInfo.systemUptime < activationDeadline {
-                try? await Task.sleep(nanoseconds: 20_000_000)
-            }
-            guard !Task.isCancelled,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier
-                    == previousApplication.processIdentifier,
-                  await self.pasteCommandSender.sendPasteCommand(
-                      to: previousApplication.processIdentifier,
-                      expectedPasteboardVersion: preparedClipboardVersion,
-                      currentPasteboardVersion: { self.historyController.currentPasteboardVersion }
-                  ) else {
+            let destination = ClipboardPasteDestination(processIdentifier: previousApplication.processIdentifier)
+            guard await destination.restoreIfNeeded(activate: { previousApplication.activate(options: []) }),
+                  await self.pasteCommandSender.sendPasteCommand(to: destination, beforeSending: {
+                      self.historyController.currentPasteboardVersion == preparedClipboardVersion
+                  }) else {
                 NSSound.beep()
                 return
             }
@@ -3595,7 +3593,8 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         }
         guard let token = actionState.beginAction() else { return }
         let originalVersion = historyController.currentPasteboardVersion
-        let previousApplication = previousApplicationState.consume()
+        let previousApplication = pasteTarget
+        _ = previousApplicationState.consume()
         let destination = ClipboardPasteDestination(
             processIdentifier: previousApplication?.processIdentifier ?? ProcessInfo.processInfo.processIdentifier
         )
@@ -3623,11 +3622,14 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
             self.onManualClipboardWrite()
             // The selected clip remains available for manual paste without Accessibility.
             if previousApplication != nil {
-                let sent = await self.pasteCommandSender.sendPasteCommand(to: destination.processIdentifier) {
-                    destination.isCurrent && self.historyController.currentPasteboardVersion == writtenVersion
+                let sent = await self.pasteCommandSender.sendPasteCommand(to: destination) {
+                    self.historyController.currentPasteboardVersion == writtenVersion
                 }
                 guard !Task.isCancelled else { return }
-                if !sent { NSSound.beep() }
+                guard sent else {
+                    NSSound.beep()
+                    return
+                }
             }
             self.historyController.recordSuccessfulUse(id: id)
         }
@@ -3660,7 +3662,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
     private func pasteSavedItem(id: UUID, asPlainText: Bool) {
         guard model.canPasteCurrentResults else { return }
         guard let token = actionState.beginAction() else { return }
-        let previousApplication = previousApplicationState.application
+        let previousApplication = pasteTarget
         itemActionTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.finishItemAction(token) }
@@ -3676,22 +3678,15 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
                 return
             }
             self.onManualClipboardWrite()
-            previousApplication.activate(options: [])
+            let destination = ClipboardPasteDestination(processIdentifier: previousApplication.processIdentifier)
             let preparedClipboardVersion = preparedCopy.pasteboardVersion
             let expansion = preparedCopy.expansion
             var cursorAccess: SystemClipboardSnippetPasteCursorAccess?
             var cursorContext: ClipboardSnippetPasteCursorContext?
             defer { cursorAccess?.stop() }
-            let activationDeadline = ProcessInfo.processInfo.systemUptime + 0.4
-            while !previousApplication.isActive,
-                  ProcessInfo.processInfo.systemUptime < activationDeadline {
-                try? await Task.sleep(nanoseconds: 20_000_000)
-            }
-            guard !Task.isCancelled,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier
-                    == previousApplication.processIdentifier,
+            guard await destination.restoreIfNeeded(activate: { previousApplication.activate(options: []) }),
                   await pasteCommandSender.sendPasteCommand(
-                      to: previousApplication.processIdentifier,
+                      to: destination,
                       beforeSending: {
                           guard self.historyController.currentPasteboardVersion == preparedClipboardVersion else { return false }
                           if let offset = expansion.cursorUTF16OffsetFromEnd, offset > 0,

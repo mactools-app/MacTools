@@ -281,7 +281,6 @@ final class ClipboardHistoryPlugin:
     private let accessibilityTrusted: () -> Bool
     private let accessibilityRequester: (Bool) -> Bool
     private let frontmostProcessIdentifier: () -> pid_t?
-    private let pasteInputCount: () -> UInt32
     private let sequentialPasteStabilizationDelay: Duration
     private let snippetPasteboardReader: ClipboardPasteboardReaderProcess
     private lazy var keywordExpander = ClipboardSnippetKeywordExpander(
@@ -456,7 +455,6 @@ final class ClipboardHistoryPlugin:
         frontmostProcessIdentifier: @escaping () -> pid_t? = {
             NSWorkspace.shared.frontmostApplication?.processIdentifier
         },
-        pasteInputCount: @escaping () -> UInt32 = ClipboardPasteDestination.systemInputCount,
         sequentialPasteStabilizationDelay: Duration = .milliseconds(120),
         snippetPasteboardReader: ClipboardPasteboardReaderProcess? = nil,
         sequentialPasteStore: (any ClipboardSequentialPasteSessionPersisting)? = nil,
@@ -544,7 +542,6 @@ final class ClipboardHistoryPlugin:
         self.accessibilityTrusted = accessibilityTrusted
         self.accessibilityRequester = accessibilityRequester
         self.frontmostProcessIdentifier = frontmostProcessIdentifier
-        self.pasteInputCount = pasteInputCount
         self.sequentialPasteStabilizationDelay = sequentialPasteStabilizationDelay
         self.snippetPasteboardReader = resolvedSnippetPasteboardReader
         self.controller = ClipboardHistoryController(
@@ -1467,8 +1464,7 @@ final class ClipboardHistoryPlugin:
             let destination = frontmostProcessIdentifier().map {
                 ClipboardPasteDestination(
                     processIdentifier: $0,
-                    frontmostProcessIdentifier: frontmostProcessIdentifier,
-                    inputCount: pasteInputCount
+                    frontmostProcessIdentifier: frontmostProcessIdentifier
                 )
             }
             let generation = itemShortcutLifecycleGeneration
@@ -1795,8 +1791,8 @@ final class ClipboardHistoryPlugin:
             ) })
             return
         }
-        guard await pasteCommandSender.sendPasteCommand(to: destination.processIdentifier, beforeSending: {
-            generation == self.itemShortcutLifecycleGeneration && destination.isCurrent
+        guard await pasteCommandSender.sendPasteCommand(to: destination, beforeSending: {
+            generation == self.itemShortcutLifecycleGeneration
                 && self.controller.currentPasteboardVersion == preparedClipboardVersion
         }) else {
             guard generation == itemShortcutLifecycleGeneration else { return }

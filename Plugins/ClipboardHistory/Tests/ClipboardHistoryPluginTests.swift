@@ -958,7 +958,6 @@ final class ClipboardHistoryPluginTests: XCTestCase {
             accessibilityTrusted: accessibilityTrusted,
             accessibilityRequester: accessibilityRequester,
             frontmostProcessIdentifier: frontmostProcessIdentifier,
-            pasteInputCount: { 0 },
             sequentialPasteStabilizationDelay: sequentialPasteStabilizationDelay,
             snippetPasteboardReader: snippetPasteboardReader,
             sequentialPasteStore: ClipboardSequentialPasteMemoryStore(

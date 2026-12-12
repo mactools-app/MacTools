@@ -6,13 +6,11 @@ import XCTest
 @MainActor
 final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
 
-    func testPasteRestoresOnlyHostOwnedFocusAndCancelsOnNewInput() async {
+    func testPasteRestoresOnlyHostOwnedFocus() async {
         var frontmost = ProcessInfo.processInfo.processIdentifier
-        var presses: UInt32 = 0
         let destination = ClipboardPasteDestination(
             processIdentifier: 42,
-            frontmostProcessIdentifier: { frontmost },
-            inputCount: { presses }
+            frontmostProcessIdentifier: { frontmost }
         )
         let restored = await destination.restoreIfNeeded {
             frontmost = 42
@@ -30,28 +28,25 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
             return false
         }
         XCTAssertFalse(switched)
-        frontmost = 42
-        presses += 1
         XCTAssertFalse(destination.isCurrent)
     }
 
-    func testPasteWaitsForShiftReleaseAndCancelsOnClick() async {
-        for clicked in [false, true] {
+    func testPasteWaitsForShiftReleaseAndCancelsOnAppSwitch() async {
+        for switchedApp in [false, true] {
             var shiftHeld = true
-            var clicks: UInt32 = 0
+            var isFrontmost = true
             let ready = await SystemClipboardPasteCommandSender.waitForModifierRelease(
-                isFrontmost: { true },
+                isFrontmost: { isFrontmost },
                 flags: {
                     if shiftHeld {
                         shiftHeld = false
                         return .maskShift
                     }
-                    if clicked { clicks += 1 }
+                    isFrontmost = !switchedApp
                     return []
-                },
-                pointerPresses: { clicks }
+                }
             )
-            XCTAssertEqual(ready, !clicked)
+            XCTAssertEqual(ready, !switchedApp)
         }
     }
 

@@ -66,14 +66,10 @@ protocol ClipboardPasteCommandSending {
 }
 
 extension ClipboardPasteCommandSending {
-    func sendPasteCommand(
-        to processIdentifier: pid_t,
-        expectedPasteboardVersion: Int,
-        currentPasteboardVersion: () -> Int
-    ) async -> Bool {
-        await sendPasteCommand(to: processIdentifier, beforeSending: {
-            !Task.isCancelled && currentPasteboardVersion() == expectedPasteboardVersion
-        })
+    func sendPasteCommand(to destination: ClipboardPasteDestination, beforeSending: () -> Bool) async -> Bool {
+        await sendPasteCommand(to: destination.processIdentifier) {
+            beforeSending() && destination.isCurrent
+        }
     }
 }
 
@@ -130,51 +126,34 @@ struct SystemClipboardCopyCommandSender: ClipboardCopyCommandSending {
     }
 }
 
-/// Check the target app and intervening clicks or keystrokes without querying the
-/// destination's accessibility tree on the paste path.
+/// Keep the target app fixed while letting it paste into its currently focused field.
 @MainActor
 struct ClipboardPasteDestination {
     let processIdentifier: pid_t
     private let frontmostProcessIdentifier: () -> pid_t?
-    private let inputCount: () -> UInt32
-    private let initialInput: UInt32
 
     init(
         processIdentifier: pid_t,
         frontmostProcessIdentifier: @escaping () -> pid_t? = {
             NSWorkspace.shared.frontmostApplication?.processIdentifier
-        },
-        inputCount: @escaping () -> UInt32 = ClipboardPasteDestination.systemInputCount
+        }
     ) {
         self.processIdentifier = processIdentifier
         self.frontmostProcessIdentifier = frontmostProcessIdentifier
-        self.inputCount = inputCount
-        initialInput = inputCount()
-    }
-
-    nonisolated static func systemInputCount() -> UInt32 {
-        pointerPresses &+ CGEventSource.counterForEventType(.hidSystemState, eventType: .keyDown)
-    }
-
-    nonisolated static var pointerPresses: UInt32 {
-        CGEventSource.counterForEventType(.hidSystemState, eventType: .leftMouseDown)
-            &+ CGEventSource.counterForEventType(.hidSystemState, eventType: .rightMouseDown)
-            &+ CGEventSource.counterForEventType(.hidSystemState, eventType: .otherMouseDown)
     }
 
     var isCurrent: Bool {
-        !Task.isCancelled && frontmostProcessIdentifier() == processIdentifier && inputCount() == initialInput
+        !Task.isCancelled && frontmostProcessIdentifier() == processIdentifier
     }
 
     func restoreIfNeeded(activate: () -> Bool) async -> Bool {
         if isCurrent { return true }
         // Only hand focus back if MacTools took it. Never activate over another app.
         let host = ProcessInfo.processInfo.processIdentifier
-        guard !Task.isCancelled, inputCount() == initialInput,
-              frontmostProcessIdentifier() == host, activate() else { return false }
+        guard !Task.isCancelled, frontmostProcessIdentifier() == host, activate() else { return false }
 
         let deadline = ContinuousClock.now + .milliseconds(400)
-        while !Task.isCancelled, inputCount() == initialInput, ContinuousClock.now < deadline {
+        while !Task.isCancelled, ContinuousClock.now < deadline {
             let current = frontmostProcessIdentifier()
             if current == processIdentifier { return true }
             guard current == host else { return false }
@@ -222,20 +201,14 @@ struct SystemClipboardPasteCommandSender: ClipboardPasteCommandSending {
 
     static func waitForModifierRelease(
         isFrontmost: () -> Bool,
-        flags: () -> CGEventFlags = { CGEventSource.flagsState(.combinedSessionState) },
-        pointerPresses: () -> UInt32 = { ClipboardPasteDestination.pointerPresses }
+        flags: () -> CGEventFlags = { CGEventSource.flagsState(.combinedSessionState) }
     ) async -> Bool {
-        guard !flags().intersection(trackedModifiers).isEmpty else { return !Task.isCancelled && isFrontmost() }
-
-        // Other paste shortcuts can queue keystrokes while a modifier is held.
-        // A click during the wait still cancels delivery.
         let deadline = ContinuousClock.now + .seconds(2)
-        let clicks = pointerPresses()
-        repeat {
+        while !flags().intersection(trackedModifiers).isEmpty {
             guard !Task.isCancelled, isFrontmost(), ContinuousClock.now < deadline else { return false }
             do { try await Task.sleep(for: .milliseconds(8)) } catch { return false }
-        } while !flags().intersection(trackedModifiers).isEmpty
-        return !Task.isCancelled && isFrontmost() && pointerPresses() == clicks
+        }
+        return !Task.isCancelled && isFrontmost()
     }
 }
 
