@@ -209,7 +209,7 @@ final class ClipboardHistoryControllerTests: XCTestCase {
             ClipboardStoredPasteboardItem(representations: [
                 ClipboardStoredRepresentation(
                     typeIdentifier: ClipboardRepresentationType.plainText,
-                    data: Data("Formatted note".utf8)
+                    data: Data("Native fallback".utf8)
                 ),
                 ClipboardStoredRepresentation(
                     typeIdentifier: ClipboardRepresentationType.rtf,
@@ -226,12 +226,71 @@ final class ClipboardHistoryControllerTests: XCTestCase {
 
         let item = try XCTUnwrap(fixture.controller.items.first)
         XCTAssertEqual(item.payload, payload)
-        XCTAssertEqual(item.text, "Formatted note")
+        XCTAssertEqual(item.text, "Native fallback")
         XCTAssertEqual(item.kind, .richText)
         let didCopy = await fixture.controller.copyItem(id: item.id)
         XCTAssertTrue(didCopy)
         XCTAssertEqual(fixture.pasteboard.lastWrittenPayload, payload)
+        let version = await fixture.controller.writeItemForPaste(id: item.id, asPlainText: true, canWrite: { true })
+        XCTAssertEqual(version, fixture.pasteboard.changeCount)
+        XCTAssertEqual(fixture.pasteboard.lastWrittenPayload, .plainText("Formatted note"))
         fixture.controller.stop()
+    }
+
+    func testCopyRevalidatesOwnershipAfterPreparingPasteboardObjects() async {
+        let original = item(text: "original", pinned: false)
+        let fixture = makeFixture(initialItems: [original])
+        fixture.controller.start()
+        defer { fixture.controller.stop() }
+        await waitUntilLoaded(fixture.controller)
+        let board = fixture.pasteboard
+        let expected = board.changeCount
+        board.beforeCommit = { board.simulateCopy("newer") }
+        let written = await fixture.controller.writeItemForPaste(id: original.id, asPlainText: false) {
+            board.changeCount == expected
+        }
+        XCTAssertNil(written)
+        XCTAssertEqual(board.text, "newer")
+        XCTAssertNil(board.lastWrittenPayload)
+        let result = await fixture.controller.rewriteCurrentClipboardAsPlainText(
+            expectedChangeCount: expected, canWrite: { true }
+        )
+        XCTAssertEqual(result, .interrupted)
+    }
+
+    func testCopyRevalidatesRecognizedTextWhenPastingAnImage() async throws {
+        struct Recognizer: ClipboardImageTextRecognizing {
+            func recognizeText(in payload: ClipboardHistoryPayload) async -> String? { "recognized" }
+        }
+        let payload = ClipboardHistoryPayload(pasteboardItems: [
+            .init(representations: [.init(typeIdentifier: ClipboardRepresentationType.png, data: Data([1]))])
+        ])
+        let image = ClipboardHistoryItem(
+            id: UUID(), payload: payload, capturedAt: Date(), sourceApplication: nil, isPinned: false, lastUsedAt: nil
+        )
+        let attempted = DispatchGroup()
+        attempted.enter()
+        image.configurePayloadLoader({
+            attempted.leave()
+            throw CocoaError(.fileReadUnknown)
+        }, discardCachedPayload: true)
+        let fixture = makeFixture(initialItems: [image], imageTextRecognizer: Recognizer())
+        let controller = fixture.controller
+        controller.start()
+        defer { controller.stop() }
+        await waitUntilLoaded(controller)
+        let tried = await waitUntil { attempted.wait(timeout: .now()) == .success }
+        XCTAssertTrue(tried)
+        image.configurePayloadLoader({ payload }, discardCachedPayload: true)
+        XCTAssertFalse(controller.preparePanelPaste(id: image.id, asPlainText: true))
+        XCTAssertTrue(controller.preparePanelPaste(id: image.id, asPlainText: false))
+        let ready = await waitUntil { controller.items.first?.hasCompletedImageTextIndexing == true }
+        XCTAssertTrue(ready)
+        image.configurePayloadLoader({ throw CocoaError(.fileReadUnknown) }, discardCachedPayload: true)
+        XCTAssertTrue(controller.preparePanelPaste(id: image.id, asPlainText: true))
+        let written = await controller.writeItemForPaste(id: image.id, asPlainText: true, canWrite: { true })
+        XCTAssertNotNil(written)
+        XCTAssertEqual(fixture.pasteboard.text, "recognized")
     }
 
     func testCombinedPlainTextFailsAtomicallyWhenAnyCompletePayloadIsUnavailable() async {
@@ -746,6 +805,7 @@ private final class BlockingCountingClipboardPayloadLoader: @unchecked Sendable 
 
 @MainActor
 private final class FakeClipboardPasteboard: ClipboardPasteboardAccess {
+    var beforeCommit: (() -> Void)?
     var changeCount = 0
     var captureSourceHint: ClipboardPasteboardSourceHint?
     var requiresAsynchronousPayloadRead = false
@@ -827,6 +887,12 @@ private final class FakeClipboardPasteboard: ClipboardPasteboardAccess {
 
     func writePlainText(_ text: String) -> Bool {
         writePayload(.plainText(text))
+    }
+
+    func writePayload(_ payload: ClipboardHistoryPayload, canWrite: () -> Bool) -> Bool {
+        beforeCommit?()
+        beforeCommit = nil
+        return canWrite() && writePayload(payload)
     }
 
     func writePayload(_ payload: ClipboardHistoryPayload) -> Bool {

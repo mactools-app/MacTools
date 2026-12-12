@@ -6,6 +6,50 @@ import XCTest
 @MainActor
 final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
 
+    func testPasteRestoresOnlyHostOwnedFocus() async {
+        var frontmost = ProcessInfo.processInfo.processIdentifier
+        let destination = ClipboardPasteDestination(
+            processIdentifier: 42,
+            frontmostProcessIdentifier: { frontmost }
+        )
+        let restored = await destination.restoreIfNeeded {
+            frontmost = 42
+            return true
+        }
+        XCTAssertTrue(restored)
+        let ready = await destination.restoreIfNeeded {
+            XCTFail("Already active")
+            return false
+        }
+        XCTAssertTrue(ready)
+        frontmost = 43
+        let switched = await destination.restoreIfNeeded {
+            XCTFail("Another application is active")
+            return false
+        }
+        XCTAssertFalse(switched)
+        XCTAssertFalse(destination.isCurrent)
+    }
+
+    func testPasteWaitsForShiftReleaseAndCancelsOnAppSwitch() async {
+        for switchedApp in [false, true] {
+            var shiftHeld = true
+            var isFrontmost = true
+            let ready = await SystemClipboardPasteCommandSender.waitForModifierRelease(
+                isFrontmost: { isFrontmost },
+                flags: {
+                    if shiftHeld {
+                        shiftHeld = false
+                        return .maskShift
+                    }
+                    isFrontmost = !switchedApp
+                    return []
+                }
+            )
+            XCTAssertEqual(ready, !switchedApp)
+        }
+    }
+
     func testActionContextRejectsRemovedTargetBeforeAndAfterSearchRetargetsSelection() async throws {
         let first = item(text: "First", pinned: false)
         let second = item(text: "Second", pinned: false)

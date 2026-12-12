@@ -245,7 +245,10 @@ enum ClipboardPlainTextConversion {
             return nonempty(item.imageSearchText ?? "")
         }
 
-        let payload = try item.loadPayload()
+        return completeText(for: item, payload: try item.loadPayload())
+    }
+
+    static func completeText(for item: ClipboardHistoryItem, payload: ClipboardHistoryPayload) -> String? {
         let candidate: String
         switch item.kind {
         case .richText:
@@ -259,7 +262,7 @@ enum ClipboardPlainTextConversion {
         case .plainText, .pdf, .color, .media:
             candidate = payload.plainText ?? ""
         case .image:
-            candidate = ""
+            candidate = item.imageSearchText ?? ""
         }
         return nonempty(candidate)
     }

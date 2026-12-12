@@ -58,6 +58,7 @@ protocol ClipboardPasteboardAccess: AnyObject {
     func readCaptureAsynchronously(maximumByteCount: Int, expectedChangeCount: Int) async -> ClipboardPasteboardCaptureReadResult
     @discardableResult func writePlainText(_ text: String) -> Bool
     @discardableResult func writePayload(_ payload: ClipboardHistoryPayload) -> Bool
+    func writePayload(_ payload: ClipboardHistoryPayload, canWrite: () -> Bool) -> Bool
 }
 
 enum ClipboardPasteboardReadResult: Equatable, Sendable {
@@ -80,6 +81,10 @@ struct ClipboardPasteboardCaptureReadResult: Sendable {
 }
 
 extension ClipboardPasteboardAccess {
+    func writePayload(_ payload: ClipboardHistoryPayload, canWrite: () -> Bool) -> Bool {
+        canWrite() && writePayload(payload)
+    }
+
     var captureComplexityIsWithinLimits: Bool { true }
     var requiresAsynchronousPayloadRead: Bool { false }
     func readPlainText() -> String? { nil }
@@ -143,7 +148,8 @@ extension ClipboardPasteboardAccess {
 }
 
 enum ClipboardPlainTextRewriteResult: Equatable, Sendable {
-    case succeeded
+    case succeeded(pasteboardVersion: Int)
+    case interrupted
     case imageTextRecognitionPending
     case imageTextUnavailable
     case unavailable
@@ -341,6 +347,10 @@ final class GeneralClipboardPasteboard: ClipboardPasteboardAccess {
     }
 
     func writePayload(_ payload: ClipboardHistoryPayload) -> Bool {
+        writePayload(payload, canWrite: { true })
+    }
+
+    func writePayload(_ payload: ClipboardHistoryPayload, canWrite: () -> Bool) -> Bool {
         let destinationObjects: [any NSPasteboardWriting] = payload.pasteboardItems.compactMap { storedItem in
             if let fileURLRepresentation = storedItem.representations.first(where: {
                 $0.typeIdentifier == ClipboardRepresentationType.fileURL
@@ -390,7 +400,8 @@ final class GeneralClipboardPasteboard: ClipboardPasteboardAccess {
             }
             return wroteRepresentation ? destinationItem : nil
         }
-        guard !destinationObjects.isEmpty else { return false }
+        // Building file and rich representations can take long enough for another app to copy.
+        guard !destinationObjects.isEmpty, canWrite() else { return false }
         pasteboard.clearContents()
         return pasteboard.writeObjects(destinationObjects)
     }
@@ -1662,39 +1673,55 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
 
     /// Returns the version owned by this write, even if the caller resumes later.
     func copyItemForPaste(id: UUID, canWrite: @MainActor () -> Bool = { true }) async -> Int? {
-        guard !isMutatingItems else { return nil }
-        guard let item = items.first(where: { $0.id == id }),
-              let payload = try? await item.loadPayloadAsync() else { return nil }
-        let fileURLs = payload.fileURLs
-        if !fileURLs.isEmpty {
-            let hasUnavailableReferences = await Task.detached(priority: .userInitiated) {
-                fileURLs.contains { !FileManager.default.fileExists(atPath: $0.path) }
-            }.value
-            guard !Task.isCancelled, !hasUnavailableReferences else {
-                item.discardCachedPayloadIfReloadable()
-                return nil
-            }
+        guard let version = await writeItemForPaste(id: id, asPlainText: false, canWrite: canWrite) else { return nil }
+        recordSuccessfulUse(id: id)
+        return version
+    }
+
+    func preparePanelPaste(id: UUID, asPlainText: Bool) -> Bool {
+        guard !isMutatingItems, let item = items.first(where: { $0.id == id }) else { return false }
+        if item.kind == .image, !item.hasCompletedImageTextIndexing {
+            requestImageTextIndexing(for: item)
         }
-        guard !Task.isCancelled,
-              !isMutatingItems,
-              canWrite(),
-              let index = items.firstIndex(where: { $0.id == id }) else {
-            item.discardCachedPayloadIfReloadable()
-            return nil
-        }
-        guard pasteboard.writePayload(payload) else {
-            item.discardCachedPayloadIfReloadable()
-            return nil
-        }
+        return !asPlainText || ClipboardPlainTextConversion.isAvailable(for: item)
+    }
+
+    /// Panel pastes record usage after dispatch so publishing history cannot delay Command-V.
+    func writeItemForPaste(id: UUID, asPlainText: Bool, canWrite: @MainActor () -> Bool) async -> Int? {
+        guard !isMutatingItems, !Task.isCancelled,
+              let item = items.first(where: { $0.id == id }) else { return nil }
+        defer { item.discardCachedPayloadIfReloadable() }
+        guard let payload = await pastePayload(for: item, asPlainText: asPlainText),
+              pasteboard.writePayload(payload, canWrite: {
+                  !Task.isCancelled && !isMutatingItems && items.contains(where: { $0.id == id }) && canWrite()
+              }) else { return nil }
         let writtenVersion = pasteboard.changeCount
-        items[index].discardCachedPayloadIfReloadable()
-        currentHistoryItemPasteboardState = (
-            itemID: items[index].id,
-            changeCount: pasteboard.changeCount
-        )
-        lastSeenChangeCount = pasteboard.changeCount
-        recordItemUsage(at: index)
+        currentHistoryItemPasteboardState = asPlainText ? nil : (itemID: id, changeCount: writtenVersion)
+        lastSeenChangeCount = writtenVersion
         return writtenVersion
+    }
+
+    private func pastePayload(for item: ClipboardHistoryItem, asPlainText: Bool) async -> ClipboardHistoryPayload? {
+        if asPlainText, item.kind == .image {
+            // Recognized text is available without loading the original image.
+            return ClipboardPlainTextConversion.text(for: item).map(ClipboardHistoryPayload.plainText)
+        }
+        let payload: ClipboardHistoryPayload
+        if let cached = item.payload {
+            payload = cached
+        } else {
+            guard let loaded = try? await item.loadPayloadAsync(), !Task.isCancelled else { return nil }
+            payload = loaded
+        }
+        if asPlainText {
+            return ClipboardPlainTextConversion.completeText(for: item, payload: payload).map(ClipboardHistoryPayload.plainText)
+        }
+        let fileURLs = payload.fileURLs
+        guard !fileURLs.isEmpty else { return payload }
+        let filesExist = await Task.detached(priority: .userInitiated) {
+            fileURLs.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+        }.value
+        return filesExist ? payload : nil
     }
 
     func preparePayloadForUse(id: UUID) async -> Bool {
@@ -1724,19 +1751,6 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         guard item.kind == .image, !item.hasCompletedImageTextIndexing else { return }
         imageIndexAttemptedItemIDs.remove(item.id)
         enqueueImageTextIndexing(for: [item])
-    }
-
-    @discardableResult
-    func copyItemAsPlainText(id: UUID) -> Bool {
-        guard !isMutatingItems else { return false }
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
-        guard let text = ClipboardPlainTextConversion.text(for: items[index]) else { return false }
-        guard pasteboard.writePlainText(text) else { return false }
-        items[index].discardCachedPayloadIfReloadable()
-        currentHistoryItemPasteboardState = nil
-        lastSeenChangeCount = pasteboard.changeCount
-        recordItemUsage(at: index)
-        return true
     }
 
     @discardableResult
@@ -1810,42 +1824,39 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
     /// representations, falling back to native plain text or completed OCR from the history item
     /// captured from the same still-current pasteboard change. Clipboard reading remains
     /// independent of history loading and collection state.
-    @discardableResult
-    func rewriteCurrentClipboardAsPlainText() async -> ClipboardPlainTextRewriteResult {
-        let expectedChangeCount = pasteboard.changeCount
+    func rewriteCurrentClipboardAsPlainText(
+        expectedChangeCount: Int,
+        canWrite: () -> Bool
+    ) async -> ClipboardPlainTextRewriteResult {
+        guard pasteboard.changeCount == expectedChangeCount else { return .interrupted }
         let readResult = await pasteboard.readSemanticTextAsynchronously(
             maximumByteCount: settings.snapshot.maximumItemByteCount,
             expectedChangeCount: expectedChangeCount
         )
         guard !Task.isCancelled, pasteboard.changeCount == expectedChangeCount else {
-            return .unavailable
+            return .interrupted
         }
+        if case .changed = readResult { return .interrupted }
+        let text: String
         if case let .payload(payload) = readResult,
-           let text = ClipboardPlainTextConversion.visibleText(for: payload) {
-            guard pasteboard.writePlainText(text) else { return .unavailable }
-            currentHistoryItemPasteboardState = nil
-            lastSeenChangeCount = pasteboard.changeCount
-            return .succeeded
+           let visibleText = ClipboardPlainTextConversion.visibleText(for: payload) {
+            text = visibleText
+        } else {
+            guard let state = currentHistoryItemPasteboardState, state.changeCount == expectedChangeCount,
+                  let item = items.first(where: { $0.id == state.itemID && $0.kind == .image }) else {
+                return .unavailable
+            }
+            guard item.hasCompletedImageTextIndexing else { return .imageTextRecognitionPending }
+            guard let recognized = ClipboardPlainTextConversion.text(for: item) else { return .imageTextUnavailable }
+            item.discardCachedPayloadIfReloadable()
+            text = recognized
         }
-
-        guard let currentHistoryItemPasteboardState,
-              currentHistoryItemPasteboardState.changeCount == expectedChangeCount,
-              let item = items.first(where: {
-                  $0.id == currentHistoryItemPasteboardState.itemID && $0.kind == .image
-              }) else {
-            return .unavailable
-        }
-        guard item.hasCompletedImageTextIndexing else {
-            return .imageTextRecognitionPending
-        }
-        guard let text = ClipboardPlainTextConversion.text(for: item) else {
-            return .imageTextUnavailable
-        }
-        guard pasteboard.writePlainText(text) else { return .unavailable }
-        item.discardCachedPayloadIfReloadable()
-        self.currentHistoryItemPasteboardState = nil
+        guard pasteboard.writePayload(.plainText(text), canWrite: {
+            !Task.isCancelled && canWrite() && self.pasteboard.changeCount == expectedChangeCount
+        }) else { return .interrupted }
+        currentHistoryItemPasteboardState = nil
         lastSeenChangeCount = pasteboard.changeCount
-        return .succeeded
+        return .succeeded(pasteboardVersion: lastSeenChangeCount)
     }
 
     /// Marks a pasteboard write performed by another Clipboard domain as internal so the history
