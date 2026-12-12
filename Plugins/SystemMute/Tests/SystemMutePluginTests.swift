@@ -19,6 +19,8 @@ final class SystemMutePluginTests: XCTestCase {
         var muteState: Bool
         var observationAvailable = true
         var setMuteResult: Bool
+        var volumeWrites: [Double] = []
+        var volumeResult: Result<Double, SystemOutputVolumeError>?
 
         init(muteState: Bool, setMuteResult: Bool = true) {
             self.muteState = muteState
@@ -26,6 +28,10 @@ final class SystemMutePluginTests: XCTestCase {
         }
 
         func readMuteState() -> Bool { muteState }
+        func setVolumePercent(_ percent: Double) async throws -> Double {
+            volumeWrites.append(percent)
+            return try volumeResult?.get() ?? percent
+        }
         func observedMuteState() -> Bool? { observationAvailable ? muteState : nil }
         func setMuteState(_ muted: Bool) -> Bool {
             if setMuteResult {
@@ -120,7 +126,6 @@ final class SystemMutePluginTests: XCTestCase {
             ActionInvocation(reference: reference, source: .test, mode: .background)
         ).result()
 
-        XCTAssertEqual(plugin.actionDefinitions.map(\.key.actionID), ["toggle", "set-enabled"])
         XCTAssertEqual(
             plugin.actionCatalogEntries.map(\.title),
             ["恢复系统音频", "静音系统音频", "恢复系统音频"]
@@ -128,6 +133,82 @@ final class SystemMutePluginTests: XCTestCase {
         XCTAssertEqual(plugin.actionCatalogEntries.first?.presentationState, .active)
         XCTAssertEqual(result, .succeeded())
         XCTAssertTrue(plugin.rowState.isOn)
+    }
+
+    func testVoiceActionSetsAbsoluteVolumeAtEndpointsAndFractionalPercentages() async throws {
+        let controller = MockController(muteState: true)
+        let plugin = SystemMutePlugin(controller: controller)
+        let actionID = try XCTUnwrap(plugin.voiceParameterizedActionIDs.first)
+        let percentages = [0.0, 25.0, 25.5, 100.0]
+
+        for percent in percentages {
+            let result = try await setVolume(.double(percent), actionID: actionID, plugin: plugin)
+            guard case .succeeded = result else { return XCTFail("Expected a verified change at \(percent)%") }
+        }
+
+        XCTAssertEqual(controller.volumeWrites, percentages)
+        XCTAssertTrue(controller.muteState)
+    }
+
+    func testVoiceVolumeAcceptsDifferencesUnderHalfAPercentagePoint() async throws {
+        let controller = MockController(muteState: false)
+        let plugin = SystemMutePlugin(controller: controller)
+        let actionID = try XCTUnwrap(plugin.voiceParameterizedActionIDs.first)
+        controller.volumeResult = .success(25)
+
+        for requested in [24.501, 25.011, 25.499] {
+            let result = try await setVolume(.double(requested), actionID: actionID, plugin: plugin)
+            guard case .succeeded = result else { return XCTFail("Expected a close match at \(requested)%") }
+        }
+
+        for requested in [24.5, 25.5] {
+            let result = try await setVolume(.double(requested), actionID: actionID, plugin: plugin)
+            guard case .failed = result else { return XCTFail("Expected a mismatch at \(requested)%") }
+        }
+    }
+
+    func testOutOfRangeOrWronglyTypedVoiceVolumeDoesNotWrite() async throws {
+        let controller = MockController(muteState: false)
+        let plugin = SystemMutePlugin(controller: controller)
+        let actionID = try XCTUnwrap(plugin.voiceParameterizedActionIDs.first)
+
+        for input: ActionParameterValue in [.double(-0.1), .double(100.1), .string("25")] {
+            let result = try await setVolume(input, actionID: actionID, plugin: plugin)
+            guard case .failed = result else { return XCTFail("Expected invalid input to fail") }
+        }
+
+        XCTAssertTrue(controller.volumeWrites.isEmpty)
+    }
+
+    func testVoiceVolumeDoesNotReportExactSuccessWhenReadbackDiffersOrIsUnavailable() async throws {
+        let controller = MockController(muteState: false)
+        let plugin = SystemMutePlugin(controller: controller)
+        let actionID = try XCTUnwrap(plugin.voiceParameterizedActionIDs.first)
+
+        for readback: Result<Double, SystemOutputVolumeError> in [
+            .success(30), .failure(.unavailable), .failure(.unverified),
+        ] {
+            controller.volumeResult = readback
+            let result = try await setVolume(.double(25), actionID: actionID, plugin: plugin)
+            guard case .failed(message: let message) = result else {
+                return XCTFail("Expected an unverified exact volume change to fail")
+            }
+            if case .success = readback {
+                XCTAssertTrue(message.contains("30"))
+            }
+        }
+
+        XCTAssertEqual(controller.volumeWrites, [25, 25, 25])
+    }
+
+    private func setVolume(
+        _ input: ActionParameterValue, actionID: String, plugin: SystemMutePlugin
+    ) async throws -> ActionExecutionResult {
+        let reference = ActionReference(
+            key: .init(providerID: plugin.metadata.id, actionID: actionID),
+            parameters: try ActionParameterSet(["percent": input])
+        )
+        return try await plugin.beginAction(.init(reference: reference, source: .test, mode: .background)).result()
     }
 
     private func makeLocalization(

@@ -1,3 +1,4 @@
+import AudioToolbox
 import CoreAudio
 import Foundation
 import OSLog
@@ -19,10 +20,26 @@ private struct SystemMutePluginProvider: PluginProvider {
     }
 }
 
+private func volumeMatches(_ observed: Double, requested: Double) -> Bool {
+    // Compare at Core Audio's scalar precision so a half-point difference stays outside the limit.
+    let tolerance = 0.5
+    let lower = Float32((requested - tolerance) / 100)
+    let upper = Float32((requested + tolerance) / 100)
+    let scalar = Float32(observed / 100)
+    return lower < scalar && scalar < upper
+}
+
+enum SystemOutputVolumeError: Error {
+    case unavailable
+    case writeFailed
+    case unverified
+}
+
 protocol SystemAudioControlling {
     func readMuteState() -> Bool
     func observedMuteState() -> Bool?
     func setMuteState(_ muted: Bool) -> Bool
+    @MainActor func setVolumePercent(_ percent: Double) async throws -> Double
 }
 
 extension SystemAudioControlling {
@@ -43,6 +60,72 @@ struct CoreAudioSystemOutputController: SystemAudioControlling {
     func setMuteState(_ muted: Bool) -> Bool {
         guard let deviceID = Self.defaultOutputDeviceID() else { return false }
         return Self.applyMuteState(deviceID: deviceID, muted: muted)
+    }
+
+    @MainActor func setVolumePercent(_ percent: Double) async throws -> Double {
+        try Task.checkCancellation()
+        guard let deviceID = Self.defaultOutputDeviceID(),
+              var address = Self.writableVolumeAddress(deviceID: deviceID) else {
+            throw SystemOutputVolumeError.unavailable
+        }
+        guard Self.defaultOutputDeviceID() == deviceID else {
+            throw SystemOutputVolumeError.unverified
+        }
+
+        var scalar = Float32(percent / 100)
+        let size = UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &scalar) == noErr else {
+            throw SystemOutputVolumeError.writeFailed
+        }
+
+        // Some devices apply writes asynchronously. Read the same device without repeating the write.
+        var observed: Double?
+        for delay: Int64 in [0, 50, 150] {
+            if delay > 0 {
+                try await Task.sleep(for: .milliseconds(delay))
+            }
+            try Task.checkCancellation()
+            guard Self.defaultOutputDeviceID() == deviceID else {
+                throw SystemOutputVolumeError.unverified
+            }
+            observed = Self.readVolumePercent(deviceID: deviceID, address: &address)
+            guard Self.defaultOutputDeviceID() == deviceID else {
+                throw SystemOutputVolumeError.unverified
+            }
+            if let observed, volumeMatches(observed, requested: percent) {
+                return observed
+            }
+        }
+        guard let observed else { throw SystemOutputVolumeError.unverified }
+        return observed
+    }
+
+    private static func writableVolumeAddress(deviceID: AudioDeviceID) -> AudioObjectPropertyAddress? {
+        // Virtual main volume preserves balance on devices with separate channel controls.
+        for selector in [kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyVolumeScalar] {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var settable = DarwinBoolean(false)
+            if AudioObjectIsPropertySettable(deviceID, &address, &settable) == noErr,
+               settable.boolValue, readVolumePercent(deviceID: deviceID, address: &address) != nil {
+                return address
+            }
+        }
+        return nil
+    }
+
+    private static func readVolumePercent(
+        deviceID: AudioDeviceID,
+        address: inout AudioObjectPropertyAddress
+    ) -> Double? {
+        var scalar: Float32 = 0
+        var size = UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &scalar) == noErr,
+              size == MemoryLayout<Float32>.size, (0...1).contains(scalar) else { return nil }
+        return Double(scalar) * 100
     }
 
     private static func defaultOutputDeviceID() -> AudioDeviceID? {
@@ -116,7 +199,10 @@ final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
     private enum ActionID {
         static let setEnabled = "set-enabled"
         static let toggle = "toggle"
+        static let setVolume = "set-output-volume"
     }
+
+    private static let percentParameterID = "percent"
 
     private enum ErrorState {
         case muteFailed
@@ -226,6 +312,29 @@ final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
                 externalInvocationPolicy: .allowed,
                 capabilities: [.automatic, .background, .foregroundInteractive]
             ),
+            ActionDefinition(
+                key: ActionKey(providerID: metadata.id, actionID: ActionID.setVolume),
+                title: localization.string("action.setVolume.title", defaultValue: "设置系统输出音量"),
+                description: localization.string(
+                    "action.setVolume.description",
+                    defaultValue: "将当前音频输出的音量设为 0 到 100 之间的百分比。"
+                ),
+                keywords: [
+                    "system volume", "output volume", "speakers", "percent",
+                    "系统音量", "系統音量", "设置系统音量", "設定系統音量",
+                    "设置系统输出音量", "設定系統輸出音量",
+                ],
+                systemImage: "speaker.wave.2",
+                parameters: [
+                    .init(
+                        id: Self.percentParameterID,
+                        title: localization.string("action.setVolume.percent", defaultValue: "音量百分比"),
+                        kind: .double
+                    ),
+                ],
+                externalInvocationPolicy: .unavailable,
+                capabilities: [.foregroundInteractive, .background, .cancellable]
+            ),
         ]
     }
 
@@ -290,6 +399,12 @@ final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
             enabled = value
+        case ActionID.setVolume:
+            guard case let .double(percent)? = invocation.reference.parameters[Self.percentParameterID],
+                  (0...100).contains(percent) else {
+                return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
+            }
+            return ActionExecutionHandle { await self.applyVolume(percent) }
         default:
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
         }
@@ -317,6 +432,37 @@ final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
         ActionReference(key: ActionKey(providerID: metadata.id, actionID: ActionID.toggle))
     }
 
+    private func applyVolume(_ percent: Double) async -> ActionExecutionResult {
+        do {
+            let observed = try await controller.setVolumePercent(percent)
+            let actual = observed.formatted(.number.precision(.fractionLength(0...4)).locale(
+                PluginRuntimeLocalization.locale
+            ))
+            if volumeMatches(observed, requested: percent) {
+                return .succeeded(message: localization.format(
+                    "action.setVolume.verified", defaultValue: "系统输出音量已设为 %@%%。", actual
+                ))
+            }
+            return .failed(message: localization.format(
+                "error.volumeRounded", defaultValue: "此设备无法精确设定所请求的音量，当前为 %@%%。", actual
+            ))
+        } catch is CancellationError {
+            return .cancelled
+        } catch SystemOutputVolumeError.unavailable {
+            return .failed(message: localization.string(
+                "error.volumeUnavailable", defaultValue: "当前无法调节系统音量。"
+            ))
+        } catch SystemOutputVolumeError.unverified {
+            return .failed(message: localization.string(
+                "error.volumeUnverified", defaultValue: "无法确认当前音频输出的音量。"
+            ))
+        } catch {
+            return .failed(message: localization.string(
+                "error.volumeWriteFailed", defaultValue: "无法设置当前音频输出的音量。"
+            ))
+        }
+    }
+
     @discardableResult
     private func applyMute(_ muted: Bool) -> Bool {
         let success = controller.setMuteState(muted)
@@ -334,7 +480,9 @@ final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
 
 
 @MainActor
-extension SystemMutePlugin: PluginVoiceQueryProviding {
+extension SystemMutePlugin: PluginVoiceQueryProviding, PluginVoiceParameterizedActionProviding {
+    var voiceParameterizedActionIDs: Set<String> { [ActionID.setVolume] }
+
     var voiceQueries: [PluginVoiceQuery] {
         [.init(id: "system-output-state", title: metadata.title, description: "Fresh mute state of the default system output. Unsupported devices are reported as unavailable.")]
     }
