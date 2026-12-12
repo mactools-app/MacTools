@@ -223,12 +223,11 @@ final class StandaloneCommandPaletteState: ObservableObject {
     @Published private(set) var inputItem: ActionInputItem?
     @Published private(set) var presentationOrigin: UnifiedSearchPresentationOrigin
     @Published private(set) var resetRequestID: UInt = 0
-    @Published private(set) var quickSelectionRequest: UnifiedSearchQuickSelectionRequest?
+    let quickSelection = UnifiedSearchQuickSelection()
     @Published private(set) var localizationRevision: UInt = 0
 
     var isDismissalSuspended = false
 
-    private var nextQuickSelectionRequestID: UInt = 0
     private var pendingExecutionCancellation: (() -> Void)?
 
     init(searchModel: UnifiedSearchPaletteModel, shortcutLabel: String) {
@@ -244,7 +243,6 @@ final class StandaloneCommandPaletteState: ObservableObject {
         // Dismissal already reset the search surface for an ordinary reopen.
         if isVisible || input != nil {
             inputItem = input
-            if quickSelectionRequest != nil { quickSelectionRequest = nil }
             resetRequestID &+= 1
         }
         searchModel.beginPresentation(prepareIndex: input == nil)
@@ -256,36 +254,11 @@ final class StandaloneCommandPaletteState: ObservableObject {
         cancellation?()
         searchModel.endPresentation()
         if inputItem != nil { inputItem = nil }
-        if quickSelectionRequest != nil { quickSelectionRequest = nil }
         resetRequestID &+= 1
     }
 
     func setPendingExecutionCancellation(_ cancellation: (() -> Void)?) {
         pendingExecutionCancellation = cancellation
-    }
-
-    @discardableResult
-    func requestQuickSelection(number: Int) -> Bool {
-        guard (1...MacToolsSearchPresentation.quickSelectionLimit).contains(number) else {
-            return false
-        }
-
-        nextQuickSelectionRequestID &+= 1
-        quickSelectionRequest = UnifiedSearchQuickSelectionRequest(
-            id: nextQuickSelectionRequestID,
-            number: number
-        )
-        return true
-    }
-
-    @discardableResult
-    func consumeQuickSelectionRequest(_ request: UnifiedSearchQuickSelectionRequest) -> Bool {
-        guard quickSelectionRequest == request else {
-            return false
-        }
-
-        quickSelectionRequest = nil
-        return true
     }
 
     func refreshLocalization() {
@@ -354,7 +327,7 @@ struct StandaloneCommandPaletteRootView: View {
                 presentationOrigin: state.presentationOrigin,
                 focusRequestID: state.resetRequestID,
                 resetRequestID: state.resetRequestID,
-                quickSelectionRequest: state.quickSelectionRequest,
+                quickSelection: state.quickSelection,
                 showsCustomShadow: true,
                 actions: actions,
                 initialInputItem: state.inputItem,
@@ -852,7 +825,6 @@ final class AppWindowRouter: NSObject, NSWindowDelegate {
             navigate: { [weak self] destination, target in
                 self?.navigateFromStandaloneSearch(to: destination, target: target) ?? false
             },
-            consumeQuickSelection: state.consumeQuickSelectionRequest,
             setPendingExecutionCancellation: { [weak state] cancellation in
                 state?.setPendingExecutionCancellation(cancellation)
             },
@@ -879,7 +851,7 @@ final class AppWindowRouter: NSObject, NSWindowDelegate {
         panel.level = .floating
         PluginPanelPresentation.configure(panel)
         panel.setAccessibilityTitle(Self.commandPaletteWindowTitle)
-        panel.onQuickSelection = state.requestQuickSelection
+        panel.onQuickSelection = state.quickSelection.request
         panel.onDismiss = { [weak self] in
             self?.dismissCommandPalette()
         }

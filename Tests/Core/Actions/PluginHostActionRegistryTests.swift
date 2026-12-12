@@ -251,21 +251,59 @@ final class PluginHostActionRegistryTests: XCTestCase {
         XCTAssertEqual(plugin.beginCount, 0)
     }
 
-    func testNativeProviderAvailabilityIsEvaluatedAtExecutionTime() async {
+    func testSearchRejectsPendingTitleChangeDuringConfirmation() async throws {
+        let plugin = SafetyStateActionTestPlugin()
+        plugin.requiresConfirmation = true
+        plugin.catalogTitle = "Mute"
+        let host = makePluginHostForTests(plugins: [plugin], pluginStateChangeRebuildDelay: .seconds(60))
+        let reference = ActionReference(key: plugin.actionKey)
+        let opening = MacToolsSearchIndexBuilder.openingSections(pluginHost: host, recentReferences: [reference])
+        let displayed = try XCTUnwrap(opening.first?.results.first)
+        let definition = try XCTUnwrap(host.actionRegistry.definition(for: plugin.actionKey))
+        plugin.onStateChange?()
+        XCTAssertTrue(MacToolsSearchIndexBuilder.isCurrentAction(displayed, pluginHost: host))
+
+        let start = await host.actionExecutor.startSurfaceIndependentTrackingCompletion(
+            ActionInvocation(reference: reference, source: .unifiedSearch, mode: .background),
+            expectedDefinition: definition,
+            confirmationService: ActionExecutorConfirmationService {
+                // The toggle keeps the same reference and definition as its state changes.
+                plugin.catalogTitle = "Unmute"
+                plugin.onStateChange?()
+                return true
+            },
+            admissionCheck: { MacToolsSearchIndexBuilder.isCurrentAction(displayed, pluginHost: host) }
+        )
+
+        XCTAssertEqual(start.outcome, .cancelled)
+        XCTAssertEqual(plugin.beginCount, 0)
+    }
+
+    func testSearchUsesPublishedAvailabilityAndExecutionRechecksTheProvider() async throws {
         let plugin = NativeActionTestPlugin()
+        plugin.availability = .unavailable("Waiting for device")
         let host = makePluginHostForTests(plugins: [plugin])
+        let reference = ActionReference(key: plugin.definition.key)
         plugin.availability = .unavailable("目标已断开连接")
 
+        let opening = MacToolsSearchIndexBuilder.openingSections(pluginHost: host, recentReferences: [reference])
+        let recent = try XCTUnwrap(opening.first?.results.first)
+        XCTAssertTrue(recent.detail.contains("Waiting for device"))
+        let index = try await MacToolsSearchIndexBuilder.build(pluginHost: host)
+        XCTAssertEqual(index.results(matching: "Waiting for device").first, recent)
+
         let outcome = await host.actionExecutor.execute(
-            ActionInvocation(
-                reference: ActionReference(key: plugin.definition.key),
-                source: .test,
-                mode: .background
-            )
+            ActionInvocation(reference: reference, source: .test, mode: .background)
         )
 
         XCTAssertEqual(outcome, .rejected(.unavailable("目标已断开连接")))
         XCTAssertEqual(plugin.beginCount, 0)
+
+        host.refreshActionAvailability(for: reference)
+        let refreshed = try await MacToolsSearchIndexBuilder.build(pluginHost: host)
+        XCTAssertEqual(refreshed.results(matching: "目标已断开连接").first?.action, .executeAction(reference))
+        XCTAssertTrue(refreshed.results(matching: "Waiting for device").isEmpty)
+        XCTAssertTrue(MacToolsSearchIndexBuilder.isCurrentAction(recent, pluginHost: host))
     }
 
     func testActionShortcutSuppressesRecursiveSyntheticRetrigger() async throws {
@@ -799,6 +837,11 @@ private final class SafetyStateActionTestPlugin:
     var requiresConfirmation = false
     var allowsRunLink = true
     var beginCount = 0
+    var catalogTitle = "Run"
+
+    var actionCatalogEntries: [ActionCatalogEntry] {
+        [ActionCatalogEntry(reference: ActionReference(key: actionKey), title: catalogTitle)]
+    }
 
     var actionKey: ActionKey {
         ActionKey(providerID: metadata.id, actionID: "run")

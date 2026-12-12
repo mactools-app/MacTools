@@ -517,6 +517,22 @@ final class PluginHost: ObservableObject {
     @Published private(set) var actionShortcutItems: [ActionShortcutSettingsItem] = []
     @Published private(set) var actionShortcutCatalogItems: [ActionShortcutCatalogItem] = []
 
+    // Reuse the host's display data without asking providers to check every action again.
+    // Execution still resolves the live definition and availability through ActionRegistry.
+    struct ActionCatalogPresentation: Equatable {
+        let title: String
+        let subtitle: String?
+        let description: String
+        let keywords: [String]
+        let systemImage: String
+        let confirmation: ActionConfirmation?
+        let permissionSummary: String?
+        var availabilityReason: String?
+        let bindingText: String?
+    }
+
+    private(set) var actionCatalogPresentations: [ActionReference: ActionCatalogPresentation] = [:]
+
     var actionShortcutLoadError: String? {
         actionShortcutStore.loadError
     }
@@ -2111,6 +2127,28 @@ final class PluginHost: ObservableObject {
         actionRegistry.availability(for: reference)
     }
 
+    // Search can open on the last published snapshot. Before acting on it, apply
+    // a pending change from this provider without waiting for the debounce.
+    func actionPresentationForSubmission(_ reference: ActionReference) -> ActionCatalogPresentation? {
+        let pluginID = reference.key.providerID
+        if dirtyPluginIDs.contains(pluginID) {
+            rebuildDerivedStateImmediately(pluginID: pluginID, synchronizingShortcuts: true)
+            // A provider may report another change while the host reads its state.
+            guard !dirtyPluginIDs.contains(pluginID) else { return nil }
+        }
+        return actionCatalogPresentations[reference]
+    }
+
+    // External state can change without a plugin notification. After a rejection,
+    // update just the affected search entry without polling the entire catalog.
+    func refreshActionAvailability(for reference: ActionReference) {
+        guard let current = actionCatalogPresentations[reference] else { return }
+        let reason = actionAvailability(for: reference).reason
+        guard current.availabilityReason != reason else { return }
+        objectWillChange.send()
+        actionCatalogPresentations[reference]?.availabilityReason = reason
+    }
+
     var appIntentEligibleActionCount: Int {
         MacToolsAppIntentActionCatalog(registry: actionRegistry)
             .actions(includeUnavailable: false)
@@ -3561,7 +3599,7 @@ final class PluginHost: ObservableObject {
             }
             if let safetyChangeProvider = plugin as? any PluginActionSafetyStateChangeProviding {
                 safetyChangeProvider.onActionSafetyStateChange = { [weak self] in
-                    self?.rebuildDerivedStateAfterActionSafetyChange(pluginID: pluginID)
+                    self?.rebuildDerivedStateImmediately(pluginID: pluginID)
                 }
             }
             configureHostStatusItemCallbacks(for: [plugin])
@@ -4076,7 +4114,7 @@ final class PluginHost: ObservableObject {
         schedulePluginStateChangeRebuild()
     }
 
-    private func rebuildDerivedStateAfterActionSafetyChange(pluginID: String) {
+    private func rebuildDerivedStateImmediately(pluginID: String, synchronizingShortcuts: Bool = false) {
         derivedStateReadCache.invalidate(pluginID: pluginID)
         dirtyPluginIDs.remove(pluginID)
         if dirtyPluginIDs.isEmpty {
@@ -4085,7 +4123,7 @@ final class PluginHost: ObservableObject {
         }
 
         actionRegistry.invalidateAvailability()
-        rebuildDerivedState(dirtyPluginIDs: [pluginID])
+        rebuildDerivedState(dirtyPluginIDs: [pluginID], synchronizingShortcuts: synchronizingShortcuts)
     }
 
     private func schedulePluginStateChangeRebuild() {
@@ -6173,6 +6211,8 @@ final class PluginHost: ObservableObject {
             let titles = ids.compactMap { permissionRequirements[providerID]?[$0] }
             return titles.isEmpty ? nil : FeatureL10n.format("所需权限：%@", FeatureL10n.joined(titles))
         }
+        var presentations: [ActionReference: ActionCatalogPresentation] = [:]
+        presentations.reserveCapacity(actionCatalogEntries.count)
         var items: [ActionShortcutCatalogItem] = actionCatalogEntries.flatMap {
             entry -> [ActionShortcutCatalogItem] in
             guard case let .success(action) = actionRegistry.registeredAction(
@@ -6190,7 +6230,7 @@ final class PluginHost: ObservableObject {
                 : assignmentItems.map(Optional.some)
             let title = ownerTitle(entry.reference.key.providerID)
             let permissions = permissionSummary(entry.reference)
-            return rows.map { assignmentItem in
+            let catalogRows = rows.map { assignmentItem in
                 let status: ActionShortcutCatalogStatus
                 if let assignmentItem {
                     status = actionShortcutCatalogStatus(for: assignmentItem.state)
@@ -6214,11 +6254,23 @@ final class PluginHost: ObservableObject {
                     canAssign: action.definition.capabilities.contains(.foregroundInteractive)
                 )
             }
+            presentations[entry.reference] = ActionCatalogPresentation(
+                title: entry.title,
+                subtitle: entry.subtitle,
+                description: action.definition.description,
+                keywords: action.definition.keywords,
+                systemImage: action.definition.systemImage,
+                confirmation: action.definition.risk == .confirmationRequired ? action.definition.confirmation : nil,
+                permissionSummary: permissions,
+                availabilityReason: availability.reason,
+                bindingText: assignmentItems.isEmpty ? nil : catalogRows.first?.bindingText
+            )
+            return catalogRows
         }
 
-        let catalogReferences = Set(items.map(\.reference))
+        actionCatalogPresentations = presentations
         items.append(contentsOf: shortcutAssignmentService.settingsItems.compactMap { item in
-            guard !catalogReferences.contains(item.assignment.reference) else {
+            guard presentations[item.assignment.reference] == nil else {
                 return nil
             }
             return ActionShortcutCatalogItem(

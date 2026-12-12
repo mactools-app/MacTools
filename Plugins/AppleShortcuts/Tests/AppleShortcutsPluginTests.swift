@@ -29,6 +29,7 @@ final class AppleShortcutsPluginTests: XCTestCase {
         XCTAssertEqual(original.key.actionID, "run.\(id.uuidString.lowercased())")
         XCTAssertEqual(original.key, renamed.key)
         XCTAssertEqual(renamed.title, "New")
+        XCTAssertEqual(plugin.item(id: id)?.name, renamed.title)
         XCTAssertEqual(renamed.risk, .confirmationRequired)
     }
 
@@ -44,6 +45,7 @@ final class AppleShortcutsPluginTests: XCTestCase {
 
         XCTAssertTrue(plugin.actionDefinitions.isEmpty)
         XCTAssertTrue(plugin.actionCatalogEntries.isEmpty)
+        XCTAssertNil(plugin.item(id: id))
     }
 
     func testAllShortcutsPublishConfirmedRunLinks() async throws {
