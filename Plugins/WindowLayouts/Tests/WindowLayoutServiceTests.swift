@@ -228,6 +228,103 @@ final class WindowLayoutServiceTests: XCTestCase {
         XCTAssertTrue(frameAdapter.writtenFrames.isEmpty)
     }
 
+    func testGridRoundedTileKeepsItsOuterGapAndRestoresTheOriginalFrame() async {
+        let window = makeWindow()
+        let original = CGRect(x: 100, y: 100, width: 900, height: 700)
+        let adapter = MockWindowFrameAdapter(window: window, frame: original)
+        let service = makeService(window: window, frameAdapter: adapter, waitForFrameSettlement: { _ in
+            XCTFail("A confirmed tile should settle without a delay")
+        })
+        adapter.acceptedSize = CGSize(width: 712, height: 852)
+        adapter.reportsUnsupportedResize = true
+
+        assertSuccess(await service.execute(.rightHalf, options: options(gap: 8)))
+        XCTAssertEqual(adapter.frames[window.identity], CGRect(x: 720, y: 32, width: 712, height: 852))
+        adapter.acceptedSize = nil
+        adapter.reportsUnsupportedResize = false
+        assertSuccess(await service.execute(.restorePreviousFrame, options: options()))
+        XCTAssertEqual(adapter.frames[window.identity], original)
+    }
+
+    func testSwitchingRoundedHalvesAfterRestoreOnlyNeedsOneRecheck() async {
+        let window = makeWindow()
+        let adapter = MockWindowFrameAdapter(window: window, frame: CGRect(x: 100, y: 100, width: 900, height: 700))
+        var rechecks = 0
+        let service = makeService(window: window, frameAdapter: adapter, waitForFrameSettlement: { _ in
+            rechecks += 1
+        })
+        adapter.reportsUnsupportedResize = true
+        adapter.acceptedSize = CGSize(width: 1423, height: 447)
+        assertSuccess(await service.execute(.topHalf, options: options(gap: 8)))
+        adapter.acceptedSize = CGSize(width: 712, height: 852)
+        assertSuccess(await service.execute(.leftHalf, options: options(gap: 8)))
+        adapter.acceptedSize = nil
+        adapter.reportsUnsupportedResize = false
+        assertSuccess(await service.execute(.restorePreviousFrame, options: options()))
+        adapter.acceptedSize = CGSize(width: 1423, height: 447)
+        assertSuccess(await service.execute(.bottomHalf, options: options(gap: 8)))
+        XCTAssertEqual(adapter.frames[window.identity], CGRect(x: 8, y: 445, width: 1423, height: 447))
+        XCTAssertEqual(rechecks, 1)
+        adapter.acceptedSize = CGSize(width: 1423, height: 842)
+        assertSuccess(await service.execute(.maximize, options: options(gap: 8)))
+        XCTAssertEqual(adapter.frames[window.identity], CGRect(x: 8, y: 32, width: 1423, height: 842))
+    }
+
+    func testChangingGapUsesTheCurrentGridSizeAndKeepsTheWindowReachable() async {
+        let window = makeWindow()
+        let adapter = MockWindowFrameAdapter(window: window, frame: CGRect(x: 100, y: 100, width: 900, height: 700))
+        let service = makeService(window: window, frameAdapter: adapter)
+        adapter.acceptedSize = CGSize(width: 707, height: 872)
+        assertSuccess(await service.execute(.leftHalf, options: options(gap: 8)))
+        assertSuccess(await service.execute(.rightHalf, options: options(gap: 12)))
+        XCTAssertEqual(adapter.frames[window.identity], CGRect(x: 721, y: 28, width: 707, height: 872))
+    }
+
+    func testMatchingHeightDoesNotHideAWidthConstraintOrPreventTheNextResize() async {
+        let window = makeWindow()
+        let adapter = MockWindowFrameAdapter(window: window, frame: CGRect(x: 100, y: 100, width: 900, height: 700))
+        let service = makeService(window: window, frameAdapter: adapter)
+        adapter.acceptedSize = CGSize(width: 1424, height: 852)
+        adapter.reportsUnsupportedResize = true
+        assertSuccess(await service.execute(.maximize, options: options(gap: 8)))
+        adapter.reportsUnsupportedResize = false
+        adapter.acceptedSize = CGSize(width: 1000, height: 852)
+        assertFailure(await service.execute(.rightHalf, options: options(gap: 8)), equals: .windowSizeConstrained)
+        adapter.acceptedSize = nil
+        assertSuccess(await service.execute(.rightHalf, options: options(gap: 8)))
+        XCTAssertEqual(adapter.frames[window.identity], CGRect(x: 724, y: 32, width: 708, height: 860))
+    }
+
+    func testOrdinaryMinimumWidthGetsARetryBeforeReportingAConstraint() async {
+        let window = makeWindow()
+        let adapter = MockWindowFrameAdapter(window: window, frame: CGRect(x: 100, y: 100, width: 900, height: 700))
+        // Even a small minimum can push the right tile over the left tile.
+        let minimum = CGSize(width: 718, height: 860)
+        adapter.acceptedSize = minimum
+        let service = makeService(window: window, frameAdapter: adapter, waitForFrameSettlement: { _ in
+            adapter.acceptedSize = nil
+        })
+        assertSuccess(await service.execute(.rightHalf, options: options(gap: 8)))
+        XCTAssertEqual(adapter.frames[window.identity], CGRect(x: 724, y: 32, width: 708, height: 860))
+
+        adapter.frames[window.identity] = CGRect(x: 100, y: 100, width: 900, height: 700)
+        adapter.acceptedSize = minimum
+        let constrained = makeService(window: window, frameAdapter: adapter)
+        assertFailure(await constrained.execute(.rightHalf, options: options(gap: 8)), equals: .windowSizeConstrained)
+    }
+
+    func testBottomHalfRetriesPositionWhenTheMoveWasClampedBeforeResizing() async {
+        let window = makeWindow()
+        let original = CGRect(x: 100, y: 100, width: 900, height: 700)
+        let adapter = MockWindowFrameAdapter(window: window, frame: original, ignoredWrites: 1)
+        let service = makeService(window: window, frameAdapter: adapter, waitForFrameSettlement: { _ in
+            adapter.frames[window.identity] = CGRect(x: 0, y: 200, width: 1440, height: 438)
+        })
+
+        assertSuccess(await service.execute(.bottomHalf, options: options()))
+        XCTAssertEqual(adapter.frames[window.identity], CGRect(x: 0, y: 462, width: 1440, height: 438))
+    }
+
     func testPlacementReportsWhenApplicationPermanentlyConstrainsSize() async {
         let window = makeWindow()
         let frameAdapter = MockWindowFrameAdapter(
@@ -847,6 +944,8 @@ private final class MockWindowFrameAdapter: WindowFrameReading, WindowFrameWriti
     var invalidateWhenWriteCountReaches: Int?
     var settlementCount = 0
     var resizeFrameOverride: (@MainActor (CGRect, CGRect) -> CGRect)?
+    var acceptedSize: CGSize?
+    var reportsUnsupportedResize = false
     private let appliesWrites: Bool
     private var ignoredWritesRemaining: Int
     private let defersWritesUntilSettlement: Bool
@@ -891,7 +990,7 @@ private final class MockWindowFrameAdapter: WindowFrameReading, WindowFrameWriti
         _ frame: CGRect,
         of window: AccessibilityWindowHandle,
         resize: Bool
-    ) async throws {
+    ) async throws -> WindowFrameWriteResult {
         writtenFrames.append(frame)
         writtenResizes.append(resize)
         writtenIdentities.append(window.identity)
@@ -899,21 +998,22 @@ private final class MockWindowFrameAdapter: WindowFrameReading, WindowFrameWriti
            writtenFrames.count >= invalidateWhenWriteCountReaches {
             validIdentities.remove(window.identity)
         }
-        guard appliesWrites else { return }
+        guard appliesWrites else { return .success }
         if ignoredWritesRemaining > 0 {
             ignoredWritesRemaining -= 1
-            return
+            return .success
         }
         if !resize {
             try applyPositionOnly(frame, to: window.identity)
-            return
+            return .success
         }
         let resolved = resolvedResizeFrame(frame, for: window.identity)
         if defersWritesUntilSettlement {
             pendingWrite = (window.identity, resolved)
-            return
+            return .success
         }
         try commit(resolved, to: window.identity)
+        return reportsUnsupportedResize ? .resizedDespiteUnsupported(resolved.size) : .success
     }
 
     func settlePendingWrite() {
@@ -941,7 +1041,7 @@ private final class MockWindowFrameAdapter: WindowFrameReading, WindowFrameWriti
         if let resizeFrameOverride {
             return resizeFrameOverride(requested, current)
         }
-        let size = sizeClamp?.applying(to: requested.size) ?? requested.size
+        let size = acceptedSize ?? sizeClamp?.applying(to: requested.size) ?? requested.size
         return CGRect(origin: requested.origin, size: size)
     }
 

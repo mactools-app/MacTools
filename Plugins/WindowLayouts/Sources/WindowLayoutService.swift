@@ -98,6 +98,7 @@ final class WindowLayoutService: WindowLayoutExecuting {
         let shouldResize: Bool
         let halfCyclePlan: HalfCyclePlan?
         let incrementalResizeAxis: IncrementalResizeAxis?
+        var tileArea: (visible: CGRect, gap: CGFloat)?
     }
 
     private struct HalfCyclePlan {
@@ -304,6 +305,7 @@ final class WindowLayoutService: WindowLayoutExecuting {
         let targetFrame: CGRect
         var halfCyclePlan: HalfCyclePlan? = nil
         var incrementalResizeAxis: IncrementalResizeAxis?
+        var tileArea: (visible: CGRect, gap: CGFloat)?
         switch operation {
         case .moveToNextDisplay, .moveToPreviousDisplay:
             guard let destination = screenResolver.adjacentScreen(
@@ -373,6 +375,10 @@ final class WindowLayoutService: WindowLayoutExecuting {
             }
             targetFrame = cycledFrame.frame
             halfCyclePlan = cycledFrame.plan
+            if operation.requiresResize, operation != .reasonableSize,
+               operation != .maximizeWidth, operation != .maximizeHeight {
+                tileArea = (effectiveCurrentScreen.visibleFrame, options.gap)
+            }
         }
 
         if targetFrame.size != currentFrame.size, !window.canResize {
@@ -384,7 +390,8 @@ final class WindowLayoutService: WindowLayoutExecuting {
             targetFrame: targetFrame,
             shouldResize: targetFrame.size != currentFrame.size,
             halfCyclePlan: halfCyclePlan,
-            incrementalResizeAxis: incrementalResizeAxis
+            incrementalResizeAxis: incrementalResizeAxis,
+            tileArea: tileArea
         ))
     }
 
@@ -442,29 +449,33 @@ final class WindowLayoutService: WindowLayoutExecuting {
         }
         try Task.checkCancellation()
         let currentFrame = try await frameReader.frame(of: currentWindow)
-        var observedFrame: CGRect
+        let target = placement.targetFrame
+        var observedFrame = currentFrame
+        var expectedFrame = target
         do {
-            try await frameWriter.setFrame(
-                placement.targetFrame,
-                of: currentWindow,
-                resize: placement.shouldResize
-            )
+            var result = try await frameWriter.setFrame(target, of: currentWindow, resize: placement.shouldResize)
             observedFrame = try await frameReader.frame(of: currentWindow)
             var didRetryWrite = false
-            for delay in Self.frameSettlementDelays where !approximatelyEqual(
-                observedFrame,
-                placement.targetFrame
-            ) {
+            for delay in Self.frameSettlementDelays {
+                if approximatelyEqual(observedFrame, target) { break }
+                if result == .resizedDespiteUnsupported(observedFrame.size),
+                   let tile = roundedTile(for: placement, size: observedFrame.size) {
+                    expectedFrame = tile
+                    break
+                }
+                let previous = observedFrame
                 try await waitForFrameSettlement(delay)
                 let settledWindow = try await revalidatedWindow(matching: currentWindow.identity)
                 observedFrame = try await frameReader.frame(of: settledWindow)
-                if !approximatelyEqual(observedFrame, placement.targetFrame), !didRetryWrite {
+                if approximatelyEqual(observedFrame, target) { break }
+                if previous == observedFrame,
+                   let tile = settledTile(for: placement, observed: observedFrame) {
+                    expectedFrame = tile
+                    break
+                }
+                if !didRetryWrite {
                     try Task.checkCancellation()
-                    try await frameWriter.setFrame(
-                        placement.targetFrame,
-                        of: settledWindow,
-                        resize: placement.shouldResize
-                    )
+                    result = try await frameWriter.setFrame(target, of: settledWindow, resize: placement.shouldResize)
                     didRetryWrite = true
                     observedFrame = try await frameReader.frame(of: settledWindow)
                 }
@@ -481,6 +492,15 @@ final class WindowLayoutService: WindowLayoutExecuting {
                     window: currentWindow
                 )
             }
+            if expectedFrame != target, !approximatelyEqual(observedFrame.origin, expectedFrame.origin) {
+                let focused = try await revalidatedWindow(matching: currentWindow.identity)
+                guard try await frameReader.frame(of: focused) == observedFrame else {
+                    throw WindowLayoutError.frameWriteFailed
+                }
+                try Task.checkCancellation()
+                try await frameWriter.setFrame(expectedFrame, of: focused, resize: false)
+                observedFrame = try await frameReader.frame(of: focused)
+            }
         } catch WindowEnhancedUIFrameGuard.Failure.restorationFailedAfterWrite {
             // Cleanup failed after the AX frame transaction committed, including
             // on a settlement retry. Keep the invocation's original frame so the
@@ -488,8 +508,13 @@ final class WindowLayoutService: WindowLayoutExecuting {
             history.record(currentFrame, for: currentWindow)
             halfCycleStates.removeValue(forKey: currentWindow.identity)
             throw WindowLayoutError.frameWriteFailed
+        } catch {
+            if placement.tileArea != nil, observedFrame != currentFrame {
+                history.record(currentFrame, for: currentWindow)
+            }
+            throw error
         }
-        history.record(currentFrame, for: currentWindow)
+        if observedFrame != currentFrame { history.record(currentFrame, for: currentWindow) }
         if let plan = placement.halfCyclePlan {
             halfCycleStates[currentWindow.identity] = HalfCycleState(
                 plan: plan,
@@ -498,12 +523,44 @@ final class WindowLayoutService: WindowLayoutExecuting {
         } else {
             halfCycleStates.removeValue(forKey: currentWindow.identity)
         }
-        if !approximatelyEqual(observedFrame.size, placement.targetFrame.size) {
+        if !approximatelyEqual(observedFrame.size, expectedFrame.size) {
             throw WindowLayoutError.windowSizeConstrained
         }
-        if !approximatelyEqual(observedFrame.origin, placement.targetFrame.origin) {
+        if !approximatelyEqual(observedFrame.origin, expectedFrame.origin) {
             throw WindowLayoutError.frameWriteFailed
         }
+    }
+
+    private func settledTile(for placement: PreparedPlacement, observed: CGRect) -> CGRect? {
+        // AX success alone doesn't distinguish a grid adjustment from a constraint.
+        // Allow up to half a 20 × 48 pt cell only after a stable, correctly positioned readback.
+        let target = placement.targetFrame
+        let dx = observed.width - target.width
+        let dy = observed.height - target.height
+        guard let area = placement.tileArea, abs(dx) <= 10, abs(dy) <= 24,
+              let tile = roundedTile(for: placement, size: observed.size),
+              approximatelyEqual(observed.origin, target.origin) || approximatelyEqual(observed.origin, tile.origin)
+        else { return nil }
+
+        // A single oversized dimension can be an app minimum. Don't let it
+        // consume more than this tile's share of the gap between neighbors.
+        let bounds = area.visible.insetBy(dx: area.gap, dy: area.gap)
+        if dy == 0, target.width < bounds.width, dx > area.gap / 2 { return nil }
+        if dx == 0, target.height < bounds.height, dy > area.gap / 2 { return nil }
+        return tile
+    }
+
+    private func roundedTile(for placement: PreparedPlacement, size: CGSize) -> CGRect? {
+        // Grid-based windows round tile sizes to whole cells. Preserve the pinned
+        // edges using the accepted size, without relaxing precision for other actions.
+        let target = placement.targetFrame
+        guard let area = placement.tileArea, placement.shouldResize, size != target.size,
+              size.width <= area.visible.width, size.height <= area.visible.height else { return nil }
+        var frame = CGRect(origin: target.origin, size: size)
+        let bounds = area.visible.insetBy(dx: area.gap, dy: area.gap)
+        if target.minX > bounds.minX, target.maxX == bounds.maxX { frame.origin.x = bounds.maxX - frame.width }
+        if target.minY > bounds.minY, target.maxY == bounds.maxY { frame.origin.y = bounds.maxY - frame.height }
+        return calculator.restoreReachableFrame(frame, inside: area.visible)
     }
 
     private func restorePositionIfIncrementalResizeWasIgnored(
