@@ -246,6 +246,23 @@ final class WindowLayoutServiceTests: XCTestCase {
         XCTAssertEqual(adapter.frames[window.identity], original)
     }
 
+    func testSwitchingSidesKeepsTheExistingGridHeightWithoutWaiting() async {
+        let window = makeWindow()
+        let left = CGRect(x: 2, y: 26, width: 719, height: 845)
+        let adapter = MockWindowFrameAdapter(window: window, frame: left)
+        adapter.acceptedSize = left.size
+        let service = makeService(window: window, frameAdapter: adapter, waitForFrameSettlement: { _ in
+            XCTFail("The move already succeeded at the accepted size")
+        })
+
+        assertSuccess(await service.execute(.rightHalf, options: options(gap: 2)))
+        XCTAssertEqual(adapter.frames[window.identity], CGRect(x: 721, y: 26, width: 719, height: 845))
+        assertSuccess(await service.execute(.leftHalf, options: options(gap: 2)))
+        XCTAssertEqual(adapter.frames[window.identity], left)
+        assertSuccess(await service.execute(.leftHalf, options: options(gap: 0)))
+        XCTAssertEqual(adapter.frames[window.identity], CGRect(x: 0, y: 24, width: 719, height: 845))
+    }
+
     func testSwitchingRoundedHalvesAfterRestoreOnlyNeedsOneRecheck() async {
         let window = makeWindow()
         let adapter = MockWindowFrameAdapter(window: window, frame: CGRect(x: 100, y: 100, width: 900, height: 700))

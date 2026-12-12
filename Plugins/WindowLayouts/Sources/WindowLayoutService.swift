@@ -130,6 +130,7 @@ final class WindowLayoutService: WindowLayoutExecuting {
     private let waitForFrameSettlement: @MainActor @Sendable (Duration) async throws -> Void
     private let executionGate = WindowLayoutExecutionGate()
     private var halfCycleStates: [WindowIdentity: HalfCycleState] = [:]
+    private static let gridCellLimit = CGSize(width: 20, height: 48)
     private static let frameSettlementDelays: [Duration] = [
         .milliseconds(16),
         .milliseconds(34),
@@ -458,6 +459,10 @@ final class WindowLayoutService: WindowLayoutExecuting {
             var didRetryWrite = false
             for delay in Self.frameSettlementDelays {
                 if approximatelyEqual(observedFrame, target) { break }
+                if isFullHeightTileMove(placement, from: currentFrame, to: observedFrame) {
+                    expectedFrame = observedFrame
+                    break
+                }
                 if result == .resizedDespiteUnsupported(observedFrame.size),
                    let tile = roundedTile(for: placement, size: observedFrame.size) {
                     expectedFrame = tile
@@ -531,13 +536,27 @@ final class WindowLayoutService: WindowLayoutExecuting {
         }
     }
 
+    private func isFullHeightTileMove(_ placement: PreparedPlacement, from start: CGRect, to end: CGRect) -> Bool {
+        // A grid window can keep its existing rows when moved between sides
+        // or when the gap changes slightly. Require an actual move at the requested width.
+        guard let area = placement.tileArea, start.size == end.size, start.origin != end.origin else { return false }
+        let target = placement.targetFrame
+        let bounds = area.visible.insetBy(dx: area.gap, dy: area.gap)
+        return target.width < bounds.width && target.height == bounds.height
+            && approximatelyEqual(start.minY, target.minY)
+            && approximatelyEqual(end.origin, target.origin)
+            && approximatelyEqual(end.width, target.width)
+            && (0...Self.gridCellLimit.height).contains(target.height - end.height)
+    }
+
     private func settledTile(for placement: PreparedPlacement, observed: CGRect) -> CGRect? {
         // AX success alone doesn't distinguish a grid adjustment from a constraint.
-        // Allow up to half a 20 × 48 pt cell only after a stable, correctly positioned readback.
+        // Allow up to half a cell only after a stable, correctly positioned readback.
         let target = placement.targetFrame
         let dx = observed.width - target.width
         let dy = observed.height - target.height
-        guard let area = placement.tileArea, abs(dx) <= 10, abs(dy) <= 24,
+        guard let area = placement.tileArea,
+              abs(dx) <= Self.gridCellLimit.width / 2, abs(dy) <= Self.gridCellLimit.height / 2,
               let tile = roundedTile(for: placement, size: observed.size),
               approximatelyEqual(observed.origin, target.origin) || approximatelyEqual(observed.origin, tile.origin)
         else { return nil }
@@ -555,9 +574,14 @@ final class WindowLayoutService: WindowLayoutExecuting {
         // edges using the accepted size, without relaxing precision for other actions.
         let target = placement.targetFrame
         guard let area = placement.tileArea, placement.shouldResize, size != target.size,
-              size.width <= area.visible.width, size.height <= area.visible.height else { return nil }
-        var frame = CGRect(origin: target.origin, size: size)
+              size.height <= area.visible.height else { return nil }
         let bounds = area.visible.insetBy(dx: area.gap, dy: area.gap)
+        // A full-width tile can round past the screen by a fraction of a column.
+        if size.width > area.visible.width {
+            guard target.width == bounds.width, size.width - target.width <= Self.gridCellLimit.width / 2,
+                  abs(size.height - target.height) <= Self.gridCellLimit.height / 2 else { return nil }
+        }
+        var frame = CGRect(origin: target.origin, size: size)
         if target.minX > bounds.minX, target.maxX == bounds.maxX { frame.origin.x = bounds.maxX - frame.width }
         if target.minY > bounds.minY, target.maxY == bounds.maxY { frame.origin.y = bounds.maxY - frame.height }
         return calculator.restoreReachableFrame(frame, inside: area.visible)
