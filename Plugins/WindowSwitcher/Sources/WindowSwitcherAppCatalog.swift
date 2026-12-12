@@ -10,9 +10,6 @@ struct WindowSwitcherOpening {
 @MainActor
 protocol WindowSwitcherCatalog: AnyObject {
     var onChange: (() -> Void)? { get set }
-    var focusedWindowID: String? { get }
-    var isInitialDiscoveryComplete: Bool { get }
-    var isInvocationReady: Bool { get }
     var listingPolicy: WindowSwitcherListingPolicy { get set }
     func start()
     func stop()
@@ -27,15 +24,8 @@ protocol WindowSwitcherCatalog: AnyObject {
 }
 
 extension WindowSwitcherCatalog {
-    var isInvocationReady: Bool { isInitialDiscoveryComplete }
     func prepareForInvocation(sortMode: WindowSwitcherSortMode) { refresh() }
     func cancelInvocation() {}
-
-    func opening(sortMode: WindowSwitcherSortMode, deadlineReached: Bool) -> WindowSwitcherOpening? {
-        guard isInvocationReady else { return nil }
-        let rows = entries(sortMode: sortMode)
-        return rows.isEmpty ? nil : WindowSwitcherOpening(entries: rows, focusedWindowID: focusedWindowID)
-    }
 
     var listingPolicy: WindowSwitcherListingPolicy {
         get { .default }
@@ -117,6 +107,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
     private var workers: [pid_t: WindowSwitcherProcessWorker] = [:]
     private var snapshots: [pid_t: [WindowSwitcherAppEntry]] = [:]
     private var launchRetryRemovedNumbers: [pid_t: Set<CGWindowID>] = [:]
+    private var completeWindowLists: [pid_t: WindowSwitcherPublishedWindows.CompleteWindowList] = [:]
     private var inFlight: Set<pid_t> = []
     // Kept across stop/start until the actual worker returns.
     private var activeScanCount = 0
@@ -154,6 +145,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
     private var publication = WindowSwitcherPublishedWindows()
     private let hostWindows = WindowSwitcherHostWindows()
     private var allSpacesRecordsAreFresh = false
+    private var windowRecordsStartedAt: ContinuousClock.Instant?
     private var allSpacesRecords: [WindowSwitcherWindowRecord] = []
     private var allSpacesRefreshTask: Task<Void, Never>?
     private var allSpacesGeneration = UUID()
@@ -269,6 +261,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
         publication = WindowSwitcherPublishedWindows()
         hostWindows.reset()
         allSpacesRecordsAreFresh = false
+        windowRecordsStartedAt = nil
         didReadAllSpaces = false
         isInitialDiscoveryComplete = false
         expectedHostPIDs = []
@@ -283,6 +276,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
         observers.forEach(notificationCenter.removeObserver); observers.removeAll()
         workers.values.forEach { $0.stop() }; workers.removeAll()
         snapshots.removeAll(); inFlight.removeAll(); unavailable.removeAll()
+        completeWindowLists.removeAll()
         unavailableApplicationCount = 0
     }
 
@@ -428,6 +422,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                 unavailable.remove(pid)
                 snapshots.removeValue(forKey: pid)
                 launchRetryRemovedNumbers.removeValue(forKey: pid)
+                completeWindowLists.removeValue(forKey: pid)
                 pendingFocus.removeValue(forKey: pid)
                 removedProcesses.insert(pid)
                 dirtyHosts.insert(oldMapping.host(for: pid))
@@ -438,6 +433,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
         for pid in Array(snapshots.keys) where !expectedHostPIDs.contains(pid) {
             snapshots.removeValue(forKey: pid)
             launchRetryRemovedNumbers.removeValue(forKey: pid)
+            completeWindowLists.removeValue(forKey: pid)
             removedProcesses.insert(pid)
             markPublicationDirty()
         }
@@ -474,6 +470,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             let focusRevision = launchCheck?.focusRevision
             let isRetry = handoffID != nil && launchCheck?.retry == .queued
             if isRetry { launchCheck?.retry = .reading }
+            let recordsBeforeScan = allSpacesRecords
             Task { [weak self] in
                 defer {
                     if let self {
@@ -481,11 +478,13 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                         drainRefreshes()
                     }
                 }
+                let startedAt = ContinuousClock.now
                 let result = await worker.scan()
                 guard let self, running, workers[pid] === worker else { return }
                 var entries = windowEntries(from: result, app: app, ownerPID: pid)
                 var helperUnavailable = false
                 var helperFocusIDs: [pid_t: String] = [:]
+                var completedHelpers = Set<pid_t>()
                 for helperPID in (helperPIDsByHost[pid] ?? []).sorted() {
                     guard let helperApp = applicationsByPID[helperPID] else { continue }
                     let helperWorker = ensureWorker(pid: helperPID, launchDate: helperApp.launchDate,
@@ -495,6 +494,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                     guard workers[helperPID] === helperWorker else { continue }
                     if helperScan.unavailable { helperUnavailable = true }
                     helperFocusIDs[helperPID] = helperScan.focusedID
+                    completedHelpers.insert(helperPID)
                     entries = WindowSwitcherListing.preferringUniqueWindowNumbers(
                         entries + windowEntries(from: helperScan, app: app, ownerPID: helperPID))
                 }
@@ -537,20 +537,40 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                     let remaining = excluded.subtracting(verified)
                     launchRetryRemovedNumbers[pid] = remaining.isEmpty ? nil : remaining
                 }
-                // A failed read is never evidence of a windowless application.
-                if entries.isEmpty && (!unavailableScan || isRetry) {
-                    var entry = WindowSwitcherAppEntry(id: "app:\(worker.lifetime)", processIdentifier: pid,
+                let allWorkersRead = (helperPIDsByHost[pid] ?? []).isSubset(of: completedHelpers)
+                let previousList = completeWindowLists[pid]
+                if !unavailableScan, allWorkersRead {
+                    let listReadAt = result.windowListReadAt ?? startedAt
+                    let windowServerNumbersAtEmptyRead = entries.isEmpty
+                        ? emptyListExclusions(for: pid, readAt: listReadAt, recordsBeforeScan: recordsBeforeScan,
+                                              previousList: previousList) : nil
+                    completeWindowLists[pid] = .init(startedAt: listReadAt,
+                        windowNumbers: Set(entries.compactMap(\.windowNumber)),
+                        windowServerNumbersAtEmptyRead: windowServerNumbersAtEmptyRead)
+                }
+                let completeList = completeWindowLists[pid]
+                if !result.windowListReadSucceeded, entries.isEmpty, let previous, !previous.isEmpty {
+                    entries = previous.map { var entry = $0; entry.metadataUnavailable = true; return entry }
+                } else if entries.isEmpty, !unavailableScan || isRetry || previous?.isEmpty == false {
+                    // Keep app metadata for WindowServer rows even if an incomplete
+                    // read could not produce any current AX windows.
+                    let application = WindowSwitcherAppEntry(id: "app:\(worker.lifetime)", processIdentifier: pid,
                         bundleIdentifier: app.bundleIdentifier, appName: app.localizedName ?? "App",
                         windowTitle: nil, icon: app.icon, windowElement: nil, isMinimized: false,
-                        applicationLaunchDate: app.launchDate, shortcutToken: nil, isHidden: app.isHidden)
-                    entry.metadataUnavailable = unavailableScan
-                    entries = [entry]
-                }
-                if !result.windowListReadSucceeded, entries.isEmpty, let previous {
-                    entries = previous.map { var entry = $0; entry.metadataUnavailable = true; return entry }
+                        applicationLaunchDate: app.launchDate, shortcutToken: nil, isHidden: app.isHidden,
+                        metadataUnavailable: unavailableScan || !allWorkersRead)
+                    entries = [application]
                 }
                 snapshots[pid] = entries
-                if previous != entries { markPublicationDirty() }
+                let changedWindowListFreshness = windowRecordsStartedAt.map { capturedAt in
+                    (previousList.map { $0.startedAt > capturedAt } == true)
+                        != (completeList.map { $0.startedAt > capturedAt } == true)
+                } ?? false
+                if previous != entries || changedWindowListFreshness
+                    || previousList?.windowNumbers != completeList?.windowNumbers
+                    || previousList?.windowServerNumbersAtEmptyRead != completeList?.windowServerNumbersAtEmptyRead {
+                    markPublicationDirty()
+                }
                 if openingLaunchPID != pid, let activePID = activeWorkerPID(for: pid) {
                     pendingFocus[pid] = (activePID == pid ? result.focusedID : helperFocusIDs[activePID], unavailableScan)
                     markPublicationDirty()
@@ -587,7 +607,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
     }
 
     func opening(sortMode: WindowSwitcherSortMode, deadlineReached: Bool = false) -> WindowSwitcherOpening? {
-        if openingLaunchPID != nil && isInvocationReady && launchCheckUpdated { publishCompletedUpdates() }
+        publishCompletedUpdates()
         guard isInvocationReady else { return nil }
         var focusedID = focusedWindowID
         var inferredID: String?
@@ -606,14 +626,15 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                 return nil
             }
         }
-        var rows = entries(sortMode: sortMode)
+        var rows = entries(sortMode: sortMode).filter { !$0.isAwaitingWindowConfirmation }
         if let inferredID, let index = rows.firstIndex(where: { $0.id == inferredID }) {
             let row = rows.remove(at: index)
             rows.insert(row, at: 0)
         }
         guard !rows.isEmpty else { return nil }
         if openingLaunchPID != nil { clearLaunchCheck() }
-        return WindowSwitcherOpening(entries: rows, focusedWindowID: focusedID)
+        let focus = rows.contains { $0.id == focusedID } ? focusedID : nil
+        return WindowSwitcherOpening(entries: rows, focusedWindowID: focus)
     }
 
     private func launchWindow(pid: pid_t, workerID: String) -> WindowSwitcherAppEntry? {
@@ -679,6 +700,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
         if processMapping.host(for: pid) == pid {
             snapshots.removeValue(forKey: pid)
             launchRetryRemovedNumbers.removeValue(forKey: pid)
+            completeWindowLists.removeValue(forKey: pid)
             removedProcesses.insert(pid)
             markPublicationDirty()
         }
@@ -727,6 +749,8 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
         publication.update(snapshots: snapshots, records: allSpacesRecords, recordsAreFresh: allSpacesRecordsAreFresh, localEntries: hostWindows.entries(),
                            helperProcessIdentifiers: helperPIDsByHost,
                            excludedFallbackNumbers: launchRetryRemovedNumbers,
+                           completeWindowLists: completeWindowLists,
+                           recordsStartedAt: windowRecordsStartedAt,
                            displayContext: { self.displayContext(for: $0) })
         if NSApp.isActive, let focusedID = hostWindows.focusedID {
             publication.recency.observeForeground(entries: publication.entries.filter {
@@ -740,13 +764,16 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
         schedulePublication()
     }
 
+    private func publishWindowRows() {
+        guard publicationDirty else { return }
+        publicationDirty = false
+        for pid in removedProcesses { publication.removeProcess(pid) }
+        removedProcesses.removeAll()
+        rebuildPublication()
+    }
+
     private func publishCompletedUpdates() {
-        if publicationDirty {
-            publicationDirty = false
-            for pid in removedProcesses { publication.removeProcess(pid) }
-            removedProcesses.removeAll()
-            rebuildPublication()
-        }
+        publishWindowRows()
         for (pid, focus) in pendingFocus where activeWorkerPID(for: pid) != nil {
             let entries = publication.entries.filter { $0.processIdentifier == pid }
             let id = entries.first { ($0.workerWindowID ?? $0.id) == focus.id }?.id
@@ -764,13 +791,13 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             guard !Task.isCancelled, let self, running else { return }
             publicationTask = nil
             let oldEntries = publication.entries
-            let oldFocus = publication.recency.focusedID
+            let oldFocus = focusedWindowID
             let wasComplete = isInitialDiscoveryComplete
             let wasReady = isInvocationReady
             let launchChanged = launchCheckUpdated
             launchCheckUpdated = false
             publishCompletedUpdates()
-            if oldEntries != publication.entries || oldFocus != publication.recency.focusedID
+            if oldEntries != publication.entries || oldFocus != focusedWindowID
                 || wasComplete != isInitialDiscoveryComplete || wasReady != isInvocationReady || launchChanged {
                 onChange?()
             }
@@ -794,7 +821,29 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                     != newRecords[$0]?.sorted { $0.windowNumber < $1.windowNumber }
             }
             let oldHelpers = helperPIDsByHost
-            if allSpacesRecords != result.records || allSpacesRecordsAreFresh != result.isFresh { markPublicationDirty() }
+            let capturedAt = result.startedAt ?? windowRecordsStartedAt
+            if let startedAt = result.startedAt {
+                // An older capture can finish after the AX list read. A newer
+                // capture can only retire exclusions for that read.
+                let recordsByHost = Dictionary(grouping: result.records) { processMapping.host(for: $0.processIdentifier) }
+                for (pid, list) in completeWindowLists {
+                    guard let numbersAtEmptyRead = list.windowServerNumbersAtEmptyRead else { continue }
+                    let captured = recordsByHost[pid, default: []]
+                    completeWindowLists[pid]?.windowServerNumbersAtEmptyRead = startedAt <= list.startedAt
+                        ? numbersAtEmptyRead.union(captured.lazy.filter(Self.canBeExcludedByEmptyAXRead).map(\.windowNumber))
+                        : numbersAtEmptyRead.intersection(captured.lazy.filter { $0.isOnActiveSpace != false }.map(\.windowNumber))
+                }
+            }
+            let windowListsChangedFreshness = completeWindowLists.values.contains { list in
+                (windowRecordsStartedAt.map { $0 < list.startedAt } == true) != (capturedAt.map { $0 < list.startedAt } == true)
+            }
+            let pendingWindowEvidenceChanged = result.startedAt.map {
+                publication.hasNewPendingWindowEvidence(from: windowRecordsStartedAt, to: $0)
+            } == true
+            if allSpacesRecords != result.records || allSpacesRecordsAreFresh != result.isFresh
+                || windowListsChangedFreshness || pendingWindowEvidenceChanged {
+                markPublicationDirty()
+            }
             allSpacesRecords = result.records
             if result.isFresh, !launchRetryRemovedNumbers.isEmpty {
                 let recordedNumbers = Set(result.records.map(\.windowNumber))
@@ -805,6 +854,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             }
             helperPIDsByHost = processMapping.helpersByHost(owningWindowsIn: allSpacesRecords)
             allSpacesRecordsAreFresh = result.isFresh
+            windowRecordsStartedAt = capturedAt
             if oldHelpers != helperPIDsByHost { reloadApplications() }
             // New helper ownership and missing AX events must schedule a scoped
             // scan, including when another read of that host is already active.
@@ -822,13 +872,40 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
         }
     }
 
+    private func emptyListExclusions(for pid: pid_t, readAt: ContinuousClock.Instant,
+                                     recordsBeforeScan: [WindowSwitcherWindowRecord],
+                                     previousList: WindowSwitcherPublishedWindows.CompleteWindowList?) -> Set<CGWindowID> {
+        let captureFollowsRead = windowRecordsStartedAt.map { $0 > readAt } == true
+        let recordsAtRead = captureFollowsRead ? recordsBeforeScan : allSpacesRecords
+        var excluded = Set(recordsAtRead.lazy.filter {
+            self.processMapping.host(for: $0.processIdentifier) == pid && Self.canBeExcludedByEmptyAXRead($0)
+        }.map(\.windowNumber))
+        // AX can already identify a closed window before WindowServer has
+        // provided its first usable capture.
+        excluded.formUnion(previousList?.windowNumbers ?? [])
+        excluded.formUnion(previousList?.windowServerNumbersAtEmptyRead ?? [])
+        excluded.subtract(allSpacesRecords.lazy.filter {
+            self.processMapping.host(for: $0.processIdentifier) == pid && $0.isOnActiveSpace == false
+        }.map(\.windowNumber))
+        guard captureFollowsRead else { return excluded }
+        return excluded.intersection(allSpacesRecords.lazy.filter {
+            self.processMapping.host(for: $0.processIdentifier) == pid && $0.isOnActiveSpace != false
+        }.map(\.windowNumber))
+    }
+
+    private static func canBeExcludedByEmptyAXRead(_ record: WindowSwitcherWindowRecord) -> Bool {
+        record.isOnActiveSpace != false
+            && (record.isOnScreen == true || (record.isOnScreen == nil && record.hasSpace != true))
+    }
+
     /// Only confirmed system IDs link AX and CG identities. Geometry/title
     /// guesses remain preview-only and must never rename a row or route actions.
     static func mergeAllSpacesEntries(_ entries: [WindowSwitcherAppEntry], records: [WindowSwitcherWindowRecord],
                                       knownWindowIDs: [CGWindowID: String] = [:],
                                       confirmedAXWindowNumbers: Set<CGWindowID> = [],
-                                      hasConfirmedEmptyAXSnapshot: Bool = false,
+                                      windowNumbersExcludedByEmptyAXList: Set<CGWindowID> = [],
                                       helperProcessIdentifiers: Set<pid_t> = [],
+                                      unconfirmedWindowNumbers: Set<CGWindowID> = [],
                                       excludedFallbackNumbers: Set<CGWindowID> = []) -> [WindowSwitcherAppEntry] {
         guard let application = entries.first else { return entries }
         let hostPID = application.processIdentifier
@@ -867,8 +944,10 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                excludedFallbackNumbers.contains(record.windowNumber) { return nil }
             // A complete empty AX scan rules out current-Space window rows.
             // WindowServer may still retain named surfaces after the last window
-            // closes. Other-Space windows remain discoverable independently.
-            guard !hasConfirmedEmptyAXSnapshot || (record.isOnScreen == false || (record.isOnScreen == nil && record.hasSpace == true)) else { return nil }
+            // closes. Retain previously known rows while Space evidence catches up.
+            let awaitingConfirmation = unconfirmedWindowNumbers.contains(record.windowNumber)
+            guard !windowNumbersExcludedByEmptyAXList.contains(record.windowNumber) || awaitingConfirmation || record.isOnScreen == false
+                    || (record.isOnScreen == nil && record.hasSpace == true) else { return nil }
             // Unknown Space membership is not proof that a newly discovered
             // off-screen surface is a window. Previously AX-confirmed windows
             // may survive a missing Space query, but not a confirmed removal.
@@ -904,8 +983,10 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
     }
 
     static func matchingFallbackWindowID(_ entry: WindowSwitcherAppEntry, windows: [WindowSwitcherWindowSnapshot],
-                                         records: [WindowSwitcherWindowRecord] = []) -> String? {
-        let available = windows.filter { !$0.unavailable }
+                                         records: [WindowSwitcherWindowRecord] = [], expectedElement: AXUIElement? = nil) -> String? {
+        let available = windows.filter { window in
+            !window.unavailable && expectedElement.map { CFEqual($0, window.element) } != false
+        }
         if let number = entry.windowNumber {
             let candidates = available.map {
                 WindowSwitcherAppEntry(id: $0.id, processIdentifier: entry.processIdentifier,
@@ -927,6 +1008,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
     /// Wait for Space transitions by observing fresh state, never replaying the
     /// app activation or choosing an arbitrary same-title window.
     static func waitForFallbackWindow(_ entry: WindowSwitcherAppEntry,
+                                      expectedElement: AXUIElement? = nil,
                                       timeout: Duration = .seconds(1.2),
                                       scan: () async -> WindowSwitcherScan,
                                       records: () async -> [WindowSwitcherWindowRecord]) async -> String? {
@@ -938,14 +1020,20 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             let currentRecords = await records()
             guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
             if snapshot.windowListReadSucceeded,
-               let id = matchingFallbackWindowID(entry, windows: snapshot.windows, records: currentRecords) { return id }
+               let id = matchingFallbackWindowID(entry, windows: snapshot.windows, records: currentRecords,
+                                                 expectedElement: expectedElement) { return id }
             guard ContinuousClock.now < deadline else { return nil }
             try? await Task.sleep(for: .milliseconds(60))
         } while true
     }
 
-    private func containsCurrentEntry(_ entry: WindowSwitcherAppEntry) -> Bool {
-        entries(sortMode: .fixed).contains { $0.id == entry.id }
+    private func currentEntry(matching entry: WindowSwitcherAppEntry) -> WindowSwitcherAppEntry? {
+        entries(sortMode: .fixed).first { $0.id == entry.id }
+    }
+
+    func canActivate(_ entry: WindowSwitcherAppEntry) -> Bool {
+        // The open chooser may still hold the row from before it became pending.
+        currentEntry(matching: entry)?.isAwaitingWindowConfirmation == false
     }
 
     func activate(_ entry: WindowSwitcherAppEntry, intent: WindowSwitcherActivationIntent) async -> WindowSwitcherActionResult {
@@ -956,9 +1044,10 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             refresh()
             return result
         }
-        guard containsCurrentEntry(entry),
+        guard canActivate(entry),
               let worker = processWorker(for: entry),
               let app = NSRunningApplication(processIdentifier: entry.processIdentifier), !app.isTerminated else { return .unavailable }
+        let expectedElement = entry.windowElement ?? publication.retainedAXElement(for: entry)
         var isFallback = entry.windowElement == nil && entry.windowNumber != nil
         guard entry.applicationLaunchDate == nil || app.launchDate == nil || entry.applicationLaunchDate == app.launchDate else { return .unavailable }
         let isValid: Bool
@@ -989,7 +1078,9 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             resolved = await worker.resolveOffSpaceWindow(number, ownerPID: ownerPID, cancellation: intent.cancellation)
         } else { resolved = nil }
         guard intent.shouldContinue(), processWorker(for: entry) === worker, !app.isTerminated else { return .cancelled }
+        guard canActivate(entry) else { return .unavailable }
         if let resolved {
+            guard expectedElement.map({ CFEqual($0, resolved.element) }) != false else { return .unavailable }
             if app.isHidden {
                 _ = app.unhide()
                 let deadline = ContinuousClock.now + .seconds(1)
@@ -999,6 +1090,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                 }
             }
             guard intent.shouldContinue(), !app.isTerminated, !app.isHidden else { return .cancelled }
+            guard canActivate(entry) else { return .unavailable }
             let result = await worker.focusOffSpaceWindow(resolved, cancellation: intent.cancellation)
             guard intent.shouldContinue() else { return .cancelled }
             let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == entry.processIdentifier
@@ -1015,7 +1107,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             switch request {
             case .unhide: _ = app.unhide()
             case .activate:
-                if needsExactReveal, let number = entry.windowNumber,
+                if needsExactReveal, expectedElement == nil, let number = entry.windowNumber,
                    WindowSwitcherWindowServer.activate(number, pid: ownerPID, cancellation: intent.cancellation) { return }
                 NSApp.yieldActivation(to: app)
                 if isFallback {
@@ -1045,7 +1137,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
         if isFallback {
             // Re-read after the owning app switches Spaces. Never choose one of
             // several same-title/geometry candidates or replay activation.
-            guard let matchedID = await Self.waitForFallbackWindow(entry, scan: { await worker.scan() },
+            guard let matchedID = await Self.waitForFallbackWindow(entry, expectedElement: expectedElement, scan: { await worker.scan() },
                 records: { await self.allSpacesCatalog.freshRecordsForActivation() }) else {
                 return intent.shouldContinue() ? .unavailable : .cancelled
             }
@@ -1056,6 +1148,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
         }
         guard intent.shouldContinue(),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else { return .cancelled }
+        guard canActivate(entry) else { return .unavailable }
         let result = await worker.perform(targetID, close: false, cancellation: cancellation)
         let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == entry.processIdentifier
         if result == .succeeded && isFrontmost { publication.recency.record(entry.id) }
@@ -1083,23 +1176,55 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             refresh()
             return result
         }
-        guard entry.isWindowEntry, containsCurrentEntry(entry), let worker = processWorker(for: entry) else { return .unavailable }
-        var targetID = entry.workerWindowID ?? entry.id
-        if entry.windowElement == nil {
-            guard await allSpacesCatalog.isCurrentFallback(entry) else { return .unavailable }
+        guard let target = confirmedCloseTarget(matching: entry),
+              let worker = processWorker(for: target) else { return .unavailable }
+        let targetID: String
+        if let element = target.windowElement {
+            if let originalElement = entry.windowElement {
+                guard CFEqual(originalElement, element) else { return .unavailable }
+                targetID = target.workerWindowID ?? target.id
+            } else {
+                // The menu may still hold a WindowServer-only row. Validate
+                // that row before using the Accessibility handle found later.
+                guard entry.windowNumber == target.windowNumber,
+                      await allSpacesCatalog.isCurrentFallback(entry),
+                      let current = confirmedCloseTarget(matching: entry),
+                      current.windowNumber == entry.windowNumber, processWorker(for: current) === worker,
+                      let currentElement = current.windowElement, CFEqual(currentElement, element) else { return .unavailable }
+                targetID = current.workerWindowID ?? current.id
+            }
+        } else {
+            let previousElement = publication.retainedAXElement(for: target)
+            let fallback = entry.windowElement == nil ? entry : target
+            guard fallback.windowNumber == target.windowNumber,
+                  await allSpacesCatalog.isCurrentFallback(fallback) else { return .unavailable }
             let scan = await worker.scan()
             guard scan.windowListReadSucceeded,
-                  let matchedID = Self.matchingFallbackWindowID(entry, windows: scan.windows, records: allSpacesRecords) else { return .unavailable }
-            targetID = matchedID
+                  let matchedID = Self.matchingFallbackWindowID(target, windows: scan.windows, records: allSpacesRecords),
+                  let matchedWindow = scan.windows.first(where: { $0.id == matchedID }),
+                  let current = confirmedCloseTarget(matching: target), current.windowNumber == target.windowNumber,
+                  processWorker(for: current) === worker else { return .unavailable }
+            // A reused WindowServer number cannot override a known AX identity.
+            let currentElement = current.windowElement ?? publication.retainedAXElement(for: current)
+            guard entry.windowElement.map({ CFEqual($0, matchedWindow.element) }) != false,
+                  previousElement.map({ CFEqual($0, matchedWindow.element) }) != false,
+                  currentElement.map({ CFEqual($0, matchedWindow.element) }) != false else { return .unavailable }
+            targetID = matchedWindow.id
         }
-        guard processWorker(for: entry) === worker else { return .unavailable }
         let result = await worker.perform(targetID, close: true)
         refresh()
         return result
     }
 
+    private func confirmedCloseTarget(matching entry: WindowSwitcherAppEntry) -> WindowSwitcherAppEntry? {
+        guard let current = currentEntry(matching: entry), current.processIdentifier == entry.processIdentifier,
+              current.isWindowEntry, !current.isAwaitingWindowConfirmation,
+              current.windowElement != nil || !current.metadataUnavailable else { return nil }
+        return current
+    }
+
     func quitApplication(_ entry: WindowSwitcherAppEntry) -> WindowSwitcherActionResult {
-        guard containsCurrentEntry(entry),
+        guard currentEntry(matching: entry) != nil,
               let app = NSRunningApplication(processIdentifier: entry.processIdentifier), !app.isTerminated else { return .unavailable }
         guard entry.applicationLaunchDate == nil || app.launchDate == nil || entry.applicationLaunchDate == app.launchDate else { return .unavailable }
         let requested = app.terminate()
