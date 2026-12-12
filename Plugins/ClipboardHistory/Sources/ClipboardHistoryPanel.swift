@@ -973,6 +973,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     @Published private(set) var previewResetRevision: UInt = 0
     @Published private(set) var isPreviewPresentationActive = false
     @Published private(set) var runtimeStatus = RuntimeStatus.loading
+    private(set) var historyClearCompletionRevision: UInt = 0
 
     private var allItems: [ClipboardHistoryItem] = []
     private var allSavedItems: [ClipboardSavedItem] = []
@@ -992,7 +993,9 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     private var searchProgressTask: Task<Void, Never>?
     private var presentationPreparationTask: Task<Void, Never>?
     private var presentationPreparationGeneration: UInt64 = 0
+    private var pendingPresentationSources: PresentationSources?
     private var pendingPresentationFilters: ClipboardHistoryFilterState?
+    private var pendingSnippetRevealID: UUID?
     private var filterRefreshTask: Task<Void, Never>?
     private var filterRefreshGeneration: UInt64 = 0
     private let searchProgressDelayNanoseconds: UInt64
@@ -1001,6 +1004,12 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     private var currentHistoryRevision: UInt64 = 0
     private var currentSavedRevision: UInt64 = 0
     private let presentationPreparationCheckpointForTesting: (@Sendable () -> Void)?
+
+    private struct PresentationSources: Sendable {
+        var history: [ClipboardHistoryItem]
+        var saved: [ClipboardSavedItem]
+        var changedHistoryIDs: Set<UUID> = []
+    }
 
     private struct InitialPage {
         let historyRevision: UInt64
@@ -1017,16 +1026,25 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     private struct PresentationPreparationSnapshot: Sendable {
-        let index: ClipboardPanelPresentationIndex
+        var index: ClipboardPanelPresentationIndex
         let itemIndexByID: [UUID: Int]
-        let historyItemCount: Int
+        var historyItemCount: Int
         let availableClipItemIDs: Set<UUID>
         let availableSnippetIDs: Set<UUID>
-        let savedClipIDs: Set<UUID>
-        let scopeModes: [ClipboardPanelMode]
-        let contentFilters: [ClipboardHistoryContentFilter]
-        let semanticFilters: [ClipboardHistorySemanticFilter]
-        let filterFamilies: [ClipboardHistoryFilterFamily]
+        var savedClipIDs: Set<UUID>
+
+        mutating func applyHistoryChanges(from original: [ClipboardHistoryItem], to latest: PresentationSources) -> Bool {
+            for id in latest.changedHistoryIDs {
+                guard let position = itemIndexByID[id], latest.history.indices.contains(position),
+                      latest.history[position].id == id else { return false }
+                let previous = original[position]
+                let item = latest.history[position]
+                index.update(item, id: id)
+                historyItemCount += (item.isInHistory ? 1 : 0) - (previous.isInHistory ? 1 : 0)
+                if item.isSaved { savedClipIDs.insert(id) } else { savedClipIDs.remove(id) }
+            }
+            return true
+        }
     }
 
     init(
@@ -1055,11 +1073,33 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     ) {
         if let revision {
             guard revision != currentHistoryRevision else { return }
-            invalidatePresentationPreparationForSourceMutation()
         } else {
-            guard items != allItems else { return }
-            invalidatePresentationPreparationForSourceMutation()
+            guard items != (pendingPresentationSources?.history ?? allItems) else { return }
         }
+        if var sources = pendingPresentationSources {
+            let hasSameCount = items.count == sources.history.count
+            sources.history = items
+            currentHistoryRevision = revision ?? (currentHistoryRevision &+ 1)
+            if let changedIDs, hasSameCount {
+                // Backfill can publish many small changes while the index is being built.
+                // Reconcile the latest metadata once before making the opening page available.
+                sources.changedHistoryIDs.formUnion(changedIDs)
+                pendingPresentationSources = sources
+            } else {
+                startPresentationPreparation(with: sources)
+            }
+            return
+        }
+        applyItems(items, revision: revision, changedIDs: changedIDs, knownChanges: knownChanges)
+    }
+
+    private func applyItems(
+        _ items: [ClipboardHistoryItem],
+        revision: UInt64?,
+        changedIDs: Set<UUID>? = nil,
+        knownChanges: [ClipboardHistoryMutation.Change]? = nil
+    ) {
+        invalidateFilterRefreshForSourceMutation()
         let changes: [ClipboardHistoryMutation.Change]
         let hasKnownPositions = items.count == allItems.count && changedIDs?.allSatisfy({ id in
                itemIndexByID[id].map { items.indices.contains($0) && items[$0].id == id } == true
@@ -1120,7 +1160,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
         // Indexed pages update synchronously. Publish their final order once instead of
         // first publishing stale positions, then moving the same rows a second time.
-        if mode != .snippets, (isSearching || changesResults),
+        if mode != .snippets, changesResults,
            query.isEmpty, contentFilter == .all, semanticFilter == .any,
            presentationIndex != nil {
             scheduleSearch(debounced: false)
@@ -1135,11 +1175,8 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
         if immediatelyReconciled != visibleItems { visibleItems = immediatelyReconciled }
         guard mode != .snippets else { return }
-        if isSearching || changesResults {
+        if changesResults {
             scheduleSearch(debounced: false)
-        } else {
-            let updated = visibleItems.map { changedByID[$0.id] ?? $0 }
-            if updated != visibleItems { visibleItems = updated }
         }
     }
 
@@ -1172,11 +1209,20 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     func updateSavedItems(_ items: [ClipboardSavedItem], revision: UInt64? = nil) {
         if let revision {
             guard revision != currentSavedRevision else { return }
-            invalidatePresentationPreparationForSourceMutation()
         } else {
-            guard items != allSavedItems else { return }
-            invalidatePresentationPreparationForSourceMutation()
+            guard items != (pendingPresentationSources?.saved ?? allSavedItems) else { return }
         }
+        if var sources = pendingPresentationSources {
+            sources.saved = items
+            currentSavedRevision = revision ?? (currentSavedRevision &+ 1)
+            startPresentationPreparation(with: sources)
+            return
+        }
+        applySavedItems(items, revision: revision)
+    }
+
+    private func applySavedItems(_ items: [ClipboardSavedItem], revision: UInt64?) {
+        invalidateFilterRefreshForSourceMutation()
         guard items != allSavedItems else {
             currentSavedRevision = revision ?? currentSavedRevision
             return
@@ -1215,7 +1261,9 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         savedRevision: UInt64? = nil,
         initialFilters: ClipboardHistoryFilterState = .defaults
     ) {
+        pendingPresentationSources = nil
         pendingPresentationFilters = nil
+        pendingSnippetRevealID = nil
         presentationPreparationTask?.cancel()
         presentationPreparationTask = nil
         filterRefreshGeneration &+= 1
@@ -1258,7 +1306,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             items: items,
             savedItems: savedItems
         ) else { return }
-        applyFilterAvailability(preparation)
+        applyFilterAvailability(preparation.index)
         applyFilterState(initialFilters)
         allItems = items
         allSavedItems = savedItems
@@ -1288,33 +1336,36 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     func cancelPresentationPreparation() {
+        let sources = pendingPresentationSources
+        pendingPresentationSources = nil
         pendingPresentationFilters = nil
+        pendingSnippetRevealID = nil
         presentationPreparationGeneration &+= 1
         presentationPreparationTask?.cancel()
         presentationPreparationTask = nil
         filterRefreshGeneration &+= 1
         filterRefreshTask?.cancel()
         filterRefreshTask = nil
+        searchGeneration &+= 1
+        searchTask?.cancel()
+        searchTask = nil
         searchProgressTask?.cancel()
+        isSearching = false
         showsSearchProgress = false
+        if let sources {
+            // Dismissing the panel cancels the presentation, but later narrow updates
+            // still assume that all earlier source updates have been applied.
+            applyItems(sources.history, revision: currentHistoryRevision)
+            applySavedItems(sources.saved, revision: currentSavedRevision)
+        }
         isPreparingPresentation = false
     }
 
-    private func invalidatePresentationPreparationForSourceMutation() {
-        if presentationPreparationTask != nil || isPreparingPresentation {
-            presentationPreparationGeneration &+= 1
-            presentationPreparationTask?.cancel()
-            presentationPreparationTask = nil
-            searchProgressTask?.cancel()
-            searchProgressTask = nil
-            showsSearchProgress = false
-            isPreparingPresentation = false
-        }
-        if filterRefreshTask != nil {
-            filterRefreshGeneration &+= 1
-            filterRefreshTask?.cancel()
-            filterRefreshTask = nil
-        }
+    private func invalidateFilterRefreshForSourceMutation() {
+        guard let filterRefreshTask else { return }
+        filterRefreshGeneration &+= 1
+        filterRefreshTask.cancel()
+        self.filterRefreshTask = nil
     }
 
     func prepareForPresentationAsynchronously(
@@ -1328,19 +1379,13 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         let openingFilters = initialFilters ?? ClipboardHistoryFilterState(scope: initialMode)
         // A visible opening may join background preparation with a different destination.
         pendingPresentationFilters = openingFilters
-        if isPreparingPresentation,
+        pendingSnippetRevealID = nil
+        if pendingPresentationSources != nil,
            let historyRevision, let savedRevision,
            historyRevision == currentHistoryRevision, savedRevision == currentSavedRevision {
             applyFilterState(openingFilters)
             return
         }
-        presentationPreparationTask?.cancel()
-        filterRefreshGeneration &+= 1
-        filterRefreshTask?.cancel()
-        filterRefreshTask = nil
-        presentationPreparationGeneration &+= 1
-        let generation = presentationPreparationGeneration
-
         if let historyRevision, let savedRevision, let page = initialPage,
            page.historyRevision == historyRevision,
            page.savedRevision == savedRevision {
@@ -1354,6 +1399,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             return
         }
 
+        invalidateFilterRefreshForSourceMutation()
         searchTask?.cancel()
         searchProgressTask?.cancel()
         searchGeneration &+= 1
@@ -1370,23 +1416,28 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         focusRequestID &+= 1
         currentHistoryRevision = historyRevision ?? (currentHistoryRevision &+ 1)
         currentSavedRevision = savedRevision ?? (currentSavedRevision &+ 1)
-        let preparedHistoryRevision = currentHistoryRevision
-        let preparedSavedRevision = currentSavedRevision
 
         let progressDelay = searchProgressDelayNanoseconds
         searchProgressTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: progressDelay) } catch { return }
-            guard let self, !Task.isCancelled,
-                  generation == self.presentationPreparationGeneration,
-                  self.isPreparingPresentation else { return }
+            guard let self, !Task.isCancelled, self.isPreparingPresentation else { return }
             self.showsSearchProgress = true
         }
+        startPresentationPreparation(with: .init(history: items, saved: savedItems))
+    }
 
+    private func startPresentationPreparation(with sources: PresentationSources) {
+        // A source update can supersede an unfinished open. Retain the other source and the
+        // user's current scope and query while rebuilding from the newest pair of snapshots.
+        pendingPresentationSources = .init(history: sources.history, saved: sources.saved)
+        presentationPreparationTask?.cancel()
+        presentationPreparationGeneration &+= 1
+        let generation = presentationPreparationGeneration
         let preparationCheckpoint = presentationPreparationCheckpointForTesting
         let worker = Task.detached(priority: .userInitiated) {
             Self.preparePresentationSnapshot(
-                items: items,
-                savedItems: savedItems,
+                items: sources.history,
+                savedItems: sources.saved,
                 cancelsWhenTaskIsCancelled: true,
                 checkpoint: preparationCheckpoint
             )
@@ -1397,16 +1448,21 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             } onCancel: {
                 worker.cancel()
             }
-            guard let self, let preparation, !Task.isCancelled,
-                  generation == self.presentationPreparationGeneration,
-                  preparedHistoryRevision == self.currentHistoryRevision,
-                  preparedSavedRevision == self.currentSavedRevision else { return }
+            guard let self, var preparation, let latest = self.pendingPresentationSources, !Task.isCancelled,
+                  generation == self.presentationPreparationGeneration else { return }
+            // A capture may replace or move a clip while leaving the row count unchanged.
+            guard preparation.applyHistoryChanges(from: sources.history, to: latest) else {
+                self.startPresentationPreparation(with: latest)
+                return
+            }
+            self.pendingPresentationSources = nil
+            self.presentationPreparationTask = nil
             self.searchProgressTask?.cancel()
             self.showsSearchProgress = false
             self.applyPreparedPresentation(
                 preparation,
-                items: items,
-                savedItems: savedItems
+                items: latest.history,
+                savedItems: latest.saved
             )
             self.isPreparingPresentation = false
             self.scheduleSearch(debounced: false, cachesInitialPage: true)
@@ -1426,6 +1482,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
         updateItems(items, revision: historyRevision)
         updateSavedItems(savedItems, revision: savedRevision)
+        guard pendingPresentationSources == nil else { return }
         if let index = presentationIndex {
             applyReactivatedFilterAvailability(index)
             return
@@ -1542,7 +1599,12 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     func updateRuntimeStatus(_ status: RuntimeStatus) {
-        if runtimeStatus != status { runtimeStatus = status }
+        guard runtimeStatus != status else { return }
+        // A short clear can start and finish between SwiftUI renders.
+        if runtimeStatus.isClearingHistory, !status.isClearingHistory {
+            historyClearCompletionRevision &+= 1
+        }
+        runtimeStatus = status
     }
 
     func isSavedPresentation(_ itemID: UUID) -> Bool {
@@ -1592,6 +1654,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         let next = filters.applying(action)
         if isPreparingPresentation { pendingPresentationFilters = next }
         if next != filters {
+            pendingSnippetRevealID = nil
             let focusedItemID = selectedItemID
             applyFilterState(next)
             requestedScrollItemID = focusedItemID
@@ -1640,13 +1703,19 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     /// Batch these changes so no intermediate search can replace the new selection.
     func revealCreatedSnippet(id: UUID, savedItems: [ClipboardSavedItem]) {
         guard savedItems.contains(where: { $0.id == id && $0.isSnippet }) else { return }
+        let snippetFilters = ClipboardHistoryFilterState(scope: .snippets)
+        if pendingPresentationSources != nil {
+            pendingPresentationFilters = snippetFilters
+            pendingSnippetRevealID = id
+            query = ""
+            applyFilterState(snippetFilters)
+            updateSavedItems(savedItems)
+            return
+        }
         isPreparingPresentation = true
         updateSavedItems(savedItems)
         query = ""
-        contentFilter = .all
-        semanticFilter = .any
-        savedOnly = false
-        showSnippetScope()
+        applyFilterState(snippetFilters)
         if availableScopeModes.count > 1, !availableScopeModes.contains(.all) {
             availableScopeModes.insert(.all, at: 0)
         }
@@ -1846,7 +1915,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         guard let id = actionItemIDs.first else { return "" }
         if let snippet = savedItem(forPresentationID: id) { return snippet.title }
         guard let item = visibleItems.first(where: { $0.id == id }) else { return "" }
-        let title = item.savedMetadata?.title ?? item.text
+        let title = item.savedMetadata?.title ?? item.preferredPreviewTitle
         return title.isEmpty ? (item.sourceApplication?.name ?? "")
             : String(title.prefix(120)).replacingOccurrences(of: "\n", with: " ")
     }
@@ -1856,7 +1925,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     func waitForPresentationPreparationForTesting() async {
-        await presentationPreparationTask?.value
+        while let task = presentationPreparationTask { await task.value }
     }
 
     func waitForFilterRefreshForTesting() async {
@@ -1894,7 +1963,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             items: items,
             savedItems: savedItems
         ) else { return }
-        applyFilterAvailability(preparation)
+        applyFilterAvailability(preparation.index)
     }
 
     private func applyFilterAvailability(_ index: ClipboardPanelPresentationIndex) {
@@ -1902,13 +1971,6 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         availableContentFilters = index.contentFilters
         availableSemanticFilters = index.semanticFilters
         availableFilterFamilies = index.filterFamilies
-    }
-
-    private func applyFilterAvailability(_ snapshot: PresentationPreparationSnapshot) {
-        availableScopeModes = snapshot.scopeModes
-        availableContentFilters = snapshot.contentFilters
-        availableSemanticFilters = snapshot.semanticFilters
-        availableFilterFamilies = snapshot.filterFamilies
     }
 
     private func appendAvailableFilterOptions<S: Sequence>(
@@ -1954,7 +2016,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         items: [ClipboardHistoryItem],
         savedItems: [ClipboardSavedItem]
     ) {
-        applyFilterAvailability(preparation)
+        applyFilterAvailability(preparation.index)
         applyFilterState(pendingPresentationFilters ?? .defaults)
         pendingPresentationFilters = nil
         allItems = items
@@ -1973,7 +2035,12 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             visibleSavedPresentationItemIDs = []
             hasMoreResults = false
         }
-        selectedItemID = filters.hasSecondaryFilters ? nil : preparation.index.page(in: mode, limit: 1).first?.item.id
+        if let pendingSnippetRevealID, availableSnippetIDs.contains(pendingSnippetRevealID) {
+            selectedItemID = pendingSnippetRevealID
+        } else {
+            selectedItemID = filters.hasSecondaryFilters ? nil : preparation.index.page(in: mode, limit: 1).first?.item.id
+        }
+        pendingSnippetRevealID = nil
         requestedScrollItemID = selectedItemID
         isMultiSelectionEnabled = false
         selectedItemIDs = []
@@ -2025,11 +2092,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             historyItemCount: historyItemCount,
             availableClipItemIDs: availableClipItemIDs,
             availableSnippetIDs: availableSnippetIDs,
-            savedClipIDs: savedClipIDs,
-            scopeModes: index.scopeModes,
-            contentFilters: index.contentFilters,
-            semanticFilters: index.semanticFilters,
-            filterFamilies: index.filterFamilies
+            savedClipIDs: savedClipIDs
         )
     }
 
@@ -2182,7 +2245,11 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                 worker.cancel()
             }
             guard !Task.isCancelled, let self, generation == self.searchGeneration else { return }
-            var displayedItems = result.items
+            // Metadata-only updates can land while the worker searches its snapshot.
+            var displayedItems = result.items.map { item in
+                guard !result.snippetIDs.contains(item.id), let position = itemIndexByID[item.id] else { return item }
+                return allItems[position]
+            }
             var snippetIDs = result.snippetIDs
             let anchor = matchingPresentationAnchor(query: .init(query))
             if let anchor,
@@ -2374,7 +2441,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
     private var positionSaveTask: Task<Void, Never>?
     private let previewCache = ClipboardEmbeddedPreviewCache()
     private let rowThumbnailCache = ClipboardEmbeddedPreviewCache.rowThumbnails()
-    private let richTextPreviewCache = ClipboardRichTextPreviewCache()
+    private let richTextPreviewCache: ClipboardRichTextPreviewCache
     private var itemSubscriptions = Set<AnyCancellable>()
     private var keyMonitor: Any?
     private var needsFilterRefreshOnActivation = false
@@ -2413,6 +2480,10 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         self.savedLibraryController = savedLibraryController
         self.itemShortcutStore = itemShortcutStore
         self.previewPasteboard = previewPasteboard
+        self.richTextPreviewCache = ClipboardRichTextPreviewCache(
+            htmlReader: previewPasteboard.htmlPreviewReader,
+            publishColorMetadata: { [weak historyController] in historyController?.publishRichTextColorMetadata($0) }
+        )
         self.localization = localization
         self.onIgnoreNextCopy = onIgnoreNextCopy
         self.onManualClipboardWrite = onManualClipboardWrite
@@ -2625,6 +2696,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
 
     private func updatePreviewVisibility(_ showsPreview: Bool) {
         if !showsPreview {
+            previewPasteboard.htmlPreviewReader?.stopImmediately()
             previewCache.cancelPendingLoads()
             richTextPreviewCache.invalidatePendingLoad()
         }
@@ -2719,6 +2791,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         savePendingPanelPosition()
         model.cancelPresentationPreparation()
         model.resetPreviewPresentation()
+        previewPasteboard.htmlPreviewReader?.stopImmediately()
         if discardsPreviews {
             previewCache.removeAll()
             rowThumbnailCache.removeAll()
@@ -2747,6 +2820,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         windowSnapCoordinator.cancelDragging()
         savePendingPanelPosition()
         model.resetPreviewPresentation()
+        previewPasteboard.htmlPreviewReader?.stopImmediately()
         previewCache.cancelPendingLoads()
         rowThumbnailCache.cancelPendingLoads()
         richTextPreviewCache.invalidatePendingLoad()
@@ -3841,14 +3915,17 @@ enum ClipboardHistorySearchQueryPresentation {
 
 @MainActor
 struct ClipboardRichTextPreviewView: View {
+    private static let minimumSideBySideWidth: CGFloat = 500
+
     let item: ClipboardHistoryItem
     let localization: PluginLocalization
     var cache: ClipboardRichTextPreviewCache? = nil
 
     var resetID: UInt = 0
     var isActive = true
+    var availableWidth: CGFloat = 0
     @State private var retryID: UInt = 0
-    @State private var preview: ClipboardRichTextPreviewResult?
+    @State private var loadedPreview: (key: ClipboardRichTextPreviewKey, result: ClipboardRichTextPreviewResult)?
     @Environment(\.colorScheme) private var appColorScheme
     @State private var canvasSelection = ClipboardRichTextCanvasSelection()
 
@@ -3856,7 +3933,61 @@ struct ClipboardRichTextPreviewView: View {
         canvasSelection.resolved(for: ClipboardRichTextCanvas(colorScheme: appColorScheme))
     }
 
+    private var preview: ClipboardRichTextPreviewResult? {
+        guard let loadedPreview,
+              ClipboardRichTextPreviewKey(item).canReuse(loadedPreview.result, from: loadedPreview.key) else { return nil }
+        return loadedPreview.result
+    }
+
     var body: some View {
+        let key = ClipboardRichTextPreviewKey(item)
+        let color = ClipboardColorValue.literal(for: item).flatMap { color in
+            preview?.showsSwatch(color) == true ? color : nil
+        }
+        let isBesideText = color != nil && availableWidth >= Self.minimumSideBySideWidth
+        let layout = isBesideText
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+        layout {
+            previewContent(minimumCanvasHeight: isBesideText ? 62 : nil)
+            if let color {
+                ClipboardRichTextColorPreview(value: color, localization: localization, isBesideText: isBesideText)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(10)
+        .background(Color(nsColor: .underPageBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(PluginSettingsTheme.Palette.cardBorder, lineWidth: 1)
+        }
+        .onChange(of: item.id) { _, _ in canvasSelection = ClipboardRichTextCanvasSelection() }
+        .onChange(of: resetID) { _, _ in canvasSelection = ClipboardRichTextCanvasSelection() }
+        .task(id: ClipboardPreviewRequestID(key: key, retry: retryID,
+                                            presentation: resetID, isActive: isActive)) {
+            guard isActive else {
+                loadedPreview = nil
+                return
+            }
+            if let cached = cache?.cachedPreview(for: item) {
+                loadedPreview = (key, cached)
+                return
+            }
+            loadedPreview = nil
+            guard await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
+            let fallbackText = item.previewFallbackText
+            let result: ClipboardRichTextPreviewResult
+            if let cache {
+                result = await cache.preview(for: item)
+            } else {
+                result = await ClipboardRichTextPreviewLoader.load(for: item, fallbackText: fallbackText)
+            }
+            guard !Task.isCancelled else { return }
+            loadedPreview = (key, result)
+        }
+    }
+
+    private func previewContent(minimumCanvasHeight: CGFloat?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(
@@ -3924,37 +4055,10 @@ struct ClipboardRichTextPreviewView: View {
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .padding(14)
+            .frame(minHeight: minimumCanvasHeight, alignment: .topLeading)
             .background(Color(nsColor: canvas.backgroundColor))
             .foregroundStyle(.primary)
             .environment(\.colorScheme, canvas.colorScheme)
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(10)
-        .background(Color(nsColor: .underPageBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(PluginSettingsTheme.Palette.cardBorder, lineWidth: 1)
-        }
-        .onChange(of: item.id) { _, _ in canvasSelection = ClipboardRichTextCanvasSelection() }
-        .onChange(of: resetID) { _, _ in canvasSelection = ClipboardRichTextCanvasSelection() }
-        .task(id: ClipboardPreviewRequestID(key: ClipboardEmbeddedPreviewKey(item), retry: retryID,
-                                            presentation: resetID, isActive: isActive)) {
-            preview = nil
-            guard isActive else { return }
-            if let cached = cache?.cachedPreview(for: item) {
-                preview = cached
-                return
-            }
-            guard await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
-            let fallbackText = item.text
-            let loadedPreview: ClipboardRichTextPreviewResult
-            if let cache {
-                loadedPreview = await cache.preview(for: item)
-            } else {
-                loadedPreview = await ClipboardRichTextPreviewLoader.load(for: item, fallbackText: fallbackText)
-            }
-            guard !Task.isCancelled else { return }
-            preview = loadedPreview
         }
     }
 
@@ -4195,7 +4299,7 @@ struct ClipboardHistoryPanelView: View {
         previewPasteboard: any ClipboardPasteboardAccess,
         previewCache: ClipboardEmbeddedPreviewCache = ClipboardEmbeddedPreviewCache(),
         rowThumbnailCache: ClipboardEmbeddedPreviewCache = .rowThumbnails(),
-        richTextPreviewCache: ClipboardRichTextPreviewCache = ClipboardRichTextPreviewCache(),
+        richTextPreviewCache: ClipboardRichTextPreviewCache? = nil,
         onCopyAndClose: @escaping (UUID) -> Void,
         onPasteAndClose: @escaping (UUID, Bool) -> Void,
         onIgnoreNextCopy: @escaping () -> Void,
@@ -4237,7 +4341,10 @@ struct ClipboardHistoryPanelView: View {
         self.previewPasteboard = previewPasteboard
         self.previewCache = previewCache
         self.rowThumbnailCache = rowThumbnailCache
-        self.richTextPreviewCache = richTextPreviewCache
+        self.richTextPreviewCache = richTextPreviewCache ?? ClipboardRichTextPreviewCache(
+            htmlReader: previewPasteboard.htmlPreviewReader,
+            publishColorMetadata: { [weak controller] in controller?.publishRichTextColorMetadata($0) }
+        )
         self.onCopyAndClose = onCopyAndClose
         self.onPasteAndClose = onPasteAndClose
         self.onIgnoreNextCopy = onIgnoreNextCopy
@@ -4413,6 +4520,9 @@ struct ClipboardHistoryPanelView: View {
             if model.isActionPalettePresented { onRefreshActionPalette(actionMenuEntries()) }
         }
         .onChange(of: model.actionContext) { _, _ in
+            if model.isActionPalettePresented { onRefreshActionPalette(actionMenuEntries()) }
+        }
+        .onChange(of: selectedItem.map(ClipboardPlainTextConversion.isAvailable(for:))) { _, _ in
             if model.isActionPalettePresented { onRefreshActionPalette(actionMenuEntries()) }
         }
         .onChange(of: model.isSearching) { _, _ in
@@ -4654,13 +4764,15 @@ struct ClipboardHistoryPanelView: View {
 
     private var historyResults: some View {
         GeometryReader { geometry in
+            let listWidth = listWidth(availableWidth: geometry.size.width)
+            let detailWidth = geometry.size.width - listWidth - 2 * Layout.columnSpacing - Layout.columnDividerWidth
             HStack(spacing: Layout.columnSpacing) {
                 historyList
-                    .frame(width: listWidth(availableWidth: geometry.size.width))
+                    .frame(width: listWidth)
                 if settings.showsPanelPreview {
                     Divider()
                         .frame(width: Layout.columnDividerWidth)
-                    detail
+                    detail(availableWidth: detailWidth)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -5010,6 +5122,10 @@ struct ClipboardHistoryPanelView: View {
         let isMarked = selectionNumber != nil
         let isSaved = model.effectiveSavedState(for: item)
         let isSavePending = model.pendingSavedItemIDs.contains(item.id)
+        let shouldResolvePlainTextEligibility = model.isPreviewPresentationActive
+            && !model.runtimeStatus.isClearingHistory
+            && item.allowsPlainTextRichImport == nil
+            && !ClipboardPlainTextConversion.isAvailable(for: item)
         return HStack(alignment: .center, spacing: PluginPaletteMetrics.rowContentSpacing) {
             rowLeadingControl(
                 item: item,
@@ -5084,6 +5200,13 @@ struct ClipboardHistoryPanelView: View {
                 }
         )
         .help(ClipboardHistoryTimestampFormatting.exactString(for: item.capturedAt, locale: locale))
+        .task(id: ClipboardPreviewRequestID(key: ClipboardEmbeddedPreviewKey(item),
+            retry: model.historyClearCompletionRevision,
+            presentation: model.previewResetRevision,
+            isActive: shouldResolvePlainTextEligibility)) {
+            guard shouldResolvePlainTextEligibility, await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
+            await controller.resolvePlainTextRichImportEligibility(for: item)
+        }
         .contextMenu {
             Button(localization.string("panel.footer.paste", defaultValue: "粘贴")) {
                 pastePanelItem(item.id, asPlainText: false)
@@ -5240,7 +5363,7 @@ struct ClipboardHistoryPanelView: View {
     }
 
     @ViewBuilder
-    private var detail: some View {
+    private func detail(availableWidth: CGFloat) -> some View {
         if let item = selectedItem {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -5283,7 +5406,7 @@ struct ClipboardHistoryPanelView: View {
                         .lineLimit(2)
                         .help(selectionOrderHint)
                 }
-                detailPreviewSurface(item)
+                detailPreviewSurface(item, availableWidth: availableWidth)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
@@ -6738,7 +6861,7 @@ struct ClipboardHistoryPanelView: View {
     }
 
     @ViewBuilder
-    private func detailPreviewSurface(_ item: ClipboardHistoryItem) -> some View {
+    private func detailPreviewSurface(_ item: ClipboardHistoryItem, availableWidth: CGFloat) -> some View {
         switch item.kind {
         case .image, .pdf:
             ClipboardEmbeddedPreviewView(
@@ -6779,7 +6902,8 @@ struct ClipboardHistoryPanelView: View {
         case .richText:
             ScrollView {
                 ClipboardRichTextPreviewView(item: item, localization: localization, cache: richTextPreviewCache,
-                    resetID: model.previewResetRevision, isActive: model.isPreviewPresentationActive)
+                    resetID: model.previewResetRevision, isActive: model.isPreviewPresentationActive,
+                    availableWidth: availableWidth)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         default:
@@ -6929,7 +7053,8 @@ struct ClipboardHistoryPanelView: View {
         if model.mode == .saved || model.savedOnly, let title = item.savedMetadata?.title, !title.isEmpty {
             return title
         }
-        return item.text.isEmpty ? kindTitle(item.kind) : item.text
+        let title = item.preferredPreviewTitle
+        return title.isEmpty ? kindTitle(item.kind) : title
     }
 
     private func previewableFile(

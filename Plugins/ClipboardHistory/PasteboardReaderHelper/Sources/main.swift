@@ -179,12 +179,16 @@ if let pasteboardNameValue = argumentValue(after: "--large-data-owner"),
     exit(0)
 }
 
+let importsHTML = CommandLine.arguments.contains("--verify-html-colors")
+    || CommandLine.arguments.contains("--render-html-preview")
 let defaultMemoryHeadroom = UInt64(384 * 1_024 * 1_024)
 let memoryHeadroom = argumentValue(after: "--memory-headroom-byte-count")
     .flatMap(UInt64.init) ?? defaultMemoryHeadroom
+// WebKit reserves large virtual arenas. The separate HTML process is bounded by
+// its resident memory watchdog, request size, and the parent's request deadline.
 guard memoryHeadroom >= 8 * 1_024 * 1_024,
       memoryHeadroom <= 1_024 * 1_024 * 1_024,
-      installAddressSpaceGrowthLimit(additionalByteCount: memoryHeadroom),
+      importsHTML || installAddressSpaceGrowthLimit(additionalByteCount: memoryHeadroom),
       let maximumPhysicalFootprint = maximumResidentMemoryFootprint(
           additionalByteCount: memoryHeadroom
       ) else {
@@ -223,12 +227,15 @@ while maximumRequests.map({ completedRequestCount < $0 }) ?? true {
     do {
         let requestData = try ClipboardPasteboardReaderWire.readFrame(
             from: input,
-            maximumByteCount: ClipboardPasteboardReaderWire.maximumRequestFrameByteCount
+            maximumByteCount: importsHTML
+                ? ClipboardPasteboardReaderWire.maximumHTMLRequestFrameByteCount
+                : ClipboardPasteboardReaderWire.maximumRequestFrameByteCount
         )
         let request = try ClipboardPasteboardReaderWire.decode(
             ClipboardPasteboardReaderRequest.self,
             from: requestData
         )
+        guard importsHTML == request.kind.usesHTMLImport else { break }
         let watchdog = ResidentMemoryWatchdog(
             maximumPhysicalFootprint: maximumPhysicalFootprint,
             stateFilePath: watchdogStateFilePath

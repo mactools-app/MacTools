@@ -10,10 +10,9 @@ struct ClipboardColorValue: Equatable, Sendable {
 
     init?(hex text: String) {
         let literal = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard literal.first == "#" else { return nil }
+        guard literal.first == "#", [4, 5, 7, 9].contains(literal.utf8.count) else { return nil }
         let digits = Array(literal.dropFirst().utf8)
-        guard [3, 4, 6, 8].contains(digits.count),
-              digits.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else {
+        guard digits.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else {
             return nil
         }
         let expanded = digits.count <= 4 ? digits.flatMap { [$0, $0] } : digits
@@ -37,8 +36,11 @@ struct ClipboardColorValue: Equatable, Sendable {
     }
 
     static func literal(for item: ClipboardHistoryItem) -> Self? {
-        guard item.kind == .plainText || item.kind == .richText else { return nil }
-        return Self(hex: item.text)
+        switch item.kind {
+        case .plainText: Self(hex: item.text)
+        case .richText: item.richTextColorLiteral.flatMap(Self.init(hex:))
+        default: nil
+        }
     }
 
     static func decodeNative(_ data: Data) -> Self? {
@@ -69,27 +71,9 @@ struct ClipboardColorSwatchView: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            ZStack {
-                Canvas { context, size in
-                    context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(ClipboardColorPreviewPalette.tileLight))
-                    let tile: CGFloat = 12
-                    for row in 0...Int(size.height / tile) {
-                        for column in 0...Int(size.width / tile) where (row + column).isMultiple(of: 2) {
-                            context.fill(
-                                Path(CGRect(x: CGFloat(column) * tile, y: CGFloat(row) * tile, width: tile, height: tile)),
-                                with: .color(ClipboardColorPreviewPalette.tileDark)
-                            )
-                        }
-                    }
-                }
-                value.color
-            }
-            .frame(width: 200, height: 160)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8).strokeBorder(.black.opacity(0.3), lineWidth: 1)
-            }
-            .accessibilityLabel(localization.string("content.kind.color", defaultValue: "颜色") + " " + value.hex)
+            ClipboardColorSwatch(value: value, cornerRadius: 8)
+                .frame(width: 200, height: 160)
+                .accessibilityLabel(localization.string("content.kind.color", defaultValue: "颜色") + " " + value.hex)
 
             Text(value.hex)
                 .font(PluginSettingsTheme.Typography.rowTitle.monospaced())
@@ -103,6 +87,79 @@ struct ClipboardColorSwatchView: View {
             "panel.color.preview.help",
             defaultValue: "固定中性背景；透明颜色显示棋盘格。预览不会更改复制的颜色。"
         ))
+    }
+}
+
+struct ClipboardRichTextColorPreview: View {
+    let value: ClipboardColorValue
+    let localization: PluginLocalization
+    let isBesideText: Bool
+
+    var body: some View {
+        if isBesideText {
+            VStack(alignment: .leading, spacing: 10) {
+                title.frame(height: 28)
+                VStack(spacing: 6) {
+                    swatch.frame(width: 88, height: 38)
+                    hexValue
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        } else {
+            VStack(spacing: 10) {
+                Divider()
+                HStack(spacing: 8) {
+                    title
+                    Spacer(minLength: 4)
+                    swatch.frame(width: 44, height: 24)
+                    hexValue
+                }
+            }
+        }
+    }
+
+    private var title: some View {
+        Text(localization.string("panel.color.preview.hexColor", defaultValue: "十六进制颜色"))
+            .font(PluginSettingsTheme.Typography.statusBadge)
+            .foregroundStyle(.secondary)
+    }
+
+    private var hexValue: some View {
+        Text(value.hex)
+            .font(PluginSettingsTheme.Typography.rowTitle.monospaced())
+            .textSelection(.enabled)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var swatch: some View {
+        ClipboardColorSwatch(value: value, cornerRadius: 5)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct ClipboardColorSwatch: View {
+    let value: ClipboardColorValue
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        ZStack {
+            Canvas { context, size in
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(ClipboardColorPreviewPalette.tileLight))
+                let tile: CGFloat = 12
+                for row in 0...Int(size.height / tile) {
+                    for column in 0...Int(size.width / tile) where (row + column).isMultiple(of: 2) {
+                        context.fill(
+                            Path(CGRect(x: CGFloat(column) * tile, y: CGFloat(row) * tile, width: tile, height: tile)),
+                            with: .color(ClipboardColorPreviewPalette.tileDark)
+                        )
+                    }
+                }
+            }
+            value.color
+        }
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.black.opacity(0.3), lineWidth: 1) }
     }
 }
 

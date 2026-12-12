@@ -122,7 +122,9 @@ enum ClipboardHistorySemanticClassification {
     static func traits(
         text: String,
         linkURLs: [URL],
-        imageSearchText: String?
+        imageSearchText: String?,
+        kind: ClipboardHistoryContentKind = .plainText,
+        richTextColorLiteral: String? = nil
     ) -> Set<ClipboardHistorySemanticTrait> {
         var result = Set<ClipboardHistorySemanticTrait>()
         let recognizedText = imageSearchText?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,7 +143,8 @@ enum ClipboardHistorySemanticClassification {
         }
         // Color is a primary type, not a general "contains" trait. In particular,
         // OCR issue numbers such as #351 must not turn a screenshot into a color.
-        if ClipboardColorValue(hex: text) != nil {
+        if (kind == .plainText && ClipboardColorValue(hex: text) != nil)
+            || (kind == .richText && richTextColorLiteral != nil) {
             result.insert(.color)
         }
         return result
@@ -629,12 +632,57 @@ struct ClipboardHistorySavedMetadata: Codable, Equatable, Sendable {
     }
 }
 
+enum ClipboardRichTextColorVerificationState: String, Codable, Sendable {
+    case pending
+    case legacyVerified = "verified"
+    case verified = "verifiedInRepresentationOrder"
+
+    var isVerified: Bool { self != .pending }
+    var storageValue: Self { self == .verified ? .legacyVerified : self }
+
+    static func fromStorage(_ state: Self?, usesRepresentationOrder: Bool?) -> Self? {
+        state == .legacyVerified && usesRepresentationOrder == true ? .verified : state
+    }
+}
+
 struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
     static let maximumSearchableCharacterCount = 4_096
 
     let id: UUID
     private let payloadReference: ClipboardHistoryPayloadReference
-    let text: String
+    private(set) var text: String
+    private(set) var storedRichTextColorLiteral: String?
+    private(set) var richTextColorVerificationState: ClipboardRichTextColorVerificationState?
+    var hasCheckedRichTextColor: Bool {
+        richTextColorVerificationState?.isVerified == true && !needsRichTextImportPolicyRefresh
+    }
+    var richTextColorLiteral: String? { hasCheckedRichTextColor ? storedRichTextColorLiteral : nil }
+    var preferredPreviewTitle: String { richTextColorLiteral ?? text }
+    var previewFallbackText: String { text.isEmpty ? (richTextColorLiteral ?? "") : text }
+    var needsRichTextColorVerification: Bool {
+        kind == .richText && !hasCheckedRichTextColor
+            && (richTextColorVerificationState == .pending || needsRichTextSearchSummaryRecovery
+                || needsRichTextImportPolicyRefresh
+                || ClipboardRichTextColorDetection.validatedLiteral(text) != nil)
+    }
+    var needsRichTextSearchSummaryRecovery: Bool {
+        richTextColorVerificationState == nil && storedRichTextColorLiteral != nil
+    }
+    var mayHaveImportableRichText: Bool {
+        allowsRichTextImport || (richTextColorVerificationState != .verified && hasRichTextAlternates)
+    }
+
+    private var hasRichTextAlternates: Bool {
+        representationTypeIdentifiers.lazy.filter(ClipboardRichTextInterpretation.isRichRepresentation)
+            .prefix(2).count == 2
+    }
+
+    // An oversized alternate used to reject every format. Recheck those
+    // negative results once without reparsing history already verified safely.
+    private var needsRichTextImportPolicyRefresh: Bool {
+        richTextColorVerificationState == .legacyVerified && storedRichTextColorLiteral == nil
+            && !allowsRichTextImport && hasRichTextAlternates
+    }
     let capturedAt: Date
     let source: ClipboardHistorySource
     var sourceApplication: ClipboardSourceApplication? { source.application }
@@ -649,10 +697,12 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
     var isPlainTextOnly: Bool { hasSinglePlainTextRepresentation == true }
     private(set) var semanticTraits: Set<ClipboardHistorySemanticTrait>
     let payloadDigest: Data
-    let allowsRichTextImport: Bool
-    let textCharacterCount: Int
-    let textLineCount: Int
-    let isSearchTextTruncated: Bool
+    private(set) var allowsRichTextImport: Bool
+    /// Nil while an older row's eligibility still needs to be checked against its payload.
+    private(set) var allowsPlainTextRichImport: Bool?
+    private(set) var textCharacterCount: Int
+    private(set) var textLineCount: Int
+    private(set) var isSearchTextTruncated: Bool
     var isInHistory: Bool
     private(set) var savedMetadata: ClipboardHistorySavedMetadata?
     /// Compatibility surface for pre-release callers. History no longer has a pin state; durable
@@ -675,15 +725,21 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         isInHistory: Bool = true,
         savedMetadata: ClipboardHistorySavedMetadata? = nil,
         precomputedPayloadDigest: Data? = nil,
-        source: ClipboardHistorySource? = nil
+        source: ClipboardHistorySource? = nil,
+        richTextColorLiteral: String? = nil,
+        richTextColorVerificationState: ClipboardRichTextColorVerificationState? = nil
     ) {
         self.id = id
         payloadReference = ClipboardHistoryPayloadReference(payload: payload)
+        kind = payload.kind
+        storedRichTextColorLiteral = kind == .richText && payload.pasteboardItems.count == 1
+            ? ClipboardRichTextColorDetection.validatedLiteral(richTextColorLiteral) : nil
+        self.richTextColorVerificationState = kind == .richText ? richTextColorVerificationState : nil
+        let verifiedColor = richTextColorVerificationState?.isVerified == true ? storedRichTextColorLiteral : nil
         let searchableText = payload.searchableText
         text = String(searchableText.prefix(Self.maximumSearchableCharacterCount))
         self.capturedAt = capturedAt
         self.source = source ?? ClipboardHistorySource(application: sourceApplication)
-        kind = payload.kind
         payloadByteCount = payload.byteCount
         filterContentKinds = payload.filterContentKinds
         let completeFileURLs = payload.fileURLs
@@ -693,7 +749,8 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         representationTypeIdentifiers = payload.metadataRepresentationTypeIdentifiers
         hasSinglePlainTextRepresentation = payload.hasSinglePlainTextRepresentation
         payloadDigest = precomputedPayloadDigest ?? Self.digest(payload)
-        allowsRichTextImport = ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload)
+        allowsRichTextImport = ClipboardRichTextInterpretation.allowsFormattedImport(payload)
+        allowsPlainTextRichImport = ClipboardRichTextInterpretation.allowsPlainTextRichImport(payload)
         textCharacterCount = searchableText.count
         textLineCount = Self.lineCount(searchableText)
         isSearchTextTruncated = searchableText.count > Self.maximumSearchableCharacterCount
@@ -708,14 +765,17 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         semanticTraits = ClipboardHistorySemanticClassification.traits(
             text: text,
             linkURLs: payload.metadataLinkURLs,
-            imageSearchText: boundedImageSearchText
+            imageSearchText: boundedImageSearchText,
+            kind: kind,
+            richTextColorLiteral: verifiedColor
         )
         searchIndex = ClipboardHistorySearch.makeIndex(
             text: Self.searchableText(text: text, savedMetadata: savedMetadata),
             sourceApplication: self.source.application,
             fileURLs: payload.metadataFileURLs,
             linkURLs: payload.metadataLinkURLs,
-            imageSearchText: boundedImageSearchText
+            imageSearchText: boundedImageSearchText,
+            richTextColorLiteral: verifiedColor
         )
     }
 
@@ -783,10 +843,10 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         linkURLs: [URL] = [],
         representationTypeIdentifiers: [String],
         hasSinglePlainTextRepresentation: Bool? = nil,
-        semanticTraits: Set<ClipboardHistorySemanticTrait>? = nil,
         searchIndex: ClipboardHistorySearchIndex? = nil,
         payloadDigest: Data,
         allowsRichTextImport: Bool,
+        allowsPlainTextRichImport: Bool?,
         textCharacterCount: Int,
         textLineCount: Int,
         isSearchTextTruncated: Bool,
@@ -797,10 +857,16 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         isInHistory: Bool = true,
         savedMetadata: ClipboardHistorySavedMetadata? = nil,
         source: ClipboardHistorySource? = nil,
+        richTextColorLiteral: String? = nil,
+        richTextColorVerificationState: ClipboardRichTextColorVerificationState? = nil,
         payloadLoader: @escaping @Sendable () throws -> ClipboardHistoryPayload
     ) {
         self.id = id
         payloadReference = ClipboardHistoryPayloadReference(loader: payloadLoader)
+        storedRichTextColorLiteral = kind == .richText
+            ? ClipboardRichTextColorDetection.validatedLiteral(richTextColorLiteral) : nil
+        self.richTextColorVerificationState = kind == .richText ? richTextColorVerificationState : nil
+        let verifiedColor = richTextColorVerificationState?.isVerified == true ? storedRichTextColorLiteral : nil
         let boundedText = String(text.prefix(Self.maximumSearchableCharacterCount))
         self.text = boundedText
         self.capturedAt = capturedAt
@@ -816,17 +882,19 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         let boundedImageSearchText = imageSearchText.map {
             String($0.prefix(Self.maximumSearchableCharacterCount))
         }
-        self.semanticTraits = semanticTraits ?? ClipboardHistorySemanticClassification.traits(
+        self.semanticTraits = ClipboardHistorySemanticClassification.traits(
             text: boundedText,
             linkURLs: linkURLs,
-            imageSearchText: boundedImageSearchText
+            imageSearchText: boundedImageSearchText,
+            kind: kind,
+            richTextColorLiteral: verifiedColor
         )
         self.payloadDigest = payloadDigest
         self.allowsRichTextImport = allowsRichTextImport
+        self.allowsPlainTextRichImport = allowsPlainTextRichImport
         self.textCharacterCount = textCharacterCount
         self.textLineCount = textLineCount
-        self.isSearchTextTruncated = isSearchTextTruncated
-            || text.count > Self.maximumSearchableCharacterCount
+        self.isSearchTextTruncated = isSearchTextTruncated || text.count > Self.maximumSearchableCharacterCount
         self.isInHistory = isInHistory
         self.savedMetadata = savedMetadata
         self.lastUsedAt = lastUsedAt
@@ -837,7 +905,8 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             sourceApplication: self.source.application,
             fileURLs: fileURLs,
             linkURLs: linkURLs,
-            imageSearchText: boundedImageSearchText
+            imageSearchText: boundedImageSearchText,
+            richTextColorLiteral: verifiedColor
         )
     }
 
@@ -846,12 +915,59 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             String($0.prefix(Self.maximumSearchableCharacterCount))
         }
         imageSearchText = boundedText
+        refreshSemanticTraits()
+        refreshSearchIndex()
+    }
+
+    mutating func repairRichTextSearchSummary(_ originalText: String) {
+        guard needsRichTextSearchSummaryRecovery else { return }
+        text = String(originalText.prefix(Self.maximumSearchableCharacterCount))
+        textCharacterCount = originalText.count
+        textLineCount = Self.lineCount(originalText)
+        isSearchTextTruncated = textCharacterCount > Self.maximumSearchableCharacterCount
+        storedRichTextColorLiteral = nil
+        richTextColorVerificationState = .pending
+        refreshSemanticTraits()
+        refreshSearchIndex()
+    }
+
+    mutating func setRichTextColor(_ literal: String?, allowsRichTextImport: Bool) {
+        guard kind == .richText else { return }
+        storedRichTextColorLiteral = ClipboardRichTextColorDetection.validatedLiteral(literal)
+        richTextColorVerificationState = .verified
+        self.allowsRichTextImport = allowsRichTextImport
+        refreshSemanticTraits()
+        refreshSearchIndex()
+    }
+
+    mutating func setPlainTextRichImportEligibility(_ allowed: Bool) {
+        allowsPlainTextRichImport = allowed
+    }
+
+    mutating func applyRichTextColorMetadata(from updatedItem: Self) {
+        guard !hasCheckedRichTextColor, payloadDigest == updatedItem.payloadDigest,
+              updatedItem.hasCheckedRichTextColor
+                || (needsRichTextSearchSummaryRecovery && updatedItem.richTextColorVerificationState == .pending)
+        else { return }
+        text = updatedItem.text
+        textCharacterCount = updatedItem.textCharacterCount
+        textLineCount = updatedItem.textLineCount
+        isSearchTextTruncated = updatedItem.isSearchTextTruncated
+        storedRichTextColorLiteral = updatedItem.richTextColorLiteral
+        richTextColorVerificationState = updatedItem.richTextColorVerificationState
+        allowsRichTextImport = updatedItem.allowsRichTextImport
+        refreshSemanticTraits()
+        refreshSearchIndex()
+    }
+
+    private mutating func refreshSemanticTraits() {
         semanticTraits = ClipboardHistorySemanticClassification.traits(
             text: text,
             linkURLs: linkURLs,
-            imageSearchText: boundedText
+            imageSearchText: imageSearchText,
+            kind: kind,
+            richTextColorLiteral: richTextColorLiteral
         )
-        refreshSearchIndex()
     }
 
     var isSaved: Bool { savedMetadata != nil }
@@ -886,6 +1002,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
 
     func recaptured(from capturedItem: ClipboardHistoryItem) -> ClipboardHistoryItem? {
         guard let payload = try? capturedItem.loadPayload() else { return nil }
+        let colorSource = hasCheckedRichTextColor ? self : capturedItem
         return ClipboardHistoryItem(
             id: id,
             payload: payload,
@@ -897,7 +1014,9 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             hasCompletedImageTextIndexing: capturedItem.hasCompletedImageTextIndexing,
             isInHistory: true,
             savedMetadata: savedMetadata,
-            source: capturedItem.source
+            source: capturedItem.source,
+            richTextColorLiteral: colorSource.richTextColorLiteral,
+            richTextColorVerificationState: colorSource.richTextColorVerificationState
         )
     }
 
@@ -907,7 +1026,8 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             sourceApplication: self.source.application,
             fileURLs: fileURLs,
             linkURLs: linkURLs,
-            imageSearchText: imageSearchText
+            imageSearchText: imageSearchText,
+            richTextColorLiteral: richTextColorLiteral
         )
     }
 
@@ -930,6 +1050,9 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         case hasCompletedImageTextIndexing
         case isInHistory
         case savedMetadata
+        case richTextColorLiteral
+        case richTextColorVerificationState
+        case richTextColorVerifiedInRepresentationOrder
     }
 
     init(from decoder: any Decoder) throws {
@@ -937,6 +1060,28 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         id = try container.decode(UUID.self, forKey: .id)
         let payload = try container.decode(ClipboardHistoryPayload.self, forKey: .payload)
         payloadReference = ClipboardHistoryPayloadReference(payload: payload)
+        kind = payload.kind
+        let storedColor = try container.decodeIfPresent(String.self, forKey: .richTextColorLiteral)
+        storedRichTextColorLiteral = kind == .richText && payload.pasteboardItems.count == 1
+            ? ClipboardRichTextColorDetection.validatedLiteral(storedColor) : nil
+        let storedState = try container.decodeIfPresent(
+            ClipboardRichTextColorVerificationState.self, forKey: .richTextColorVerificationState
+        )
+        let usesRepresentationOrder = try container.decodeIfPresent(
+            Bool.self, forKey: .richTextColorVerifiedInRepresentationOrder
+        )
+        var state = ClipboardRichTextColorVerificationState.fromStorage(
+            storedState, usesRepresentationOrder: usesRepresentationOrder
+        )
+        if state == .legacyVerified, storedRichTextColorLiteral == nil {
+            let richRepresentations = ClipboardRichTextInterpretation.richRepresentations(in: payload)
+            let bounded = ClipboardRichTextInterpretation.boundedPrefix(of: richRepresentations)
+            if !bounded.isEmpty, bounded.count < richRepresentations.count {
+                state = .pending
+            }
+        }
+        richTextColorVerificationState = kind == .richText ? state : nil
+        let verifiedColor = state?.isVerified == true ? storedRichTextColorLiteral : nil
         let searchableText = payload.searchableText
         text = String(searchableText.prefix(Self.maximumSearchableCharacterCount))
         capturedAt = try container.decode(Date.self, forKey: .capturedAt)
@@ -944,7 +1089,6 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             ?? ClipboardHistorySource(application: container.decodeIfPresent(
                 ClipboardSourceApplication.self, forKey: .sourceApplication
             ))
-        kind = payload.kind
         payloadByteCount = payload.byteCount
         filterContentKinds = payload.filterContentKinds
         let completeFileURLs = payload.fileURLs
@@ -959,10 +1103,13 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
         semanticTraits = ClipboardHistorySemanticClassification.traits(
             text: text,
             linkURLs: payload.metadataLinkURLs,
-            imageSearchText: imageSearchText
+            imageSearchText: imageSearchText,
+            kind: kind,
+            richTextColorLiteral: verifiedColor
         )
         payloadDigest = Self.digest(payload)
-        allowsRichTextImport = ClipboardRichTextPreviewPolicy.allowsFormattedImport(payload)
+        allowsRichTextImport = ClipboardRichTextInterpretation.allowsFormattedImport(payload)
+        allowsPlainTextRichImport = ClipboardRichTextInterpretation.allowsPlainTextRichImport(payload)
         textCharacterCount = searchableText.count
         textLineCount = Self.lineCount(searchableText)
         isSearchTextTruncated = searchableText.count > Self.maximumSearchableCharacterCount
@@ -981,7 +1128,8 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             sourceApplication: self.source.application,
             fileURLs: payload.metadataFileURLs,
             linkURLs: payload.metadataLinkURLs,
-            imageSearchText: imageSearchText
+            imageSearchText: imageSearchText,
+            richTextColorLiteral: verifiedColor
         )
     }
 
@@ -998,6 +1146,11 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             try container.encode(false, forKey: .isInHistory)
         }
         try container.encodeIfPresent(savedMetadata, forKey: .savedMetadata)
+        try container.encodeIfPresent(storedRichTextColorLiteral, forKey: .richTextColorLiteral)
+        try container.encodeIfPresent(richTextColorVerificationState?.storageValue, forKey: .richTextColorVerificationState)
+        if richTextColorVerificationState == .verified {
+            try container.encode(true, forKey: .richTextColorVerifiedInRepresentationOrder)
+        }
         if hasCompletedImageTextIndexing {
             try container.encode(true, forKey: .hasCompletedImageTextIndexing)
         }
@@ -1006,6 +1159,8 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id
             && lhs.text == rhs.text
+            && lhs.storedRichTextColorLiteral == rhs.storedRichTextColorLiteral
+            && lhs.richTextColorVerificationState == rhs.richTextColorVerificationState
             && lhs.capturedAt == rhs.capturedAt
             && lhs.source == rhs.source
             && lhs.kind == rhs.kind
@@ -1019,6 +1174,7 @@ struct ClipboardHistoryItem: Codable, Equatable, Identifiable, Sendable {
             && lhs.semanticTraits == rhs.semanticTraits
             && lhs.payloadDigest == rhs.payloadDigest
             && lhs.allowsRichTextImport == rhs.allowsRichTextImport
+            && lhs.allowsPlainTextRichImport == rhs.allowsPlainTextRichImport
             && lhs.textCharacterCount == rhs.textCharacterCount
             && lhs.textLineCount == rhs.textLineCount
             && lhs.isSearchTextTruncated == rhs.isSearchTextTruncated
@@ -1169,9 +1325,12 @@ enum ClipboardCapturePolicy {
         }
         let payloadDigest = ClipboardHistoryItem.digest(payload)
         if let newestItem,
-           payloadsAreDuplicates(payload, payloadDigest: payloadDigest, newestItem) {
+           payloadsAreDuplicates(payload, payloadDigest: payloadDigest, newestItem),
+           payload.kind != .richText || newestItem.richTextColorVerificationState != nil {
             return .ignore(.duplicateNewestItem)
         }
+        let verification: ClipboardRichTextColorVerificationState =
+            ClipboardRichTextColorDetection.needsImport(payload) ? .pending : .verified
         return .capture(ClipboardHistoryItem(
             id: makeID(),
             payload: payload,
@@ -1180,7 +1339,8 @@ enum ClipboardCapturePolicy {
             isPinned: false,
             lastUsedAt: nil,
             precomputedPayloadDigest: payloadDigest,
-            source: source
+            source: source,
+            richTextColorVerificationState: verification
         ))
     }
 
@@ -1479,9 +1639,13 @@ enum ClipboardHistorySearch {
         sourceApplication: ClipboardSourceApplication?,
         fileURLs: [URL],
         linkURLs: [URL] = [],
-        imageSearchText: String?
+        imageSearchText: String?,
+        richTextColorLiteral: String? = nil
     ) -> ClipboardHistorySearchIndex {
+        let swatchHex = richTextColorLiteral.flatMap(ClipboardColorValue.init(hex:))?.hex
         let fields: [(value: String?, characterLimit: Int, tokenLimit: Int)] = [
+            (richTextColorLiteral, 9, 1),
+            (swatchHex == richTextColorLiteral?.uppercased() ? nil : swatchHex, 9, 1),
             (text, 2_048, maximumPrimaryTextTokenCount),
             (sourceApplication?.name, 256, 16),
             (sourceApplication?.bundleIdentifier, 256, 16),

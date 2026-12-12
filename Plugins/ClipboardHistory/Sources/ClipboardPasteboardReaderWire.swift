@@ -8,23 +8,30 @@ struct ClipboardPasteboardReaderRequest: Codable, Sendable {
         case plainText
         case semanticText
         case completeSnapshot
+        case verifyHTMLColor
+        case renderHTMLPreview
+
+        var usesHTMLImport: Bool { self == .verifyHTMLColor || self == .renderHTMLPreview }
     }
 
     let kind: Kind
     let pasteboardName: String
     let maximumByteCount: Int
     let expectedChangeCount: Int
+    let html: Data?
 
     init(
         kind: Kind = .payload,
         pasteboardName: String,
         maximumByteCount: Int,
-        expectedChangeCount: Int
+        expectedChangeCount: Int,
+        html: Data? = nil
     ) {
         self.kind = kind
         self.pasteboardName = pasteboardName
         self.maximumByteCount = maximumByteCount
         self.expectedChangeCount = expectedChangeCount
+        self.html = html
     }
 }
 
@@ -77,11 +84,18 @@ struct ClipboardPasteboardReaderResponse: Codable, Sendable {
     let status: Status
     let items: [Item]
     let sourceHint: ClipboardPasteboardSourceHint?
+    let formattedText: String?
+    let colorCandidate: String?
 
-    init(status: Status, items: [Item], sourceHint: ClipboardPasteboardSourceHint? = nil) {
+    init(
+        status: Status, items: [Item], sourceHint: ClipboardPasteboardSourceHint? = nil,
+        formattedText: String? = nil, colorCandidate: String? = nil
+    ) {
         self.status = status
         self.items = items
         self.sourceHint = sourceHint
+        self.formattedText = formattedText
+        self.colorCandidate = colorCandidate
     }
 
     static func status(_ status: Status) -> Self {
@@ -94,7 +108,11 @@ enum ClipboardPasteboardReaderWire {
     static let maximumRepresentationCountPerItem = 64
     static let maximumTotalRepresentationCount = 4_096
     static let maximumSnapshotPasteboardItemCount = 64
+    static let maximumHTMLByteCount = 128 * 1_024
+    static let maximumHTMLPreviewCharacterCount = 12_000
+    static let maximumHTMLPreviewByteCount = 1_024 * 1_024
     static let maximumRequestFrameByteCount = 64 * 1_024
+    static let maximumHTMLRequestFrameByteCount = maximumHTMLByteCount + maximumRequestFrameByteCount
     static let ignoredProducerTypes: Set<String> = [
         "org.nspasteboard.TransientType",
         "org.nspasteboard.ConcealedType",
@@ -131,6 +149,16 @@ enum ClipboardPasteboardReaderWire {
     ]
 
     static func read(_ request: ClipboardPasteboardReaderRequest) -> ClipboardPasteboardReaderResponse {
+        if request.kind.usesHTMLImport {
+            guard let html = request.html, html.count <= maximumHTMLByteCount else { return .status(.oversized) }
+            guard let imported = ClipboardHTMLImport.attributedString(from: html) else { return .status(.empty) }
+            let candidate = imported.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            let colorCandidate = candidate.utf8.count <= 9 ? candidate : nil
+            if request.kind == .renderHTMLPreview {
+                return htmlPreview(from: imported, colorCandidate: colorCandidate, maximumByteCount: request.maximumByteCount)
+            }
+            return .init(status: .payload, items: [], colorCandidate: colorCandidate)
+        }
         let pasteboard = NSPasteboard(name: NSPasteboard.Name(request.pasteboardName))
         guard pasteboard.changeCount == request.expectedChangeCount else {
             return .status(.changed)
@@ -200,6 +228,45 @@ enum ClipboardPasteboardReaderWire {
         }
         guard !storedItems.isEmpty else { return .status(.empty) }
         return ClipboardPasteboardReaderResponse(status: .payload, items: storedItems, sourceHint: sourceHint)
+    }
+
+    private static func htmlPreview(
+        from imported: NSAttributedString,
+        colorCandidate: String?,
+        maximumByteCount: Int
+    ) -> ClipboardPasteboardReaderResponse {
+        if imported.length <= maximumHTMLPreviewCharacterCount,
+           let rendered = try? removingHTMLTableLayout(from: imported).data(
+            from: NSRange(location: 0, length: imported.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
+           ), rendered.count <= min(maximumByteCount, maximumHTMLPreviewByteCount) {
+            return .init(status: .payload, items: [
+                .init(representations: [.init(typeIdentifier: "com.apple.flat-rtfd", data: rendered)]),
+            ], colorCandidate: colorCandidate)
+        }
+        // Preserve a short visible fallback even for producers that publish only HTML.
+        let prefix = imported.string.utf16.prefix(maximumHTMLPreviewCharacterCount)
+        let text = String(decoding: prefix, as: UTF16.self)
+        return .init(
+            status: .oversized, items: [],
+            formattedText: imported.length > maximumHTMLPreviewCharacterCount ? text + "…" : text,
+            colorCandidate: colorCandidate
+        )
+    }
+
+    private static func removingHTMLTableLayout(from source: NSAttributedString) -> NSAttributedString {
+        // SwiftUI Text displays the cell text and run attributes but does not render AppKit table
+        // blocks. Those blocks can outweigh the rest of the preview by orders of magnitude.
+        var preview: NSMutableAttributedString?
+        source.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: source.length)) { value, range, _ in
+            guard let style = value as? NSParagraphStyle, !style.textBlocks.isEmpty,
+                  let compact = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+            compact.textBlocks = []
+            let updated = preview ?? NSMutableAttributedString(attributedString: source)
+            updated.addAttribute(.paragraphStyle, value: compact, range: range)
+            preview = updated
+        }
+        return preview ?? source
     }
 
     private static func readSourceHint(
@@ -459,4 +526,29 @@ enum ClipboardPasteboardReaderWire {
 enum ClipboardPasteboardReaderWireError: Error {
     case frameTooLarge
     case unexpectedEndOfFile
+}
+
+enum ClipboardHTMLImport {
+    static func attributedString(from data: Data) -> NSAttributedString? {
+        // Clipboard HTML must stay local. AppKit otherwise permits subsidiary resource loads.
+        let resourceDelegate = NSAttributedString.DocumentReadingOptionKey(rawValue: "WebResourceLoadDelegate")
+        return try? NSAttributedString(
+            data: data,
+            options: [.documentType: NSAttributedString.DocumentType.html, resourceDelegate: ClipboardHTMLResourceLoadDenyDelegate()],
+            documentAttributes: nil
+        )
+    }
+}
+
+final class ClipboardHTMLResourceLoadDenyDelegate: NSObject {
+    @objc(webView:resource:willSendRequest:redirectResponse:fromDataSource:)
+    func denyResourceLoad(
+        _ webView: AnyObject,
+        resource identifier: AnyObject,
+        willSendRequest request: NSURLRequest,
+        redirectResponse: URLResponse?,
+        fromDataSource dataSource: AnyObject
+    ) -> NSURLRequest? {
+        nil
+    }
 }

@@ -24,7 +24,36 @@ final class IncrementalEncryptedClipboardHistoryStore:
         var payloadDigest: Data
         // These summary fields were added while the incremental store was already in use by
         // development builds. Keep them optional so older encrypted rows remain decodable.
-        var allowsRichTextImport: Bool?
+        var allowsRichTextImport: Bool? // Legacy readers require every rich representation to be bounded.
+        var allowsPreferredRichTextImport: Bool?
+        var allowsPlainTextRichImport: Bool?
+        var plainTextRichImportEligibility: Bool? {
+            if let allowsPlainTextRichImport { return allowsPlainTextRichImport }
+            // Older drafts could store preferred eligibility under the legacy key. A later
+            // metadata write also omits that key while eligibility is still unresolved.
+            if kind == .richText, (allowsRichTextImport ?? allowsPreferredRichTextImport) == true,
+               payloadByteCount > ClipboardRichTextInterpretation.maximumFormattedByteCount {
+                return nil
+            }
+            return allowsRichTextImport ?? false
+        }
+        var richTextColorLiteral: String?
+        // Earlier drafts could mark a fallback-derived swatch as checked. Their literals
+        // are only migration candidates until verified with the current state field.
+        var richTextColorVerificationState: ClipboardRichTextColorVerificationState?
+        // Keep the original state value readable by earlier plugin builds.
+        var richTextColorVerifiedInRepresentationOrder: Bool?
+        var colorVerificationState: ClipboardRichTextColorVerificationState? {
+            get {
+                ClipboardRichTextColorVerificationState.fromStorage(
+                    richTextColorVerificationState, usesRepresentationOrder: richTextColorVerifiedInRepresentationOrder
+                )
+            }
+            set {
+                richTextColorVerificationState = newValue?.storageValue
+                richTextColorVerifiedInRepresentationOrder = newValue == .verified ? true : nil
+            }
+        }
         var textCharacterCount: Int?
         var textLineCount: Int?
         var isSearchTextTruncated: Bool?
@@ -49,7 +78,11 @@ final class IncrementalEncryptedClipboardHistoryStore:
             representationTypeIdentifiers = item.representationTypeIdentifiers
             hasSinglePlainTextRepresentation = item.hasSinglePlainTextRepresentation
             payloadDigest = item.payloadDigest
-            allowsRichTextImport = item.allowsRichTextImport
+            allowsRichTextImport = item.allowsPlainTextRichImport
+            allowsPreferredRichTextImport = item.allowsRichTextImport
+            allowsPlainTextRichImport = item.kind == .richText ? item.allowsPlainTextRichImport : nil
+            richTextColorLiteral = item.storedRichTextColorLiteral
+            colorVerificationState = item.richTextColorVerificationState
             textCharacterCount = item.textCharacterCount
             textLineCount = item.textLineCount
             isSearchTextTruncated = item.isSearchTextTruncated
@@ -463,7 +496,8 @@ final class IncrementalEncryptedClipboardHistoryStore:
             representationTypeIdentifiers: boundedRepresentationTypes,
             hasSinglePlainTextRepresentation: metadata.hasSinglePlainTextRepresentation,
             payloadDigest: metadata.payloadDigest,
-            allowsRichTextImport: metadata.allowsRichTextImport ?? false,
+            allowsRichTextImport: metadata.allowsPreferredRichTextImport ?? metadata.allowsRichTextImport ?? false,
+            allowsPlainTextRichImport: metadata.plainTextRichImportEligibility,
             textCharacterCount: metadata.textCharacterCount ?? metadata.text.count,
             textLineCount: metadata.textLineCount ?? Self.lineCount(metadata.text),
             isSearchTextTruncated: metadata.isSearchTextTruncated ?? false,
@@ -474,6 +508,8 @@ final class IncrementalEncryptedClipboardHistoryStore:
             isInHistory: metadata.isInHistory ?? true,
             savedMetadata: metadata.savedMetadata,
             source: metadata.source,
+            richTextColorLiteral: metadata.richTextColorLiteral,
+            richTextColorVerificationState: metadata.colorVerificationState,
             payloadLoader: { [weak self] in
                 guard let self else {
                     throw ClipboardHistoryPayloadAccessError.unavailable
@@ -500,28 +536,24 @@ final class IncrementalEncryptedClipboardHistoryStore:
             let key = try encryptionKeyLocked()
             let database = try openDatabaseLocked()
             defer { sqlite3_close(database) }
-            let statement = try prepareStatement(
-                "SELECT payload FROM items WHERE id = ?1",
-                database: database
-            )
-            defer { sqlite3_finalize(statement) }
-            try bind(id.uuidString, index: 1, statement: statement, database: database)
-            guard sqlite3_step(statement) == SQLITE_ROW else {
-                throw ClipboardHistoryPayloadAccessError.unavailable
-            }
-            let encryptedPayload = try columnData(statement, index: 0)
-            let payloadData = try Self.open(
-                encryptedPayload,
-                magic: Self.payloadMagic,
-                key: key,
-                authenticatedID: id
-            )
-            do {
-                return try PropertyListDecoder().decode(ClipboardHistoryPayload.self, from: payloadData)
-            } catch {
-                throw ClipboardHistoryStoreError.invalidEnvelope
-            }
+            return try readPayload(id: id, key: key, database: database)
         } }
+    }
+
+    private func readPayload(id: UUID, key: SymmetricKey, database: OpaquePointer) throws -> ClipboardHistoryPayload {
+        let statement = try prepareStatement("SELECT payload FROM items WHERE id = ?1", database: database)
+        defer { sqlite3_finalize(statement) }
+        try bind(id.uuidString, index: 1, statement: statement, database: database)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw ClipboardHistoryPayloadAccessError.unavailable
+        }
+        let encryptedPayload = try columnData(statement, index: 0)
+        let payloadData = try Self.open(encryptedPayload, magic: Self.payloadMagic, key: key, authenticatedID: id)
+        do {
+            return try PropertyListDecoder().decode(ClipboardHistoryPayload.self, from: payloadData)
+        } catch {
+            throw ClipboardHistoryStoreError.invalidEnvelope
+        }
     }
 
     private func prepareLocked() throws {
