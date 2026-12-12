@@ -322,6 +322,7 @@ final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
                 keywords: [
                     "system volume", "output volume", "speakers", "percent",
                     "系统音量", "系統音量", "设置系统音量", "設定系統音量",
+                    "设置系统输出音量", "設定系統輸出音量",
                 ],
                 systemImage: "speaker.wave.2",
                 parameters: [
