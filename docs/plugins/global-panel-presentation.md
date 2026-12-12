@@ -35,7 +35,7 @@ These APIs require host 1.3.1. The current host uses PluginKit v7; plugins must 
 | Global command palette | Shared nonactivating presentation and dismissal; recording and confirmation protection |
 | Action Grid | Shared presentation and dismissal; retains pointer debounce and grid-owned confirmation |
 | Window Switcher | Shared presentation in all modes; explicit preview click retains gesture activation compatibility; selection owns target activation |
-| Clipboard History | Nonactivating persistent workspace; keeps original paste target and nested action palette; losing key focus invalidates filters; keyword expansion excludes typing owned by host panels |
+| Clipboard History | Nonactivating persistent workspace with a nested action palette. Dismiss before loading a history clip and restore the original paste target only if MacTools took focus. Losing key focus invalidates filters. Keyword expansion excludes typing owned by host panels. |
 | Menu-bar popover | Native anchored popover without application activation on opening; explicit native menu requests acquire activation before tracking, with sibling-window and editing dismissal coordinated by the host |
 | Shortcut recorder | Native popover anchored to its owning control; suspends transient-parent dismissal |
 | Translator, secondary menu panels, menu-bar detail panels, HUDs, snap guides, screenshot outlines | Already nonactivating; keep their existing specialized lifecycle |

@@ -3588,58 +3588,48 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
     }
 
     private func pasteItem(id: UUID, asPlainText: Bool) {
-        guard model.canPasteCurrentResults else { return }
+        guard model.canPasteCurrentResults, isVisible else { return }
+        guard historyController.preparePanelPaste(id: id, asPlainText: asPlainText) else {
+            NSSound.beep()
+            return
+        }
         guard let token = actionState.beginAction() else { return }
-        let previousApplication = previousApplicationState.application
+        let originalVersion = historyController.currentPasteboardVersion
+        let previousApplication = previousApplicationState.consume()
+        let destination = ClipboardPasteDestination(
+            processIdentifier: previousApplication?.processIdentifier ?? ProcessInfo.processInfo.processIdentifier
+        )
+
+        // Relinquish keyboard focus before loading the clip. Keep the action cancellable
+        // until dispatch so reopening the panel or stopping the plugin invalidates it.
+        removeKeyMonitor()
+        panel?.orderOut(nil)
         itemActionTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.finishItemAction(token) }
-            guard await self.historyController.preparePayloadForUse(id: id),
-                  !Task.isCancelled,
-                  self.actionState.isCurrent(token, panelIsVisible: self.isVisible) else {
-                NSSound.beep()
-                return
-            }
-            let preparedClipboardVersion: Int?
-            if asPlainText {
-                preparedClipboardVersion = self.historyController.copyItemAsPlainText(id: id)
-                    ? self.historyController.currentPasteboardVersion : nil
-            } else {
-                preparedClipboardVersion = await self.historyController.copyItemForPaste(id: id) {
-                    self.actionState.isCurrent(token, panelIsVisible: self.isVisible)
-                }
-            }
-            guard let preparedClipboardVersion else {
-                NSSound.beep()
-                return
-            }
-            self.onManualClipboardWrite()
-            guard !Task.isCancelled,
-                  self.actionState.isCurrent(token, panelIsVisible: self.isVisible) else {
-                NSSound.beep()
+            guard await destination.restoreIfNeeded(activate: { previousApplication?.activate(options: []) ?? false }) else {
+                if !Task.isCancelled { NSSound.beep() }
                 return
             }
 
-            guard self.commitItemAction(token) else { return }
-            guard let previousApplication else { return }
-            previousApplication.activate(options: [])
-            let pasteCommandSender = self.pasteCommandSender
-            let activationDeadline = ProcessInfo.processInfo.systemUptime + 0.4
-            while !previousApplication.isActive,
-                  ProcessInfo.processInfo.systemUptime < activationDeadline {
-                try? await Task.sleep(nanoseconds: 20_000_000)
-            }
-            guard !Task.isCancelled,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier
-                    == previousApplication.processIdentifier,
-                  await pasteCommandSender.sendPasteCommand(
-                      to: previousApplication.processIdentifier,
-                      expectedPasteboardVersion: preparedClipboardVersion,
-                      currentPasteboardVersion: { self.historyController.currentPasteboardVersion }
-                  ) else {
-                NSSound.beep()
+            guard let writtenVersion = await self.historyController.writeItemForPaste(
+                id: id, asPlainText: asPlainText, canWrite: {
+                    destination.isCurrent && self.historyController.currentPasteboardVersion == originalVersion
+                }
+            ) else {
+                if !Task.isCancelled { NSSound.beep() }
                 return
             }
+            self.onManualClipboardWrite()
+            // The selected clip remains available for manual paste without Accessibility.
+            if previousApplication != nil {
+                let sent = await self.pasteCommandSender.sendPasteCommand(to: destination.processIdentifier) {
+                    destination.isCurrent && self.historyController.currentPasteboardVersion == writtenVersion
+                }
+                guard !Task.isCancelled else { return }
+                if !sent { NSSound.beep() }
+            }
+            self.historyController.recordSuccessfulUse(id: id)
         }
     }
 

@@ -6,6 +6,55 @@ import XCTest
 @MainActor
 final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
 
+    func testPasteRestoresOnlyHostOwnedFocusAndCancelsOnNewInput() async {
+        var frontmost = ProcessInfo.processInfo.processIdentifier
+        var presses: UInt32 = 0
+        let destination = ClipboardPasteDestination(
+            processIdentifier: 42,
+            frontmostProcessIdentifier: { frontmost },
+            inputCount: { presses }
+        )
+        let restored = await destination.restoreIfNeeded {
+            frontmost = 42
+            return true
+        }
+        XCTAssertTrue(restored)
+        let ready = await destination.restoreIfNeeded {
+            XCTFail("Already active")
+            return false
+        }
+        XCTAssertTrue(ready)
+        frontmost = 43
+        let switched = await destination.restoreIfNeeded {
+            XCTFail("Another application is active")
+            return false
+        }
+        XCTAssertFalse(switched)
+        frontmost = 42
+        presses += 1
+        XCTAssertFalse(destination.isCurrent)
+    }
+
+    func testPasteWaitsForShiftReleaseAndCancelsOnClick() async {
+        for clicked in [false, true] {
+            var shiftHeld = true
+            var clicks: UInt32 = 0
+            let ready = await SystemClipboardPasteCommandSender.waitForModifierRelease(
+                isFrontmost: { true },
+                flags: {
+                    if shiftHeld {
+                        shiftHeld = false
+                        return .maskShift
+                    }
+                    if clicked { clicks += 1 }
+                    return []
+                },
+                pointerPresses: { clicks }
+            )
+            XCTAssertEqual(ready, !clicked)
+        }
+    }
+
     func testActionContextRejectsRemovedTargetBeforeAndAfterSearchRetargetsSelection() async throws {
         let first = item(text: "First", pinned: false)
         let second = item(text: "Second", pinned: false)
