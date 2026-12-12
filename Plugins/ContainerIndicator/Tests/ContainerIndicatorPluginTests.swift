@@ -120,6 +120,16 @@ final class ContainerIndicatorPluginTests: XCTestCase {
         )
     }
 
+    func testCardFillsWidePanelsAndKeepsTheNarrowLayout() {
+        let plugin = makePlugin(probe: CommandProbe())
+        XCTAssertEqual(plugin.fullWidthWidgetItemIDs, ["overview"])
+
+        XCTAssertFalse(ContainerIndicatorWidgetLayout.usesTwoColumns(forContentWidth: nil))
+        XCTAssertFalse(ContainerIndicatorWidgetLayout.usesTwoColumns(forContentWidth: 304))
+        XCTAssertFalse(ContainerIndicatorWidgetLayout.usesTwoColumns(forContentWidth: .nan))
+        XCTAssertTrue(ContainerIndicatorWidgetLayout.usesTwoColumns(forContentWidth: 616))
+    }
+
     func testMissingCommandDisablesCardAndRunsNoCommands() async throws {
         let probe = CommandProbe()
         let plugin = makePlugin(probe: probe, commandPath: nil)

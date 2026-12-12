@@ -8,12 +8,14 @@ struct PanelCatalogItem: Identifiable {
     let metadata: PluginMetadata
     let definition: PluginPanelItem
     let supportsCompactSwitch: Bool
+    let fillsAvailableBand: Bool
     private let sourceDefaultDescription: String
 
     init(key: PluginPanelItemKey, pluginTitle: String, metadata: PluginMetadata,
          definition: PluginPanelItem, sourceDefaultDescription: String? = nil,
-         supportsCompactSwitch: Bool = false) {
+         supportsCompactSwitch: Bool = false, fillsAvailableBand: Bool = false) {
         self.supportsCompactSwitch = supportsCompactSwitch
+        self.fillsAvailableBand = fillsAvailableBand
         self.key = key
         self.pluginTitle = pluginTitle
         self.metadata = metadata
@@ -91,7 +93,8 @@ final class PluginPanelCoordinator {
 
     func update(pluginID: String, metadata: PluginMetadata, definitions: [PluginPanelItem],
                 allowedKinds: Set<PluginPanelItemKind>, sourceDefaultDescription: String? = nil,
-                compactSwitchItemIDs: Set<String> = []) throws {
+                compactSwitchItemIDs: Set<String> = [],
+                fullWidthWidgetItemIDs: Set<String> = []) throws {
         guard definitions.count <= 256 else { throw CatalogError.tooManyItems }
         var seen: Set<String> = []
         for item in definitions {
@@ -109,7 +112,8 @@ final class PluginPanelCoordinator {
             PanelCatalogItem(key: PluginPanelItemKey(pluginID: pluginID, itemID: $0.id),
                              pluginTitle: metadata.title, metadata: metadata, definition: $0,
                              sourceDefaultDescription: sourceDefaultDescription,
-                             supportsCompactSwitch: compactSwitchItemIDs.contains($0.id))
+                             supportsCompactSwitch: compactSwitchItemIDs.contains($0.id),
+                             fillsAvailableBand: fullWidthWidgetItemIDs.contains($0.id))
         }
         for key in keysByPluginID[pluginID, default: []] { itemsByKey.removeValue(forKey: key) }
         keysByPluginID[pluginID] = items.map(\.key)
@@ -333,6 +337,7 @@ final class PluginPanelCoordinator {
             iconTint: item.iconTint, description: description, helpText: description,
             descriptionTone: state.errorMessage == nil ? .secondary : .error,
             span: span, isActive: state.isActive, isEnabled: state.isEnabled,
+            fillsAvailableBand: item.fillsAvailableBand,
             pluginID: item.key.pluginID)
     }
 }

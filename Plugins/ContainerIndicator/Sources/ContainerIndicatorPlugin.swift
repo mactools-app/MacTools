@@ -283,3 +283,9 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
         controller.refreshNow()
     }
 }
+
+extension ContainerIndicatorPlugin: PluginPanelFullWidthWidgetProviding {
+    /// The dashboard card is the only item and always fills its grid span, so a
+    /// multi-column panel can give it the whole band for the side-by-side layout.
+    var fullWidthWidgetItemIDs: Set<String> { [ItemID.widget] }
+}

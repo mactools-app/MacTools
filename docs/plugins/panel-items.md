@@ -161,6 +161,26 @@ Full-size widgets can occupy any available column in a wide panel; the original
 narrow grid keeps its row behavior. Never
 calculate default plugin metrics from the popup width or restart collectors on resize.
 
+### Full-width widget cards
+
+Host 2.2.6 adds the optional `PluginPanelFullWidthWidgetProviding` protocol without
+changing the PluginKit 7 binary contract. Declare `minHostVersion: 2.2.6` when
+adopting it:
+
+```swift
+extension ExamplePlugin: PluginPanelFullWidthWidgetProviding {
+    var fullWidthWidgetItemIDs: Set<String> { ["overview"] }
+}
+```
+
+List only widgets whose span covers the whole grid. In a panel with more than one
+column, those cards fill the available band and start a new band, like Fill Panel
+rows; a single-column panel keeps the original 304-point card. The content must
+adapt to the width it actually receives and keep the narrow layout when that width
+is small. Width changes are ordinary layout updates: do not recalculate a card's
+default span from the panel width, and do not restart collectors on resize.
+Drop previews, guides, and committed frames all use the filled width.
+
 ### Compact switch rows
 
 Host 2.1.0 adds the optional `PluginPanelCompactSwitchProviding` protocol without

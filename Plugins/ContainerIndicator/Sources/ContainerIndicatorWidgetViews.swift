@@ -9,9 +9,28 @@ enum ContainerIndicatorWidgetLayout {
     /// resizes the span from the intrinsic height the card reports afterwards,
     /// so the list can grow and shrink with the container/machine count.
     static let cardContentHeight: CGFloat = 180
+
+    /// Multi-column panels hand the card the whole panel band, which is wider
+    /// than the 304-point narrow grid. Below this width the sections stay
+    /// stacked so every row keeps room for its lifecycle controls.
+    static let twoColumnMinimumWidth: CGFloat = 520
+    static let columnSpacing: CGFloat = 12
+
+    static func usesTwoColumns(forContentWidth width: CGFloat?) -> Bool {
+        guard let width, width.isFinite else { return false }
+        return width >= twoColumnMinimumWidth
+    }
 }
 
 private struct ContainerIndicatorContentHeightPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct ContainerIndicatorContentWidthPreferenceKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
 
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -33,6 +52,7 @@ struct ContainerIndicatorWidgetCard: View {
 
     @Environment(\.pluginComponentTheme) private var theme
     @State private var pendingDeletion: ContainerIndicatorController.DeletionTarget?
+    @State private var contentWidth: CGFloat?
 
     var body: some View {
         PluginObservedContent(controller) { state in
@@ -47,8 +67,22 @@ struct ContainerIndicatorWidgetCard: View {
                     errorMessage(message)
                 }
                 if state.isCommandAvailable {
-                    containersSection(state)
-                    machinesSection(state)
+                    // A wide card from a multi-column panel gives containers and
+                    // machines their own column; the narrow grid stays stacked.
+                    if usesTwoColumnLayout {
+                        HStack(
+                            alignment: .top,
+                            spacing: ContainerIndicatorWidgetLayout.columnSpacing
+                        ) {
+                            containersSection(state)
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                            machinesSection(state)
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                    } else {
+                        containersSection(state)
+                        machinesSection(state)
+                    }
                 }
             }
             .padding(10)
@@ -56,14 +90,23 @@ struct ContainerIndicatorWidgetCard: View {
             .fixedSize(horizontal: false, vertical: true)
             .background {
                 GeometryReader { geometry in
-                    Color.clear.preference(
-                        key: ContainerIndicatorContentHeightPreferenceKey.self,
-                        value: geometry.size.height
-                    )
+                    Color.clear
+                        .preference(
+                            key: ContainerIndicatorContentHeightPreferenceKey.self,
+                            value: geometry.size.height
+                        )
+                        .preference(
+                            key: ContainerIndicatorContentWidthPreferenceKey.self,
+                            value: geometry.size.width
+                        )
                 }
             }
             .onPreferenceChange(ContainerIndicatorContentHeightPreferenceKey.self) { height in
                 reportContentHeight(height)
+            }
+            .onPreferenceChange(ContainerIndicatorContentWidthPreferenceKey.self) { width in
+                guard width > 0, contentWidth != width else { return }
+                contentWidth = width
             }
             .background(PluginComponentCardBackground())
             .alert(
@@ -88,6 +131,10 @@ struct ContainerIndicatorWidgetCard: View {
                 }
             )
         }
+    }
+
+    private var usesTwoColumnLayout: Bool {
+        ContainerIndicatorWidgetLayout.usesTwoColumns(forContentWidth: contentWidth)
     }
 
     // MARK: Delete confirmation
