@@ -103,8 +103,16 @@ final class AppleShortcutsController: ObservableObject {
         self.now = now
     }
 
+    private var executableAvailability: Bool?
+
     var isExecutableAvailable: Bool {
-        runner.isExecutableAvailable
+        // The host checks every shortcut in one synchronous pass. Share the probe only
+        // until the main actor yields. The runner still validates each actual launch.
+        if let executableAvailability { return executableAvailability }
+        let available = runner.isExecutableAvailable
+        executableAvailability = available
+        Task { @MainActor [weak self] in self?.executableAvailability = nil }
+        return available
     }
 
     func activate() {
@@ -304,6 +312,7 @@ final class AppleShortcutsController: ObservableObject {
             }
             let discovery = AppleShortcutsDiscovery(
                 shortcuts: itemsByID.values.sorted(by: Self.shortcutOrder),
+                shortcutsByID: itemsByID,
                 folders: folders.sorted(by: Self.folderOrder),
                 folderMemberships: memberships.memberships,
                 failedFolderIDs: memberships.failedFolderIDs

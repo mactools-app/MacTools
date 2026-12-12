@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import Combine
+import QuartzCore
 import SwiftUI
 import MacToolsPluginKit
 
@@ -218,62 +219,50 @@ enum AppDockVisibilityController {
 
 @MainActor
 final class StandaloneCommandPaletteState: ObservableObject {
+    let searchModel: UnifiedSearchPaletteModel
     @Published private(set) var inputItem: ActionInputItem?
-    @Published private(set) var presentationOrigin: UnifiedSearchPresentationOrigin?
-    @Published private(set) var focusRequestID: UInt = 0
+    @Published private(set) var presentationOrigin: UnifiedSearchPresentationOrigin
     @Published private(set) var resetRequestID: UInt = 0
-    @Published private(set) var quickSelectionRequest: UnifiedSearchQuickSelectionRequest?
+    let quickSelection = UnifiedSearchQuickSelection()
     @Published private(set) var localizationRevision: UInt = 0
 
     var isDismissalSuspended = false
 
-    private var nextQuickSelectionRequestID: UInt = 0
     private var pendingExecutionCancellation: (() -> Void)?
 
-    func prepareForPresentation(shortcutLabel: String, input: ActionInputItem? = nil) {
-        isDismissalSuspended = false
-        inputItem = input
+    init(searchModel: UnifiedSearchPaletteModel, shortcutLabel: String) {
+        self.searchModel = searchModel
         presentationOrigin = .globalShortcut(shortcutLabel)
-        quickSelectionRequest = nil
-        resetRequestID &+= 1
-        focusRequestID &+= 1
+    }
+
+    func prepareForPresentation(shortcutLabel: String, input: ActionInputItem?, isVisible: Bool) {
+        isDismissalSuspended = false
+        if presentationOrigin != .globalShortcut(shortcutLabel) {
+            presentationOrigin = .globalShortcut(shortcutLabel)
+        }
+        // Dismissal already reset the search surface for an ordinary reopen.
+        if isVisible || input != nil {
+            inputItem = input
+            resetRequestID &+= 1
+        }
+        searchModel.beginPresentation(prepareIndex: input == nil)
     }
 
     func prepareForDismissal() {
         let cancellation = pendingExecutionCancellation
         pendingExecutionCancellation = nil
         cancellation?()
+        searchModel.endPresentation()
+        if inputItem != nil { inputItem = nil }
+        resetRequestID &+= 1
     }
 
     func setPendingExecutionCancellation(_ cancellation: (() -> Void)?) {
         pendingExecutionCancellation = cancellation
     }
 
-    @discardableResult
-    func requestQuickSelection(number: Int) -> Bool {
-        guard (1...MacToolsSearchPresentation.quickSelectionLimit).contains(number) else {
-            return false
-        }
-
-        nextQuickSelectionRequestID &+= 1
-        quickSelectionRequest = UnifiedSearchQuickSelectionRequest(
-            id: nextQuickSelectionRequestID,
-            number: number
-        )
-        return true
-    }
-
-    @discardableResult
-    func consumeQuickSelectionRequest(_ request: UnifiedSearchQuickSelectionRequest) -> Bool {
-        guard quickSelectionRequest == request else {
-            return false
-        }
-
-        quickSelectionRequest = nil
-        return true
-    }
-
     func refreshLocalization() {
+        searchModel.refresh()
         localizationRevision &+= 1
     }
 }
@@ -326,10 +315,6 @@ final class CommandPaletteHostingContainer<Content: View>: NSView {
 }
 
 struct StandaloneCommandPaletteRootView: View {
-    let pluginHost: PluginHost
-    let launchAtLoginController: LaunchAtLoginController
-    let appearanceUserDefaults: UserDefaults
-    let commandPaletteRecentStore: CommandPaletteRecentStore
     @ObservedObject var state: StandaloneCommandPaletteState
     let actions: UnifiedSearchPaletteActions
     let dragCoordinator: WindowSnapCoordinator?
@@ -337,15 +322,12 @@ struct StandaloneCommandPaletteRootView: View {
     var body: some View {
         GeometryReader { geometry in
             UnifiedSearchPaletteView(
-                pluginHost: pluginHost,
-                launchAtLoginController: launchAtLoginController,
-                appearanceUserDefaults: appearanceUserDefaults,
-                recentStore: commandPaletteRecentStore,
+                model: state.searchModel,
                 availableSize: geometry.size,
                 presentationOrigin: state.presentationOrigin,
-                focusRequestID: state.focusRequestID,
+                focusRequestID: state.resetRequestID,
                 resetRequestID: state.resetRequestID,
-                quickSelectionRequest: state.quickSelectionRequest,
+                quickSelection: state.quickSelection,
                 showsCustomShadow: true,
                 actions: actions,
                 initialInputItem: state.inputItem,
@@ -561,8 +543,10 @@ final class AppWindowRouter: NSObject, NSWindowDelegate {
 
     func showUnifiedSearch() {
         pluginHost.captureCurrentFocusedWindowTarget()
-        launchAtLoginController.refreshStatus()
-        pluginHost.refreshActionPresentations(providerIDs: ["apple-shortcuts"])
+        if settingsNavigationCoordinator?.isUnifiedSearchPresented == true {
+            launchAtLoginController.refreshStatus()
+        }
+        pluginHost.requestActionPresentationRefresh(providerIDs: ["apple-shortcuts"])
         presentSettings(.settings)
         settingsNavigationCoordinator?.presentUnifiedSearch(origin: .keyboard)
     }
@@ -584,24 +568,61 @@ final class AppWindowRouter: NSObject, NSWindowDelegate {
         showCommandPalette()
     }
 
+    private var commandPaletteShortcutLabel: String {
+        pluginHost.appShortcutItems.first { $0.action == .openCommandPalette }?.bindingText ?? ""
+    }
+
+    private func commandPalette() -> (StandaloneCommandPaletteState, NSPanel) {
+        if let state = commandPaletteState, let panel = commandPalettePanel {
+            return (state, panel)
+        }
+        let model = UnifiedSearchPaletteModel(
+            commandContext: AppHostCommandContext(
+                pluginHost: pluginHost,
+                launchAtLoginController: launchAtLoginController,
+                appearanceUserDefaults: appearanceUserDefaults,
+                resetCommandPalettePosition: { [weak self] in self?.resetCommandPalettePosition() }
+            ),
+            recentStore: commandPaletteRecentStore,
+            isPresented: false
+        )
+        let state = StandaloneCommandPaletteState(searchModel: model, shortcutLabel: commandPaletteShortcutLabel)
+        let panel = makeCommandPalettePanel(state: state)
+        commandPaletteState = state
+        commandPalettePanel = panel
+        return (state, panel)
+    }
+
+    func scheduleCommandPalettePrewarm() {
+        // Let launch and pending events finish before laying out the hidden, nonactivating panel.
+        guard commandPalettePanel == nil,
+              pluginHost.appShortcutItems.contains(where: { $0.action == .openCommandPalette && $0.assignmentID != nil })
+        else { return }
+        let observer = CFRunLoopObserverCreateWithHandler(
+            nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 0
+        ) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self, self.commandPalettePanel == nil else { return }
+                let (_, panel) = self.commandPalette()
+                panel.contentView?.layoutSubtreeIfNeeded()
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .defaultMode)
+    }
+
     func showCommandPalette(input: ActionInputItem? = nil) {
         if let input, !pluginHost.actionInputRegistry.contains(input) { return }
         settingsNavigationCoordinator?.dismissUnifiedSearch()
 
         pluginHost.captureCurrentFocusedWindowTarget()
-        launchAtLoginController.refreshStatus()
-        pluginHost.refreshActionPresentations(providerIDs: ["apple-shortcuts"])
+        pluginHost.requestActionPresentationRefresh(providerIDs: ["apple-shortcuts"])
         onProgrammaticSettingsPresentation()
-        let state = commandPaletteState ?? StandaloneCommandPaletteState()
-        let panel = commandPalettePanel ?? makeCommandPalettePanel(state: state)
-        commandPaletteState = state
-        commandPalettePanel = panel
-
-        let shortcutLabel = pluginHost.appShortcutItems.first {
-            $0.action == .openCommandPalette
-        }?.bindingText ?? ""
-        state.prepareForPresentation(shortcutLabel: shortcutLabel, input: input)
-        applyCommandPaletteAppearance()
+        let (state, panel) = commandPalette()
+        state.prepareForPresentation(
+            shortcutLabel: commandPaletteShortcutLabel,
+            input: input,
+            isVisible: panel.isVisible
+        )
 
         let screens = NSScreen.screens
         let pointerLocation = NSEvent.mouseLocation
@@ -611,21 +632,40 @@ final class AppWindowRouter: NSObject, NSWindowDelegate {
             + [NSScreen.main?.visibleFrame].compactMap { $0 }
             + screens.map(\.visibleFrame)
         let storedPosition = windowPositionStore.position(for: .commandPalette)
-        panel.setFrame(
-            StandaloneCommandPaletteLayout.frame(
-                pointerLocation: pointerLocation,
-                visibleFrames: orderedVisibleFrames,
-                position: storedPosition
-            ),
-            display: true
+        let frame = StandaloneCommandPaletteLayout.frame(
+            pointerLocation: pointerLocation,
+            visibleFrames: orderedVisibleFrames,
+            position: storedPosition
         )
+        if panel.frame != frame {
+            panel.setFrame(frame, display: false)
+        }
         commandPaletteFocusRestoration.prepareForPresentation()
+        let showSearchFirst = input == nil && !panel.isVisible
+        if showSearchFirst {
+            // Submit the opening rows before AppKit negotiates keyboard focus. Keep both
+            // steps in this event so typing and dismissal can't race a deferred focus request.
+            PluginPresentationSafety.prepareForWindowOrdering(panel)
+            panel.orderFront(nil)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+            CATransaction.flush()
+        }
         commandPaletteDismissal.start(
             for: panel,
             isSuspended: { [weak state] in state?.isDismissalSuspended == true },
             onDismiss: { [weak self] in self?.dismissCommandPalette(restoringFocus: false) }
         )
-        PluginPanelPresentation.present(panel)
+        if showSearchFirst {
+            // Ordering safety already ran before the first frame.
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            PluginPanelPresentation.present(panel)
+        }
+        if input == nil, let field = panel.initialFirstResponder as? CommandPaletteSearchField.SearchTextField,
+           field.window === panel, field.currentEditor() == nil {
+            panel.makeFirstResponder(field)
+        }
     }
 
     func dismissCommandPalette(restoringFocus: Bool = true) {
@@ -785,12 +825,8 @@ final class AppWindowRouter: NSObject, NSWindowDelegate {
             navigate: { [weak self] destination, target in
                 self?.navigateFromStandaloneSearch(to: destination, target: target) ?? false
             },
-            consumeQuickSelection: state.consumeQuickSelectionRequest,
             setPendingExecutionCancellation: { [weak state] cancellation in
                 state?.setPendingExecutionCancellation(cancellation)
-            },
-            resetCommandPalettePosition: { [weak self] in
-                self?.resetCommandPalettePosition()
             },
             setDismissalSuspended: { [weak state] suspended in
                 state?.isDismissalSuspended = suspended
@@ -798,10 +834,6 @@ final class AppWindowRouter: NSObject, NSWindowDelegate {
         )
         let hostingView = CommandPaletteHostingContainer(
             rootView: StandaloneCommandPaletteRootView(
-                pluginHost: pluginHost,
-                launchAtLoginController: launchAtLoginController,
-                appearanceUserDefaults: appearanceUserDefaults,
-                commandPaletteRecentStore: commandPaletteRecentStore,
                 state: state,
                 actions: actions,
                 dragCoordinator: coordinator
@@ -819,7 +851,7 @@ final class AppWindowRouter: NSObject, NSWindowDelegate {
         panel.level = .floating
         PluginPanelPresentation.configure(panel)
         panel.setAccessibilityTitle(Self.commandPaletteWindowTitle)
-        panel.onQuickSelection = state.requestQuickSelection
+        panel.onQuickSelection = state.quickSelection.request
         panel.onDismiss = { [weak self] in
             self?.dismissCommandPalette()
         }
