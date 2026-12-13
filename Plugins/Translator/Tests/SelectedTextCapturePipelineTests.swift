@@ -12,6 +12,23 @@ final class SelectedTextCapturePipelineTests: XCTestCase {
         XCTAssertNil(result.strategyID)
     }
 
+    func testInterruptedReadStopsBeforeSimulatedCopy() async {
+        var interrupted = SelectedTextCaptureResult.missing
+        interrupted.allowsFallback = false
+        let pipeline = SelectedTextCapturePipeline(strategies: [
+            StubSelectedTextCapture(strategyID: .accessibility, result: interrupted),
+            StubSelectedTextCapture(
+                strategyID: .simulatedCopy,
+                result: SelectedTextCaptureResult(
+                    text: "unrelated", strategyID: .simulatedCopy, isEditable: false,
+                    sourceApplicationBundleID: nil, failureReason: nil
+                )
+            ),
+        ])
+        let result = await pipeline.capture(context: SelectedTextCaptureContext())
+        XCTAssertEqual(result, interrupted)
+    }
+
     func testFirstSuccessfulStrategyWins() async {
         let pipeline = SelectedTextCapturePipeline(strategies: [
             StubSelectedTextCapture(

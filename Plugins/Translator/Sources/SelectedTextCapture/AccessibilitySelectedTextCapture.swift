@@ -20,14 +20,20 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
 
         if let pid = context.frontmostApplicationProcessIdentifier, pid > 0, !Task.isCancelled {
             let worker = Task.detached(priority: .userInitiated) {
-                Self.readSelection(pid: pid)
+                try Self.readSelection(pid: pid)
             }
-            let selection = await withTaskCancellationHandler {
-                await worker.value
+            let result = await withTaskCancellationHandler {
+                await worker.result
             } onCancel: {
                 worker.cancel()
             }
-            if let selection, !Task.isCancelled, context.isStillFrontmost {
+            guard !Task.isCancelled, context.isStillFrontmost, case .success(let selection) = result else {
+                // A queued Command-C can arrive long after the pasteboard was restored.
+                var interrupted = SelectedTextCaptureResult.missing(localization: localization)
+                interrupted.allowsFallback = false
+                return interrupted
+            }
+            if let selection {
                 return SelectedTextCaptureResult(
                     text: selection.text,
                     strategyID: strategyID,
@@ -54,38 +60,42 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
         )
     }
 
-    nonisolated static func readSelection(pid: pid_t) -> (text: String, isEditable: Bool)? {
+    private enum ReadFailure: Error { case unresponsive, selectionChanged }
+
+    nonisolated static func readSelection(pid: pid_t) throws -> (text: String, isEditable: Bool)? {
         // Share a one-second budget across calls. A system-wide AX timeout would affect
         // every other plugin, so only configure the two elements owned by this read.
         let deadline = ContinuousClock.now + .seconds(1)
-        func read(_ attribute: String, from element: AXUIElement) -> CFTypeRef? {
+        func read(_ attribute: String, from element: AXUIElement) throws -> CFTypeRef? {
             let remaining = ContinuousClock.now.duration(to: deadline)
-            guard !Task.isCancelled, remaining > .zero else { return nil }
+            try Task.checkCancellation()
+            guard remaining > .zero else { throw ReadFailure.unresponsive }
             let parts = remaining.components
             let seconds = Float(parts.seconds) + Float(parts.attoseconds) / 1e18
             guard AXUIElementSetMessagingTimeout(element, seconds) == .success else { return nil }
             var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
-                return nil
-            }
-            return value
+            let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+            guard status != .cannotComplete, ContinuousClock.now < deadline else { throw ReadFailure.unresponsive }
+            return status == .success ? value : nil
         }
 
         let application = AXUIElementCreateApplication(pid)
-        guard let focused = read(kAXFocusedUIElementAttribute, from: application),
+        guard let focused = try read(kAXFocusedUIElementAttribute, from: application),
               CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
         let element = focused as! AXUIElement
         let text: String
-        if let selected = read(kAXSelectedTextAttribute, from: element) as? String, !selected.isEmpty {
+        if let selected = try read(kAXSelectedTextAttribute, from: element) as? String, !selected.isEmpty {
             text = selected
         } else {
-            guard let range = selectedTextRange(read(kAXSelectedTextRangeAttribute, from: element)),
+            guard let range = selectedTextRange(try read(kAXSelectedTextRangeAttribute, from: element)),
                   range.location >= 0, range.length > 0,
-                  let value = read(kAXValueAttribute, from: element) as? String,
-                  let selected = substring(in: value, utf16Range: range) else { return nil }
+                  let value = try read(kAXValueAttribute, from: element) as? String else { return nil }
+            guard let current = selectedTextRange(try read(kAXSelectedTextRangeAttribute, from: element)),
+                  range.location == current.location, range.length == current.length,
+                  let selected = substring(in: value, utf16Range: range) else { throw ReadFailure.selectionChanged }
             text = selected
         }
-        let role = read(kAXRoleAttribute, from: element) as? String
+        let role = try? read(kAXRoleAttribute, from: element) as? String
         return (text, role == kAXTextFieldRole || role == kAXTextAreaRole)
     }
 

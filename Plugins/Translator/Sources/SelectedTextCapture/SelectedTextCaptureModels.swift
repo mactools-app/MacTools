@@ -40,6 +40,7 @@ struct SelectedTextCaptureResult: Equatable, Sendable {
     let isEditable: Bool
     let sourceApplicationBundleID: String?
     let failureReason: String?
+    var allowsFallback = true
 
     static let missing = missing()
 

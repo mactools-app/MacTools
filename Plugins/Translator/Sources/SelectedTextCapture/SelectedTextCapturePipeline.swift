@@ -55,6 +55,7 @@ struct SelectedTextCapturePipeline {
 
         for strategy in strategies {
             let result = await strategy.capture(context: context)
+            guard result.allowsFallback, !Task.isCancelled else { return result }
             guard let success = successfulResult(from: result) else {
                 if permissionRequiredResult == nil,
                    result.failureReason == permissionRequiredMessage {
