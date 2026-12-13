@@ -37,7 +37,6 @@ struct SelectedTextCaptureContext: Sendable {
 struct SelectedTextCaptureResult: Equatable, Sendable {
     let text: String?
     let strategyID: SelectedTextCaptureStrategyID?
-    let isEditable: Bool
     let sourceApplicationBundleID: String?
     let failureReason: String?
     var allowsFallback = true
@@ -50,7 +49,6 @@ struct SelectedTextCaptureResult: Equatable, Sendable {
         SelectedTextCaptureResult(
             text: nil,
             strategyID: nil,
-            isEditable: false,
             sourceApplicationBundleID: nil,
             failureReason: localization.string("capture.error.missingSelection", defaultValue: "未找到选中文本")
         )

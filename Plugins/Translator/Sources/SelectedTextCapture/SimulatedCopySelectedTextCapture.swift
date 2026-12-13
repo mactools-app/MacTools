@@ -65,7 +65,6 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         return SelectedTextCaptureResult(
             text: text,
             strategyID: strategyID,
-            isEditable: false,
             sourceApplicationBundleID: context.frontmostApplicationBundleID,
             failureReason: nil
         )
@@ -122,7 +121,6 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         SelectedTextCaptureResult(
             text: nil,
             strategyID: strategyID,
-            isEditable: false,
             sourceApplicationBundleID: context.frontmostApplicationBundleID,
             failureReason: reason
         )

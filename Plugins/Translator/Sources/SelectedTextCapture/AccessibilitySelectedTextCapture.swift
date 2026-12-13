@@ -35,9 +35,8 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
             }
             if let selection {
                 return SelectedTextCaptureResult(
-                    text: selection.text,
+                    text: selection,
                     strategyID: strategyID,
-                    isEditable: selection.isEditable,
                     sourceApplicationBundleID: context.frontmostApplicationBundleID,
                     failureReason: nil
                 )
@@ -54,7 +53,6 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
         SelectedTextCaptureResult(
             text: nil,
             strategyID: strategyID,
-            isEditable: false,
             sourceApplicationBundleID: context.frontmostApplicationBundleID,
             failureReason: reason
         )
@@ -62,7 +60,7 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
 
     private enum ReadFailure: Error { case unresponsive, selectionChanged }
 
-    nonisolated static func readSelection(pid: pid_t) throws -> (text: String, isEditable: Bool)? {
+    nonisolated static func readSelection(pid: pid_t) throws -> String? {
         // Share a one-second budget across calls. A system-wide AX timeout would affect
         // every other plugin, so only configure the two elements owned by this read.
         let deadline = ContinuousClock.now + .seconds(1)
@@ -83,20 +81,19 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
         guard let focused = try read(kAXFocusedUIElementAttribute, from: application),
               CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
         let element = focused as! AXUIElement
-        let text: String
         if let selected = try read(kAXSelectedTextAttribute, from: element) as? String, !selected.isEmpty {
-            text = selected
-        } else {
-            guard let range = selectedTextRange(try read(kAXSelectedTextRangeAttribute, from: element)),
-                  range.location >= 0, range.length > 0,
-                  let value = try read(kAXValueAttribute, from: element) as? String else { return nil }
-            guard let current = selectedTextRange(try read(kAXSelectedTextRangeAttribute, from: element)),
-                  range.location == current.location, range.length == current.length,
-                  let selected = substring(in: value, utf16Range: range) else { throw ReadFailure.selectionChanged }
-            text = selected
+            return selected
         }
-        let role = try? read(kAXRoleAttribute, from: element) as? String
-        return (text, role == kAXTextFieldRole || role == kAXTextAreaRole)
+
+        guard let range = selectedTextRange(try read(kAXSelectedTextRangeAttribute, from: element)),
+              range.location >= 0, range.length > 0,
+              let value = try read(kAXValueAttribute, from: element) as? String else { return nil }
+        guard let current = selectedTextRange(try read(kAXSelectedTextRangeAttribute, from: element)),
+              range.location == current.location, range.length == current.length else {
+            throw ReadFailure.selectionChanged
+        }
+        // A stable AX range can still be unusable with the field's reported value.
+        return substring(in: value, utf16Range: range)
     }
 
     nonisolated static func substring(in value: String, utf16Range selectedRange: CFRange) -> String? {

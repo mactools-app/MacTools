@@ -84,7 +84,6 @@ struct SelectedTextCapturePipeline {
         return SelectedTextCaptureResult(
             text: trimmedText,
             strategyID: result.strategyID,
-            isEditable: result.isEditable,
             sourceApplicationBundleID: result.sourceApplicationBundleID,
             failureReason: nil
         )
