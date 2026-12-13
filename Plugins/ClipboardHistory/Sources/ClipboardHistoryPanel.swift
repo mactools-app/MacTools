@@ -869,6 +869,32 @@ struct ClipboardHistoryPreviousApplicationState<Application> {
     }
 }
 
+struct ClipboardSearchTiming {
+    private static let pause: Duration = .milliseconds(120)
+    private var lastEdit: ContinuousClock.Instant?
+    private var estimatedGap: Duration?
+
+    mutating func delay(
+        at now: ContinuousClock.Instant = .now,
+        startsSequence: Bool = false
+    ) -> Duration {
+        defer { lastEdit = now }
+        guard !startsSequence, let lastEdit else {
+            estimatedGap = nil
+            return .zero
+        }
+        let gap = lastEdit.duration(to: now)
+        guard gap < Self.pause else {
+            estimatedGap = nil
+            return .zero
+        }
+        // Smooth changes in typing speed without storing a history of keystrokes.
+        let prediction = estimatedGap.map { ($0 + gap) / 2 } ?? gap
+        estimatedGap = prediction
+        return min(Self.pause, prediction + .milliseconds(10))
+    }
+}
+
 @MainActor
 final class ClipboardHistoryPanelModel: ObservableObject {
     struct RuntimeStatus: Equatable {
@@ -890,7 +916,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     nonisolated static let resultPageSize = 50
-    nonisolated static let searchDebounceNanoseconds: UInt64 = 120_000_000
+    private var searchTiming = ClipboardSearchTiming()
     nonisolated static let maximumMultiSelectionItemCount = ClipboardSequentialPasteSession.maximumItemCount
 
     @Published var query = "" {
@@ -898,15 +924,26 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             guard query != oldValue else { return }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch(debounced: true)
+            scheduleSearch(after: searchTiming.delay(
+                startsSequence: oldValue.isEmpty || query.isEmpty || isBulkEdit(replacing: oldValue)
+            ))
         }
     }
+
+    private func isBulkEdit(replacing previous: String) -> Bool {
+        // The shared search field supplies a string binding, including menu pastes.
+        if let event = NSApp?.currentEvent {
+            if event.type != .keyDown || event.modifierFlags.contains(.command) { return true }
+        }
+        return abs(query.utf16.count - previous.utf16.count) > 1
+    }
+
     @Published var mode: ClipboardPanelMode = .all {
         didSet {
             guard mode != oldValue, !isApplyingFilterState else { return }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch(debounced: false)
+            scheduleSearch()
         }
     }
     @Published var selectedSavedItemID: UUID?
@@ -915,7 +952,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             guard contentFilter != oldValue, !isApplyingFilterState else { return }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch(debounced: false)
+            scheduleSearch()
         }
     }
     @Published var semanticFilter: ClipboardHistorySemanticFilter = .any {
@@ -923,7 +960,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             guard semanticFilter != oldValue, !isApplyingFilterState else { return }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch(debounced: false)
+            scheduleSearch()
         }
     }
     @Published var savedOnly = false {
@@ -931,7 +968,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             guard savedOnly != oldValue, !isApplyingFilterState else { return }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch(debounced: false)
+            scheduleSearch()
         }
     }
     var onUserFilterChange: ((ClipboardHistoryFilterState) -> Void)?
@@ -1123,7 +1160,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         if mode != .snippets, (isSearching || changesResults),
            query.isEmpty, contentFilter == .all, semanticFilter == .any,
            presentationIndex != nil {
-            scheduleSearch(debounced: false)
+            scheduleSearch()
             return
         }
         let removedIDs = Set(changes.lazy.filter { $0.after == nil }.map(\.id))
@@ -1136,7 +1173,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         if immediatelyReconciled != visibleItems { visibleItems = immediatelyReconciled }
         guard mode != .snippets else { return }
         if isSearching || changesResults {
-            scheduleSearch(debounced: false)
+            scheduleSearch()
         } else {
             let updated = visibleItems.map { changedByID[$0.id] ?? $0 }
             if updated != visibleItems { visibleItems = updated }
@@ -1204,7 +1241,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             visibleItems.removeAll { !availableClipItemIDs.contains($0.id) && !nextSavedIDs.contains($0.id) }
         }
         if mode == .all || mode == .snippets {
-            scheduleSearch(debounced: false)
+            scheduleSearch()
         }
     }
 
@@ -1250,7 +1287,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             isSearching = false
             showsSearchProgress = false
             isPreparingPresentation = false
-            if !usesDefaultPage { scheduleSearch(debounced: false) }
+            if !usesDefaultPage { scheduleSearch() }
             return
         }
         query = ""
@@ -1284,7 +1321,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         isActionPalettePresented = false
         focusRequestID &+= 1
         isPreparingPresentation = false
-        scheduleSearch(debounced: false, cachesInitialPage: true)
+        scheduleSearch(cachesInitialPage: true)
     }
 
     func cancelPresentationPreparation() {
@@ -1409,7 +1446,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                 savedItems: savedItems
             )
             self.isPreparingPresentation = false
-            self.scheduleSearch(debounced: false, cachesInitialPage: true)
+            self.scheduleSearch(cachesInitialPage: true)
         }
     }
 
@@ -1456,7 +1493,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                   preparedSavedRevision == self.currentSavedRevision else { return }
             self.applyReactivatedFilterAvailability(preparation.index)
             self.filterRefreshTask = nil
-            self.scheduleSearch(debounced: false)
+            self.scheduleSearch()
         }
     }
 
@@ -1573,7 +1610,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     func loadMoreResults() {
         guard hasMoreResults, !isSearching else { return }
         visibleResultLimit += Self.resultPageSize
-        scheduleSearch(debounced: false)
+        scheduleSearch()
     }
 
     func requestExportMenu() {
@@ -1596,7 +1633,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             applyFilterState(next)
             requestedScrollItemID = focusedItemID
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch(debounced: false)
+            scheduleSearch()
         }
         onUserFilterChange?(next)
         requestSearchFocus()
@@ -1655,7 +1692,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         selectedItemID = id
         requestedScrollItemID = id
         isPreparingPresentation = false
-        scheduleSearch(debounced: false)
+        scheduleSearch()
     }
 
     /// Scope shortcuts have stable destinations, including scopes with no results.
@@ -2064,7 +2101,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         )
     }
 
-    private func scheduleSearch(debounced: Bool, cachesInitialPage: Bool = false) {
+    private func scheduleSearch(after delay: Duration = .zero, cachesInitialPage: Bool = false) {
         guard !isPreparingPresentation else { return }
         if query.isEmpty, contentFilter == .all, semanticFilter == .any, !savedOnly,
            let index = presentationIndex {
@@ -2116,9 +2153,9 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
 
         searchTask = Task { [weak self] in
-            if debounced {
+            if delay > .zero {
                 do {
-                    try await Task.sleep(nanoseconds: Self.searchDebounceNanoseconds)
+                    try await Task.sleep(for: delay)
                 } catch {
                     return
                 }

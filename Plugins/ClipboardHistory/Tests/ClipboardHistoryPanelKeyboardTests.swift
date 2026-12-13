@@ -250,6 +250,17 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         XCTAssertTrue(model.hasMoreResults)
     }
 
+    func testSearchUsesMeasuredGapsAndRestartsAfterPauseOrPaste() {
+        var timing = ClipboardSearchTiming()
+        let start = ContinuousClock.now
+        XCTAssertEqual(timing.delay(at: start), .zero)
+        XCTAssertEqual(timing.delay(at: start + .milliseconds(35)), .milliseconds(45))
+        XCTAssertEqual(timing.delay(at: start + .milliseconds(155)), .zero)
+        XCTAssertEqual(timing.delay(at: start + .milliseconds(270)), .milliseconds(120))
+        XCTAssertEqual(timing.delay(at: start + .milliseconds(300), startsSequence: true), .zero)
+        XCTAssertEqual(timing.delay(at: start + .milliseconds(350)), .milliseconds(60))
+    }
+
     func testLatestDebouncedQueryWins() async {
         let foo = item(text: "foo", pinned: false)
         let bar = item(text: "bar", pinned: false)
@@ -257,10 +268,13 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         model.prepareForPresentation(items: [foo, bar])
         await model.waitForSearchForTesting()
 
-        model.query = "foo"
+        model.query = "b"
+        model.query = "ba"
         model.query = "bar"
+        XCTAssertFalse(model.canPasteCurrentResults)
         await model.waitForSearchForTesting()
 
+        XCTAssertTrue(model.canPasteCurrentResults)
         XCTAssertEqual(model.visibleItems.map(\.id), [bar.id])
     }
 
