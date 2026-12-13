@@ -18,29 +18,19 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
             )
         }
 
-        if let pid = context.frontmostApplicationProcessIdentifier, pid > 0, !Task.isCancelled {
-            let worker = Task.detached(priority: .userInitiated) {
-                try Self.readSelection(pid: pid)
-            }
-            let result = await withTaskCancellationHandler {
-                await worker.result
-            } onCancel: {
-                worker.cancel()
-            }
-            guard !Task.isCancelled, context.isStillFrontmost, case .success(let selection) = result else {
-                // A queued Command-C can arrive long after the pasteboard was restored.
-                var interrupted = SelectedTextCaptureResult.missing(localization: localization)
-                interrupted.allowsFallback = false
-                return interrupted
-            }
-            if let selection {
-                return SelectedTextCaptureResult(
-                    text: selection,
-                    strategyID: strategyID,
-                    sourceApplicationBundleID: context.frontmostApplicationBundleID,
-                    failureReason: nil
-                )
-            }
+        guard case .focused(let selection) = await Self.readFocus(context, includingSelection: true) else {
+            // Never send Command-C when focus is uncertain or the target is unresponsive.
+            var interrupted = SelectedTextCaptureResult.missing(localization: localization)
+            interrupted.allowsFallback = false
+            return interrupted
+        }
+        if let selection {
+            return SelectedTextCaptureResult(
+                text: selection,
+                strategyID: strategyID,
+                sourceApplicationBundleID: context.frontmostApplicationBundleID,
+                failureReason: nil
+            )
         }
 
         return failure(
@@ -59,12 +49,69 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
     }
 
     private enum ReadFailure: Error { case unresponsive, selectionChanged }
+    private enum FocusResult: Sendable {
+        case focused(String?)
+        case interrupted
+    }
 
-    nonisolated static func readSelection(pid: pid_t) throws -> String? {
-        // Share a one-second budget across calls. A system-wide AX timeout would affect
-        // every other plugin, so only configure the two elements owned by this read.
+    static func hasKeyboardFocus(_ context: SelectedTextCaptureContext) async -> Bool {
+        if case .focused = await readFocus(context, includingSelection: false) { return true }
+        return false
+    }
+
+    // The system-wide element's messaging timeout affects every plugin. Bound our
+    // wait instead, and discard a late reply without letting it trigger a fallback.
+    private static func readFocus(_ context: SelectedTextCaptureContext, includingSelection: Bool) async -> FocusResult {
+        guard let pid = context.frontmostApplicationProcessIdentifier, pid > 0,
+              !Task.isCancelled, context.isStillFrontmost else { return .interrupted }
         let deadline = ContinuousClock.now + .seconds(1)
-        func read(_ attribute: String, from element: AXUIElement) throws -> CFTypeRef? {
+        let (results, continuation) = AsyncStream<FocusResult>.makeStream()
+        let worker = Task.detached(priority: .userInitiated) {
+            defer { continuation.finish() }
+            let element = try focusedElement(pid: pid)
+            var selection: String?
+            if includingSelection {
+                selection = try readSelection(from: element, deadline: deadline)
+                guard try CFEqual(element, focusedElement(pid: pid)) else { return }
+            }
+            continuation.yield(.focused(selection))
+        }
+        let timeout = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            continuation.finish()
+        }
+        defer {
+            worker.cancel()
+            timeout.cancel()
+        }
+        var iterator = results.makeAsyncIterator()
+        guard let result = await iterator.next(), !Task.isCancelled, ContinuousClock.now < deadline,
+              context.isStillFrontmost else { return .interrupted }
+        return result
+    }
+
+    private nonisolated static func focusedElement(pid: pid_t) throws -> AXUIElement {
+        // A nonactivating panel can own keyboard focus while the editor stays frontmost.
+        try Task.checkCancellation()
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &value
+        ) == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            throw ReadFailure.selectionChanged
+        }
+        let element = value as! AXUIElement
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(element, &owner) == .success, owner == pid else {
+            throw ReadFailure.selectionChanged
+        }
+        return element
+    }
+
+    private nonisolated static func readSelection(
+        from element: AXUIElement,
+        deadline: ContinuousClock.Instant
+    ) throws -> String? {
+        func read(_ attribute: String) throws -> CFTypeRef? {
             let remaining = ContinuousClock.now.duration(to: deadline)
             try Task.checkCancellation()
             guard remaining > .zero else { throw ReadFailure.unresponsive }
@@ -77,18 +124,14 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
             return status == .success ? value : nil
         }
 
-        let application = AXUIElementCreateApplication(pid)
-        guard let focused = try read(kAXFocusedUIElementAttribute, from: application),
-              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-        let element = focused as! AXUIElement
-        if let selected = try read(kAXSelectedTextAttribute, from: element) as? String, !selected.isEmpty {
+        if let selected = try read(kAXSelectedTextAttribute) as? String, !selected.isEmpty {
             return selected
         }
 
-        guard let range = selectedTextRange(try read(kAXSelectedTextRangeAttribute, from: element)),
+        guard let range = selectedTextRange(try read(kAXSelectedTextRangeAttribute)),
               range.location >= 0, range.length > 0,
-              let value = try read(kAXValueAttribute, from: element) as? String else { return nil }
-        guard let current = selectedTextRange(try read(kAXSelectedTextRangeAttribute, from: element)),
+              let value = try read(kAXValueAttribute) as? String else { return nil }
+        guard let current = selectedTextRange(try read(kAXSelectedTextRangeAttribute)),
               range.location == current.location, range.length == current.length else {
             throw ReadFailure.selectionChanged
         }

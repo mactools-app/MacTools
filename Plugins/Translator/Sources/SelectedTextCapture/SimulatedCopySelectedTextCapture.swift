@@ -28,8 +28,12 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         guard !Task.isCancelled, context.isStillFrontmost else { return .missing(localization: localization) }
 
         let pasteboard = NSPasteboard.general
+        let changeCount = pasteboard.changeCount
         let snapshot = PasteboardSnapshot.capture(from: pasteboard)
-        guard !Task.isCancelled, context.isStillFrontmost else { return .missing(localization: localization) }
+        guard await AccessibilitySelectedTextCapture.hasKeyboardFocus(context),
+              pasteboard.changeCount == changeCount else {
+            return .missing(localization: localization)
+        }
 
         pasteboard.clearContents()
         let clearedChangeCount = pasteboard.changeCount
