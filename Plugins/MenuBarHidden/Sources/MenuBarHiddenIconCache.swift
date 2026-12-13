@@ -78,10 +78,19 @@ final class MenuBarHiddenIconCache: ObservableObject {
     }
 
     func image(for tag: MenuBarItemTag) -> CapturedImage? {
-        if let image = images[tag] {
-            return image
-        }
-        return images.first { $0.key.matchesIgnoringWindowID(tag) }?.value
+        Self.image(for: tag, in: images)
+    }
+
+    func imagePublisher(for tag: MenuBarItemTag) -> some Publisher<CapturedImage?, Never> {
+        // @Published emits before the stored dictionary changes.
+        $images
+            .map { Self.image(for: tag, in: $0) }
+            .removeDuplicates(by: CapturedImage.isVisuallyEqual)
+            .receive(on: DispatchQueue.main)
+    }
+
+    private static func image(for tag: MenuBarItemTag, in images: [MenuBarItemTag: CapturedImage]) -> CapturedImage? {
+        images[tag] ?? images.first { $0.key.matchesIgnoringWindowID(tag) }?.value
     }
 
     func purgeMissing(keepingKeys validKeys: Set<String>) {
