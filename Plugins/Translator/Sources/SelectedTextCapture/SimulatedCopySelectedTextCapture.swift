@@ -13,7 +13,9 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
     }
 
     func capture(context: SelectedTextCaptureContext) async -> SelectedTextCaptureResult {
-        guard !Task.isCancelled, context.isStillFrontmost else { return .missing(localization: localization) }
+        guard !Task.isCancelled, context.isStillFrontmost, context.fallbackFocus != nil else {
+            return .missing(localization: localization)
+        }
         guard AccessibilityCheck.isTrusted() else {
             return failure(
                 context: context,

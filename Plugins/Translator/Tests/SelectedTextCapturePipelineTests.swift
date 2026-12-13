@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import XCTest
 @testable import TranslatorPlugin
@@ -27,6 +28,26 @@ final class SelectedTextCapturePipelineTests: XCTestCase {
         ])
         let result = await pipeline.capture(context: SelectedTextCaptureContext())
         XCTAssertEqual(result, interrupted)
+    }
+
+    func testCopyFallbackReceivesTheOriginalFocusAfterAnUnavailableStrategy() async {
+        let focus = SelectionFocus(AXUIElementCreateApplication(getpid()))
+        var unreadable = SelectedTextCaptureResult.missing
+        unreadable.fallbackFocus = focus
+        let pipeline = SelectedTextCapturePipeline(strategies: [
+            StubSelectedTextCapture(strategyID: .accessibility, result: unreadable),
+            StubSelectedTextCapture(strategyID: .browserAppleScript, result: .missing),
+            StubSelectedTextCapture(
+                strategyID: .simulatedCopy,
+                result: SelectedTextCaptureResult(
+                    text: "copied", strategyID: .simulatedCopy, sourceApplicationBundleID: nil, failureReason: nil
+                ),
+                requiredFocus: focus
+            ),
+        ])
+
+        let result = await pipeline.capture(context: SelectedTextCaptureContext())
+        XCTAssertEqual(result.text, "copied")
     }
 
     func testFirstSuccessfulStrategyWins() async {
@@ -236,8 +257,10 @@ final class SelectedTextCapturePipelineTests: XCTestCase {
 private struct StubSelectedTextCapture: SelectedTextCapturing {
     let strategyID: SelectedTextCaptureStrategyID
     let result: SelectedTextCaptureResult
+    var requiredFocus: SelectionFocus?
 
     func capture(context: SelectedTextCaptureContext) async -> SelectedTextCaptureResult {
-        result
+        if let requiredFocus, context.fallbackFocus != requiredFocus { return .missing }
+        return result
     }
 }

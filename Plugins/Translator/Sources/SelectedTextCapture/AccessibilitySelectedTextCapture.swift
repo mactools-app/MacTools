@@ -12,81 +12,79 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
 
     func capture(context: SelectedTextCaptureContext) async -> SelectedTextCaptureResult {
         guard AccessibilityCheck.isTrusted() else {
-            return failure(
-                context: context,
-                reason: localization.string("capture.error.permissionRequired", defaultValue: "需要辅助功能授权")
+            return SelectedTextCaptureResult(
+                text: nil,
+                strategyID: strategyID,
+                sourceApplicationBundleID: context.frontmostApplicationBundleID,
+                failureReason: localization.string("capture.error.permissionRequired", defaultValue: "需要辅助功能授权")
             )
         }
 
-        guard case .focused(let selection) = await Self.readFocus(context, includingSelection: true) else {
+        guard let focus = await Self.readFocus(context, includingSelection: true) else {
             // Never send Command-C when focus is uncertain or the target is unresponsive.
             var interrupted = SelectedTextCaptureResult.missing(localization: localization)
             interrupted.allowsFallback = false
             return interrupted
         }
-        if let selection {
-            return SelectedTextCaptureResult(
-                text: selection,
-                strategyID: strategyID,
-                sourceApplicationBundleID: context.frontmostApplicationBundleID,
-                failureReason: nil
-            )
-        }
-
-        return failure(
-            context: context,
-            reason: localization.string("capture.error.missingSelection", defaultValue: "未找到选中文本")
-        )
-    }
-
-    private func failure(context: SelectedTextCaptureContext, reason: String) -> SelectedTextCaptureResult {
-        SelectedTextCaptureResult(
-            text: nil,
+        return SelectedTextCaptureResult(
+            text: focus.text,
             strategyID: strategyID,
             sourceApplicationBundleID: context.frontmostApplicationBundleID,
-            failureReason: reason
+            failureReason: focus.text == nil
+                ? localization.string("capture.error.missingSelection", defaultValue: "未找到选中文本")
+                : nil,
+            fallbackFocus: focus.identity
         )
     }
 
     private enum ReadFailure: Error { case unresponsive, selectionChanged }
-    private enum FocusResult: Sendable {
-        case focused(String?)
-        case interrupted
+
+    private struct FocusResult: Sendable {
+        let identity: SelectionFocus
+        let text: String?
     }
 
     static func hasKeyboardFocus(_ context: SelectedTextCaptureContext) async -> Bool {
-        if case .focused = await readFocus(context, includingSelection: false) { return true }
-        return false
+        guard let original = context.fallbackFocus else { return false }
+        return await readFocus(context, includingSelection: false)?.identity == original
     }
 
-    // The system-wide element's messaging timeout affects every plugin. Bound our
-    // wait instead, and discard a late reply without letting it trigger a fallback.
-    private static func readFocus(_ context: SelectedTextCaptureContext, includingSelection: Bool) async -> FocusResult {
+    private static func readFocus(_ context: SelectedTextCaptureContext, includingSelection: Bool) async -> FocusResult? {
         guard let pid = context.frontmostApplicationProcessIdentifier, pid > 0,
-              !Task.isCancelled, context.isStillFrontmost else { return .interrupted }
+              !Task.isCancelled, context.isStillFrontmost else { return nil }
         let deadline = ContinuousClock.now + .seconds(1)
-        let (results, continuation) = AsyncStream<FocusResult>.makeStream()
-        let worker = Task.detached(priority: .userInitiated) {
-            defer { continuation.finish() }
+
+        @Sendable func read() throws -> FocusResult {
             let element = try focusedElement(pid: pid)
             var selection: String?
             if includingSelection {
                 selection = try readSelection(from: element, deadline: deadline)
-                guard try CFEqual(element, focusedElement(pid: pid)) else { return }
+                guard try CFEqual(element, focusedElement(pid: pid)) else { throw ReadFailure.selectionChanged }
             }
-            continuation.yield(.focused(selection))
+            return FocusResult(identity: SelectionFocus(element), text: selection)
         }
-        let timeout = Task {
-            try await Task.sleep(until: deadline, clock: .continuous)
-            continuation.finish()
-        }
-        defer {
+
+        let result: FocusResult?
+        if pid == getpid() {
+            // Same-process AX requests can invoke AppKit getters inline.
+            result = try? read()
+        } else {
+            // Bound the wait for remote focus without changing the process-wide AX timeout.
+            let (results, continuation) = AsyncStream<FocusResult>.makeStream()
+            let worker = Task.detached(priority: .userInitiated) {
+                defer { continuation.finish() }
+                continuation.yield(try read())
+            }
+            let timeout = Task {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                continuation.finish()
+            }
+            var iterator = results.makeAsyncIterator()
+            result = await iterator.next()
             worker.cancel()
             timeout.cancel()
         }
-        var iterator = results.makeAsyncIterator()
-        guard let result = await iterator.next(), !Task.isCancelled, ContinuousClock.now < deadline,
-              context.isStillFrontmost else { return .interrupted }
+        guard !Task.isCancelled, ContinuousClock.now < deadline, context.isStillFrontmost else { return nil }
         return result
     }
 

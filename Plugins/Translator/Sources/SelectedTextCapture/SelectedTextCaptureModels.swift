@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 import MacToolsPluginKit
 
@@ -8,13 +9,30 @@ enum SelectedTextCaptureStrategyID: String, Equatable, Sendable {
     case simulatedCopy
 }
 
+// Only the identity crosses tasks. Never use the retained AX reference for attribute reads.
+struct SelectionFocus: Equatable, @unchecked Sendable {
+    private let element: AXUIElement
+
+    init(_ element: AXUIElement) {
+        self.element = element
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        CFEqual(lhs.element, rhs.element)
+    }
+}
+
 struct SelectedTextCaptureContext: Sendable {
     let frontmostApplicationBundleID: String?
     let frontmostApplicationLocalizedName: String?
     let frontmostApplicationProcessIdentifier: pid_t?
+    var fallbackFocus: SelectionFocus?
 
     @MainActor var isStillFrontmost: Bool {
         guard let pid = frontmostApplicationProcessIdentifier else { return false }
+        // AX can still report the external editor while a MacTools panel owns the keyboard.
+        if pid != getpid(), let window = NSApp?.keyWindow, window.isKeyWindow,
+           window.isVisible, window.styleMask.contains(.nonactivatingPanel) { return false }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
 
@@ -40,6 +58,7 @@ struct SelectedTextCaptureResult: Equatable, Sendable {
     let sourceApplicationBundleID: String?
     let failureReason: String?
     var allowsFallback = true
+    var fallbackFocus: SelectionFocus?
 
     static let missing = missing()
 
