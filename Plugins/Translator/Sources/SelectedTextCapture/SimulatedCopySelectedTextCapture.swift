@@ -13,6 +13,7 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
     }
 
     func capture(context: SelectedTextCaptureContext) async -> SelectedTextCaptureResult {
+        guard !Task.isCancelled, context.isStillFrontmost else { return .missing(localization: localization) }
         guard AccessibilityCheck.isTrusted() else {
             return failure(
                 context: context,
@@ -24,9 +25,11 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         // Injecting Command-C immediately would combine physical and synthetic modifiers (for example,
         // Command-Option-C) and fail to copy, so wait until the modifiers are released.
         await waitForModifierKeysToClear()
+        guard !Task.isCancelled, context.isStillFrontmost else { return .missing(localization: localization) }
 
         let pasteboard = NSPasteboard.general
         let snapshot = PasteboardSnapshot.capture(from: pasteboard)
+        guard !Task.isCancelled, context.isStillFrontmost else { return .missing(localization: localization) }
 
         pasteboard.clearContents()
         let clearedChangeCount = pasteboard.changeCount
@@ -83,7 +86,7 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         let trackedModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
         let deadline = Date().addingTimeInterval(0.3)
 
-        while Date() < deadline {
+        while !Task.isCancelled, Date() < deadline {
             let current = CGEventSource.flagsState(.combinedSessionState)
             if current.intersection(trackedModifiers).isEmpty {
                 return

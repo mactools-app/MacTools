@@ -11,6 +11,12 @@ enum SelectedTextCaptureStrategyID: String, Equatable, Sendable {
 struct SelectedTextCaptureContext: Sendable {
     let frontmostApplicationBundleID: String?
     let frontmostApplicationLocalizedName: String?
+    let frontmostApplicationProcessIdentifier: pid_t?
+
+    @MainActor var isStillFrontmost: Bool {
+        guard let pid = frontmostApplicationProcessIdentifier else { return false }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
 
     init(
         frontmostApplicationBundleID: String? = nil,
@@ -18,11 +24,13 @@ struct SelectedTextCaptureContext: Sendable {
     ) {
         self.frontmostApplicationBundleID = frontmostApplicationBundleID
         self.frontmostApplicationLocalizedName = frontmostApplicationLocalizedName
+        frontmostApplicationProcessIdentifier = nil
     }
 
     init(frontmostApplication: NSRunningApplication?) {
         frontmostApplicationBundleID = frontmostApplication?.bundleIdentifier
         frontmostApplicationLocalizedName = frontmostApplication?.localizedName
+        frontmostApplicationProcessIdentifier = frontmostApplication?.processIdentifier
     }
 }
 

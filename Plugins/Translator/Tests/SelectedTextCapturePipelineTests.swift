@@ -4,6 +4,14 @@ import XCTest
 
 @MainActor
 final class SelectedTextCapturePipelineTests: XCTestCase {
+    func testSimulatedCopyRequiresKnownForegroundProcess() async {
+        let result = await SimulatedCopySelectedTextCapture().capture(
+            context: SelectedTextCaptureContext(frontmostApplication: nil)
+        )
+        XCTAssertNil(result.text)
+        XCTAssertNil(result.strategyID)
+    }
+
     func testFirstSuccessfulStrategyWins() async {
         let pipeline = SelectedTextCapturePipeline(strategies: [
             StubSelectedTextCapture(

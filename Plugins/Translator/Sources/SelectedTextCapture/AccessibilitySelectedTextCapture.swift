@@ -18,44 +18,24 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
             )
         }
 
-        let systemWideElement = AXUIElementCreateSystemWide()
-        var focusedValue: CFTypeRef?
-        let focusedStatus = AXUIElementCopyAttributeValue(
-            systemWideElement,
-            kAXFocusedUIElementAttribute as CFString,
-            &focusedValue
-        )
-        guard focusedStatus == .success,
-              let focusedElementValue = focusedValue,
-              CFGetTypeID(focusedElementValue) == AXUIElementGetTypeID() else {
-            return failure(
-                context: context,
-                reason: localization.string("capture.error.missingSelection", defaultValue: "未找到选中文本")
-            )
-        }
-
-        let focusedElement = focusedElementValue as! AXUIElement
-        let isEditable = isEditableTextElement(focusedElement)
-        if let selectedText = stringAttribute(kAXSelectedTextAttribute, from: focusedElement),
-           !selectedText.isEmpty {
-            return SelectedTextCaptureResult(
-                text: selectedText,
-                strategyID: strategyID,
-                isEditable: isEditable,
-                sourceApplicationBundleID: context.frontmostApplicationBundleID,
-                failureReason: nil
-            )
-        }
-
-        if let selectedText = selectedTextFromValueAndRange(focusedElement),
-           !selectedText.isEmpty {
-            return SelectedTextCaptureResult(
-                text: selectedText,
-                strategyID: strategyID,
-                isEditable: isEditable,
-                sourceApplicationBundleID: context.frontmostApplicationBundleID,
-                failureReason: nil
-            )
+        if let pid = context.frontmostApplicationProcessIdentifier, pid > 0, !Task.isCancelled {
+            let worker = Task.detached(priority: .userInitiated) {
+                Self.readSelection(pid: pid)
+            }
+            let selection = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            if let selection, !Task.isCancelled, context.isStillFrontmost {
+                return SelectedTextCaptureResult(
+                    text: selection.text,
+                    strategyID: strategyID,
+                    isEditable: selection.isEditable,
+                    sourceApplicationBundleID: context.frontmostApplicationBundleID,
+                    failureReason: nil
+                )
+            }
         }
 
         return failure(
@@ -74,29 +54,39 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
         )
     }
 
-    private func stringAttribute(_ attribute: String, from element: AXUIElement) -> String? {
-        var value: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-        guard status == .success else { return nil }
-        return value as? String
-    }
-
-    private func isEditableTextElement(_ element: AXUIElement) -> Bool {
-        guard let role = stringAttribute(kAXRoleAttribute, from: element) else {
-            return false
+    nonisolated static func readSelection(pid: pid_t) -> (text: String, isEditable: Bool)? {
+        // Share a one-second budget across calls. A system-wide AX timeout would affect
+        // every other plugin, so only configure the two elements owned by this read.
+        let deadline = ContinuousClock.now + .seconds(1)
+        func read(_ attribute: String, from element: AXUIElement) -> CFTypeRef? {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard !Task.isCancelled, remaining > .zero else { return nil }
+            let parts = remaining.components
+            let seconds = Float(parts.seconds) + Float(parts.attoseconds) / 1e18
+            guard AXUIElementSetMessagingTimeout(element, seconds) == .success else { return nil }
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
+                return nil
+            }
+            return value
         }
 
-        return role == kAXTextFieldRole as String || role == kAXTextAreaRole as String
-    }
-
-    private func selectedTextFromValueAndRange(_ element: AXUIElement) -> String? {
-        guard let value = stringAttribute(kAXValueAttribute, from: element),
-              let selectedRange = selectedTextRange(from: element),
-              selectedRange.length > 0 else {
-            return nil
+        let application = AXUIElementCreateApplication(pid)
+        guard let focused = read(kAXFocusedUIElementAttribute, from: application),
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        let element = focused as! AXUIElement
+        let text: String
+        if let selected = read(kAXSelectedTextAttribute, from: element) as? String, !selected.isEmpty {
+            text = selected
+        } else {
+            guard let range = selectedTextRange(read(kAXSelectedTextRangeAttribute, from: element)),
+                  range.location >= 0, range.length > 0,
+                  let value = read(kAXValueAttribute, from: element) as? String,
+                  let selected = substring(in: value, utf16Range: range) else { return nil }
+            text = selected
         }
-
-        return Self.substring(in: value, utf16Range: selectedRange)
+        let role = read(kAXRoleAttribute, from: element) as? String
+        return (text, role == kAXTextFieldRole || role == kAXTextAreaRole)
     }
 
     nonisolated static func substring(in value: String, utf16Range selectedRange: CFRange) -> String? {
@@ -123,15 +113,8 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
         return String(value[lower..<upper])
     }
 
-    private func selectedTextRange(from element: AXUIElement) -> CFRange? {
-        var value: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(
-            element,
-            kAXSelectedTextRangeAttribute as CFString,
-            &value
-        )
-        guard status == .success,
-              let axValue = value,
+    private nonisolated static func selectedTextRange(_ value: CFTypeRef?) -> CFRange? {
+        guard let axValue = value,
               CFGetTypeID(axValue) == AXValueGetTypeID() else {
             return nil
         }
