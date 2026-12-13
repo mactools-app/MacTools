@@ -261,6 +261,30 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         XCTAssertEqual(timing.delay(at: start + .milliseconds(350)), .milliseconds(60))
     }
 
+    func testPrefixResultDoesNotOverrideSelectionForCompletedQuery() async {
+        let now = Date()
+        let newer = item(text: "MT88", pinned: false, capturedAt: now, lastUsedAt: nil)
+        let older = item(text: "88 bottles", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [newer, older])
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, newer.id)
+
+        model.query = "8"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, older.id)
+        model.query = "88"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, newer.id)
+
+        model.moveSelection(by: 1)
+        model.query = "8"
+        await model.waitForSearchForTesting()
+        model.query = "88"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, older.id)
+    }
+
     func testLatestDebouncedQueryWins() async {
         let foo = item(text: "foo", pinned: false)
         let bar = item(text: "bar", pinned: false)

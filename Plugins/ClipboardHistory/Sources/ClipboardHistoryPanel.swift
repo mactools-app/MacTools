@@ -924,7 +924,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             guard query != oldValue else { return }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch(after: searchTiming.delay(
+            scheduleSearch(queryEditDelay: searchTiming.delay(
                 startsSequence: oldValue.isEmpty || query.isEmpty || isBulkEdit(replacing: oldValue)
             ))
         }
@@ -981,7 +981,10 @@ final class ClipboardHistoryPanelModel: ObservableObject {
 
     var canPasteCurrentResults: Bool { !isSearching && !isPreparingPresentation }
 
-    @Published var selectedItemID: UUID?
+    @Published var selectedItemID: UUID? {
+        didSet { preferredSearchSelection = selectedItemID }
+    }
+    private var preferredSearchSelection: UUID?
     @Published var isMultiSelectionEnabled = false
     @Published private(set) var selectedItemIDs: [UUID] = []
     @Published private(set) var selectionLimitReachedRevision: UInt = 0
@@ -2101,7 +2104,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         )
     }
 
-    private func scheduleSearch(after delay: Duration = .zero, cachesInitialPage: Bool = false) {
+    private func scheduleSearch(queryEditDelay: Duration? = nil, cachesInitialPage: Bool = false) {
         guard !isPreparingPresentation else { return }
         if query.isEmpty, contentFilter == .all, semanticFilter == .any, !savedOnly,
            let index = presentationIndex {
@@ -2153,7 +2156,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
 
         searchTask = Task { [weak self] in
-            if delay > .zero {
+            if let delay = queryEditDelay, delay > .zero {
                 do {
                     try await Task.sleep(for: delay)
                 } catch {
@@ -2246,7 +2249,16 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                     semanticFilters: availableSemanticFilters, filterFamilies: availableFilterFamilies
                 )
             }
-            if selectedItemID == nil || !visibleItems.contains(where: { $0.id == selectedItemID }) {
+            if queryEditDelay != nil, !query.isEmpty {
+                // A prefix can hide the preferred row and a longer query can bring it back.
+                // A temporary first match must not count as keyboard or mouse navigation.
+                let preferred = preferredSearchSelection
+                let target = displayedItems.contains(where: { $0.id == preferred }) ? preferred : displayedItems.first?.id
+                if selectedItemID != target {
+                    selectedItemID = target
+                    preferredSearchSelection = preferred
+                }
+            } else if selectedItemID == nil || !visibleItems.contains(where: { $0.id == selectedItemID }) {
                 selectedItemID = visibleItems.first?.id
             }
         }
