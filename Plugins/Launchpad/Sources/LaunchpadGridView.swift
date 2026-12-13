@@ -54,6 +54,7 @@ struct LaunchpadGridView: View {
     @State private var searchText = ""
     @State private var selectedIndex = 0
     @State private var currentPage = 0
+    @State private var preparedThroughPage = 0
     /// Hiding an app removes it from the grid immediately (live), while `onHide`
     /// persists it; seeded from `hiddenAppIDs` on appear.
     @State private var sessionHidden: Set<String> = []
@@ -395,10 +396,15 @@ struct LaunchpadGridView: View {
     private var pagedGrid: some View {
         GeometryReader { geo in
             let visiblePage = min(currentPage, displayPageCount - 1)
+            let nextPage = min(visiblePage + 1, pageCount - 1)
+            // Keep the containers registered for drag handoff. Only build cells for pages
+            // reached so far, including any page that can peek into a live swipe or carry.
+            let moving = pageDragTranslation != 0 || dragCoordinator.carryActive
+            let lastPage = max(preparedThroughPage, visiblePage, moving ? nextPage : 0)
             VStack(spacing: 10) {
                 HStack(spacing: 0) {
                     ForEach(0..<displayPageCount, id: \.self) { page in
-                        pageContent(page: page, columns: columnCount)
+                        pageContent(page: page, columns: columnCount, populate: page <= lastPage)
                             .frame(width: geo.size.width)
                     }
                 }
@@ -424,18 +430,28 @@ struct LaunchpadGridView: View {
                 dragCoordinator.currentPageDidChange(currentPage)   // @State resets per open; the coordinator outlives it
             }
             .onChange(of: geo.size) { _, size in updateLayout(size: size) }
+            .task(id: nextPage) {
+                // Let the visible page finish layout before warming its neighbor.
+                guard nextPage > preparedThroughPage else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                preparedThroughPage = max(preparedThroughPage, nextPage)
+            }
             // Single funnel for page changes — every flip path (goToPage, snap, keyboard, hide,
             // search reset, …) mutates this one @State, so the coordinator can't miss one (§3.2).
-            .onChange(of: currentPage) { _, page in dragCoordinator.currentPageDidChange(page) }
+            .onChange(of: currentPage) { old, page in
+                preparedThroughPage = max(preparedThroughPage, old, page)
+                dragCoordinator.currentPageDidChange(page)
+            }
         }
     }
 
     /// One page rendered as an AppKit drag grid (per-item `NSDraggingSource`). Items are
     /// sliced from `filtered`; selection/activation/reorder use the global `filtered` order
     /// so navigation and ordering span the whole list.
-    private func pageContent(page: Int, columns: Int) -> some View {
+    private func pageContent(page: Int, columns: Int, populate: Bool) -> some View {
         let start = page * perPage
-        let end = min(start + perPage, filtered.count)
+        let end = populate ? min(start + perPage, filtered.count) : start
         let items = start < end ? Array(filtered[start..<end]) : []
         return LaunchpadDragGrid(
             items: items,
