@@ -250,15 +250,13 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         XCTAssertTrue(model.hasMoreResults)
     }
 
-    func testSearchUsesMeasuredGapsAndRestartsAfterPauseOrPaste() {
+    func testSearchUsesMeasuredGapsAndRestartsAfterPause() {
         var timing = ClipboardSearchTiming()
         let start = ContinuousClock.now
         XCTAssertEqual(timing.delay(at: start), .zero)
         XCTAssertEqual(timing.delay(at: start + .milliseconds(35)), .milliseconds(45))
         XCTAssertEqual(timing.delay(at: start + .milliseconds(155)), .zero)
         XCTAssertEqual(timing.delay(at: start + .milliseconds(270)), .milliseconds(120))
-        XCTAssertEqual(timing.delay(at: start + .milliseconds(300), startsSequence: true), .zero)
-        XCTAssertEqual(timing.delay(at: start + .milliseconds(350)), .milliseconds(60))
     }
 
     func testPrefixResultDoesNotOverrideSelectionForCompletedQuery() async {

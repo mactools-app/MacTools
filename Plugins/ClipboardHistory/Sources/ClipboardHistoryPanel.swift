@@ -874,15 +874,9 @@ struct ClipboardSearchTiming {
     private var lastEdit: ContinuousClock.Instant?
     private var estimatedGap: Duration?
 
-    mutating func delay(
-        at now: ContinuousClock.Instant = .now,
-        startsSequence: Bool = false
-    ) -> Duration {
+    mutating func delay(at now: ContinuousClock.Instant = .now) -> Duration {
         defer { lastEdit = now }
-        guard !startsSequence, let lastEdit else {
-            estimatedGap = nil
-            return .zero
-        }
+        guard let lastEdit else { return .zero }
         let gap = lastEdit.duration(to: now)
         guard gap < Self.pause else {
             estimatedGap = nil
@@ -925,9 +919,10 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             if oldValue.isEmpty { preferredSearchSelection = selectedItemID }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch(queryEditDelay: searchTiming.delay(
-                startsSequence: oldValue.isEmpty || query.isEmpty || isBulkEdit(replacing: oldValue)
-            ))
+            if oldValue.isEmpty || query.isEmpty || isBulkEdit(replacing: oldValue) {
+                searchTiming = ClipboardSearchTiming()
+            }
+            scheduleSearch(debounced: true)
         }
     }
 
@@ -944,7 +939,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             guard mode != oldValue, !isApplyingFilterState else { return }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch()
+            scheduleSearch(debounced: false)
         }
     }
     @Published var selectedSavedItemID: UUID?
@@ -953,7 +948,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             guard contentFilter != oldValue, !isApplyingFilterState else { return }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch()
+            scheduleSearch(debounced: false)
         }
     }
     @Published var semanticFilter: ClipboardHistorySemanticFilter = .any {
@@ -961,7 +956,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             guard semanticFilter != oldValue, !isApplyingFilterState else { return }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch()
+            scheduleSearch(debounced: false)
         }
     }
     @Published var savedOnly = false {
@@ -969,7 +964,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             guard savedOnly != oldValue, !isApplyingFilterState else { return }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch()
+            scheduleSearch(debounced: false)
         }
     }
     var onUserFilterChange: ((ClipboardHistoryFilterState) -> Void)?
@@ -1167,7 +1162,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         if mode != .snippets, (isSearching || changesResults),
            query.isEmpty, contentFilter == .all, semanticFilter == .any,
            presentationIndex != nil {
-            scheduleSearch()
+            scheduleSearch(debounced: false)
             return
         }
         let removedIDs = Set(changes.lazy.filter { $0.after == nil }.map(\.id))
@@ -1180,7 +1175,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         if immediatelyReconciled != visibleItems { visibleItems = immediatelyReconciled }
         guard mode != .snippets else { return }
         if isSearching || changesResults {
-            scheduleSearch()
+            scheduleSearch(debounced: false)
         } else {
             let updated = visibleItems.map { changedByID[$0.id] ?? $0 }
             if updated != visibleItems { visibleItems = updated }
@@ -1248,7 +1243,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             visibleItems.removeAll { !availableClipItemIDs.contains($0.id) && !nextSavedIDs.contains($0.id) }
         }
         if mode == .all || mode == .snippets {
-            scheduleSearch()
+            scheduleSearch(debounced: false)
         }
     }
 
@@ -1294,7 +1289,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             isSearching = false
             showsSearchProgress = false
             isPreparingPresentation = false
-            if !usesDefaultPage { scheduleSearch() }
+            if !usesDefaultPage { scheduleSearch(debounced: false) }
             return
         }
         query = ""
@@ -1328,7 +1323,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         isActionPalettePresented = false
         focusRequestID &+= 1
         isPreparingPresentation = false
-        scheduleSearch(cachesInitialPage: true)
+        scheduleSearch(debounced: false, cachesInitialPage: true)
     }
 
     func cancelPresentationPreparation() {
@@ -1453,7 +1448,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                 savedItems: savedItems
             )
             self.isPreparingPresentation = false
-            self.scheduleSearch(cachesInitialPage: true)
+            self.scheduleSearch(debounced: false, cachesInitialPage: true)
         }
     }
 
@@ -1500,7 +1495,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                   preparedSavedRevision == self.currentSavedRevision else { return }
             self.applyReactivatedFilterAvailability(preparation.index)
             self.filterRefreshTask = nil
-            self.scheduleSearch()
+            self.scheduleSearch(debounced: false)
         }
     }
 
@@ -1617,7 +1612,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     func loadMoreResults() {
         guard hasMoreResults, !isSearching else { return }
         visibleResultLimit += Self.resultPageSize
-        scheduleSearch()
+        scheduleSearch(debounced: false)
     }
 
     func requestExportMenu() {
@@ -1640,7 +1635,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             applyFilterState(next)
             requestedScrollItemID = focusedItemID
             visibleResultLimit = Self.resultPageSize
-            scheduleSearch()
+            scheduleSearch(debounced: false)
         }
         onUserFilterChange?(next)
         requestSearchFocus()
@@ -1699,7 +1694,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         selectedItemID = id
         requestedScrollItemID = id
         isPreparingPresentation = false
-        scheduleSearch()
+        scheduleSearch(debounced: false)
     }
 
     /// Scope shortcuts have stable destinations, including scopes with no results.
@@ -2108,8 +2103,9 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         )
     }
 
-    private func scheduleSearch(queryEditDelay: Duration? = nil, cachesInitialPage: Bool = false) {
+    private func scheduleSearch(debounced: Bool, cachesInitialPage: Bool = false) {
         guard !isPreparingPresentation else { return }
+        let delay = debounced ? searchTiming.delay() : .zero
         if query.isEmpty, contentFilter == .all, semanticFilter == .any, !savedOnly,
            let index = presentationIndex {
             searchGeneration &+= 1
@@ -2160,7 +2156,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
 
         searchTask = Task { [weak self] in
-            if let delay = queryEditDelay, delay > .zero {
+            if delay > .zero {
                 do {
                     try await Task.sleep(for: delay)
                 } catch {
@@ -2253,7 +2249,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                     semanticFilters: availableSemanticFilters, filterFamilies: availableFilterFamilies
                 )
             }
-            if queryEditDelay != nil, !query.isEmpty {
+            if debounced, !query.isEmpty {
                 // A prefix can hide the preferred row and a longer query can bring it back.
                 // A temporary first match must not count as keyboard or mouse navigation.
                 let preferred = preferredSearchSelection
