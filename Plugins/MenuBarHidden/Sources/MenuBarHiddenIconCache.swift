@@ -100,22 +100,23 @@ final class MenuBarHiddenIconCache: ObservableObject {
     }
 
     private func captureAll(groups: [[MenuBarItem]], allItems: [MenuBarItem], displayID: CGDirectDisplayID) async {
-        let items = groups.flatMap { $0 }
-        guard !items.isEmpty else { return }
-
-        var next = images
+        guard !allItems.isEmpty else { return }
         // Retain icons for sections still present but not displayed by this surface.
         let validTags = Set(allItems.map(\.tag))
+        var next = images.filter { cachedTag, _ in
+            validTags.contains { $0.matchesIgnoringWindowID(cachedTag) }
+        }
+        guard !groups.isEmpty else {
+            if images.count != next.count { images = next }
+            return
+        }
+        let items = groups.flatMap { $0 }
         let scale = Self.backingScaleFactor(for: displayID)
 
         var capturedImages = [MenuBarItemTag: CapturedImage]()
         for group in groups {
             guard !Task.isCancelled else { return }
             capturedImages.merge(refreshImages(of: group, scale: scale)) { _, new in new }
-        }
-
-        next = next.filter { cachedTag, _ in
-            validTags.contains { $0.matchesIgnoringWindowID(cachedTag) }
         }
 
         var didChangeLayoutMetrics = false
