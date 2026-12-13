@@ -283,6 +283,26 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         XCTAssertEqual(model.selectedItemID, older.id)
     }
 
+    func testRefreshDuringTypingKeepsTheCompletedQuerySelection() async {
+        let now = Date()
+        let first = item(text: "MT88", pinned: false, capturedAt: now, lastUsedAt: nil)
+        let second = item(text: "88 bottles", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        var note = item(text: "Notes", pinned: false, capturedAt: now.addingTimeInterval(-120), lastUsedAt: nil)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [first, second, note])
+        await model.waitForSearchForTesting()
+        model.query = "8"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+
+        model.query = "88"
+        note.setSavedMetadata(.init(title: "New note", savedAt: now))
+        model.updateItems([first, second, note], changedIDs: [note.id])
+        await model.waitForSearchForTesting()
+        XCTAssertTrue(model.canPasteCurrentResults)
+        XCTAssertEqual(model.selectedItemID, first.id)
+    }
+
     func testNewQueryKeepsTheHighlightThroughAnEmptyPrefix() async {
         let now = Date()
         let first = item(text: "MT88", pinned: false, capturedAt: now, lastUsedAt: nil)
@@ -292,6 +312,11 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         await model.waitForSearchForTesting()
         model.query = "AB"
         await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+        model.query = "88"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+
         model.query = ""
         await model.waitForSearchForTesting()
         XCTAssertEqual(model.selectedItemID, second.id)

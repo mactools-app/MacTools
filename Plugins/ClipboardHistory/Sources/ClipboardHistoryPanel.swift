@@ -916,7 +916,10 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     @Published var query = "" {
         didSet {
             guard query != oldValue else { return }
-            if oldValue.isEmpty { preferredSearchSelection = selectedItemID }
+            if oldValue.isEmpty || !query.hasPrefix(oldValue) {
+                preferredSearchSelection = selectedItemID
+            }
+            hasPendingQueryEdit = !query.isEmpty
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
             if oldValue.isEmpty || query.isEmpty || isBulkEdit(replacing: oldValue) {
@@ -984,6 +987,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
     }
     private var preferredSearchSelection: UUID?
+    private var hasPendingQueryEdit = false
     @Published var isMultiSelectionEnabled = false
     @Published private(set) var selectedItemIDs: [UUID] = []
     @Published private(set) var selectionLimitReachedRevision: UInt = 0
@@ -2249,7 +2253,9 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                     semanticFilters: availableSemanticFilters, filterFamilies: availableFilterFamilies
                 )
             }
-            if debounced, !query.isEmpty {
+            // A history or snippet refresh can replace the task for the same query.
+            if hasPendingQueryEdit {
+                hasPendingQueryEdit = false
                 // A prefix can hide the preferred row and a longer query can bring it back.
                 // A temporary first match must not count as keyboard or mouse navigation.
                 let preferred = preferredSearchSelection
