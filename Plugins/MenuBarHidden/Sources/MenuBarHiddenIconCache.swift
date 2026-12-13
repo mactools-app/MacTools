@@ -62,15 +62,15 @@ final class MenuBarHiddenIconCache: ObservableObject {
 
     private static let maxCacheSize = 200
     private var captureTask: Task<Void, Never>?
-    private var pendingRefresh: (groups: [[MenuBarItem]], displayID: CGDirectDisplayID)?
+    private var pendingRefresh: (snapshot: MenuBarHiddenSnapshot, surfaces: Set<MenuBarHiddenIconSurface>, displayID: CGDirectDisplayID)?
     private var recentlyFailed = [MenuBarItemTag: Date]()
     private let failureCooldown: TimeInterval = 2
 
     /// Refresh icons for the given section groups. Requests are coalesced
     /// instead of cancelling in-flight captures so rapid divider frame updates
     /// cannot starve the cache and leave the layout bar blank.
-    func refresh(groups: [[MenuBarItem]], displayID: CGDirectDisplayID) {
-        pendingRefresh = (groups.filter { !$0.isEmpty }, displayID)
+    func refresh(snapshot: MenuBarHiddenSnapshot, surfaces: Set<MenuBarHiddenIconSurface>, displayID: CGDirectDisplayID) {
+        pendingRefresh = (snapshot, surfaces, displayID)
         guard captureTask == nil else { return }
         captureTask = Task { [weak self] in
             await self?.drainRefreshRequests()
@@ -93,17 +93,19 @@ final class MenuBarHiddenIconCache: ObservableObject {
     private func drainRefreshRequests() async {
         while let request = pendingRefresh {
             pendingRefresh = nil
-            await captureAll(groups: request.groups, displayID: request.displayID)
+            let groups = request.snapshot.iconGroups(for: request.surfaces).filter { !$0.isEmpty }
+            await captureAll(groups: groups, allItems: request.snapshot.allItems, displayID: request.displayID)
         }
         captureTask = nil
     }
 
-    private func captureAll(groups: [[MenuBarItem]], displayID: CGDirectDisplayID) async {
+    private func captureAll(groups: [[MenuBarItem]], allItems: [MenuBarItem], displayID: CGDirectDisplayID) async {
         let items = groups.flatMap { $0 }
         guard !items.isEmpty else { return }
 
         var next = images
-        let validTags = Set(items.map(\.tag))
+        // Retain icons for sections still present but not displayed by this surface.
+        let validTags = Set(allItems.map(\.tag))
         let scale = Self.backingScaleFactor(for: displayID)
 
         var capturedImages = [MenuBarItemTag: CapturedImage]()
