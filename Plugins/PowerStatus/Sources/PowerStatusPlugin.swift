@@ -72,23 +72,29 @@ final class PowerStatusPlugin: MacToolsPlugin {
     private let viewModel: PowerStatusViewModel
     private let localization: PluginLocalization
 
+    // The widget observes telemetry directly. Only its presentation in the host
+    // needs a panel refresh when a new sample arrives.
+    private struct Presentation: Equatable {
+        let span: PluginPanelWidgetSpan
+        let subtitle: String
+        let isAvailable: Bool
+    }
+    private var lastPresentation: Presentation?
+
     init(
         context: PluginRuntimeContext,
-        localization: PluginLocalization = PluginLocalization(bundle: .main)
+        localization: PluginLocalization = PluginLocalization(bundle: .main),
+        viewModel: PowerStatusViewModel = PowerStatusViewModel()
     ) {
-        self.viewModel = PowerStatusViewModel()
+        self.viewModel = viewModel
         self.localization = localization
         viewModel.onSnapshotChange = { [weak self] in
-            self?.onStateChange?()
+            self?.publishIfChanged()
         }
     }
 
     var onStateChange: (() -> Void)? {
-        didSet {
-            viewModel.onSnapshotChange = { [weak self] in
-                self?.onStateChange?()
-            }
-        }
+        didSet { lastPresentation = nil }
     }
     var requestPermissionGuidance: ((String) -> Void)?
     var shortcutBindingResolver: ((String) -> ShortcutBinding?)?
@@ -104,17 +110,29 @@ final class PowerStatusPlugin: MacToolsPlugin {
     }
 
     func activate(context: PluginRuntimeContext) {
-        onStateChange?()
+        lastPresentation = nil
+        publishIfChanged()
     }
 
     func deactivate(reason: PluginDeactivationReason) {
         viewModel.setPanelVisible(false)
+        lastPresentation = nil
         onStateChange?()
     }
 
     func refresh() {
         viewModel.refresh()
-        onStateChange?()
+        publishIfChanged()
+    }
+
+    private func publishIfChanged() {
+        guard let onStateChange else { return }
+        let presentation = Presentation(
+            span: descriptor.span, subtitle: subtitle, isAvailable: viewModel.snapshot.isDataAvailable
+        )
+        guard presentation != lastPresentation else { return }
+        lastPresentation = presentation
+        onStateChange()
     }
 
     func makeView(context: PluginPanelWidgetContext) -> AnyView {
