@@ -922,6 +922,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     @Published var query = "" {
         didSet {
             guard query != oldValue else { return }
+            if oldValue.isEmpty { preferredSearchSelection = selectedItemID }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
             scheduleSearch(queryEditDelay: searchTiming.delay(
@@ -982,7 +983,10 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     var canPasteCurrentResults: Bool { !isSearching && !isPreparingPresentation }
 
     @Published var selectedItemID: UUID? {
-        didSet { preferredSearchSelection = selectedItemID }
+        didSet {
+            // The view may clear selection again while a prefix has no matches.
+            if let selectedItemID { preferredSearchSelection = selectedItemID }
+        }
     }
     private var preferredSearchSelection: UUID?
     @Published var isMultiSelectionEnabled = false

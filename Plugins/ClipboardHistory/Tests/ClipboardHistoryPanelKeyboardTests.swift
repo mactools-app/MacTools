@@ -285,6 +285,28 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         XCTAssertEqual(model.selectedItemID, older.id)
     }
 
+    func testNewQueryKeepsTheHighlightThroughAnEmptyPrefix() async {
+        let now = Date()
+        let first = item(text: "MT88", pinned: false, capturedAt: now, lastUsedAt: nil)
+        let second = item(text: "AB88", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [first, second])
+        await model.waitForSearchForTesting()
+        model.query = "AB"
+        await model.waitForSearchForTesting()
+        model.query = ""
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+
+        model.query = "8"
+        await model.waitForSearchForTesting()
+        XCTAssertTrue(model.visibleItems.isEmpty)
+        model.selectedItemID = nil
+        model.query = "88"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+    }
+
     func testLatestDebouncedQueryWins() async {
         let foo = item(text: "foo", pinned: false)
         let bar = item(text: "bar", pinned: false)
