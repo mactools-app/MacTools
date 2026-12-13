@@ -330,6 +330,52 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         XCTAssertEqual(model.selectedItemID, second.id)
     }
 
+    func testCorrectingOrClearingSearchRestoresTheChosenClip() async {
+        let now = Date()
+        let plan = item(text: "Project Plan", pinned: false, capturedAt: now, lastUsedAt: nil)
+        let brief = item(text: "Project Brief", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        let notes = item(text: "Notes", pinned: false, capturedAt: now.addingTimeInterval(-120), lastUsedAt: nil)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [plan, brief, notes])
+        await model.waitForSearchForTesting()
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.selectedItemID, brief.id)
+
+        model.query = "n"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, notes.id)
+        model.query = ""
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, brief.id)
+
+        model.query = "pro"
+        await model.waitForSearchForTesting()
+        model.query = "prox"
+        await model.waitForSearchForTesting()
+        XCTAssertNil(model.selectedItemID)
+        model.query = "pro"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, brief.id)
+    }
+
+    func testRefiningSearchKeepsTheHighlightWhenAnotherClipStartsMatching() async {
+        let now = Date()
+        let notes = item(text: "Notes", pinned: false, capturedAt: now, lastUsedAt: nil)
+        let apricot = item(text: "Apricot", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        let brief = item(text: "Project Brief", pinned: false, capturedAt: now.addingTimeInterval(-120), lastUsedAt: nil)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [notes, apricot, brief])
+        await model.waitForSearchForTesting()
+        model.query = "p"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, brief.id)
+
+        model.query = "pr"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.visibleItems.first?.id, apricot.id)
+        XCTAssertEqual(model.selectedItemID, brief.id)
+    }
+
     func testLatestDebouncedQueryWins() async {
         let foo = item(text: "foo", pinned: false)
         let bar = item(text: "bar", pinned: false)

@@ -917,9 +917,8 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         didSet {
             guard query != oldValue else { return }
             if oldValue.isEmpty || !query.hasPrefix(oldValue) {
-                preferredSearchSelection = selectedItemID
+                prefixSelection = query.isEmpty ? nil : selectedItemID
             }
-            hasPendingQueryEdit = !query.isEmpty
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
             if oldValue.isEmpty || query.isEmpty || isBulkEdit(replacing: oldValue) {
@@ -980,14 +979,9 @@ final class ClipboardHistoryPanelModel: ObservableObject {
 
     var canPasteCurrentResults: Bool { !isSearching && !isPreparingPresentation }
 
-    @Published var selectedItemID: UUID? {
-        didSet {
-            // The view may clear selection again while a prefix has no matches.
-            if let selectedItemID { preferredSearchSelection = selectedItemID }
-        }
-    }
-    private var preferredSearchSelection: UUID?
-    private var hasPendingQueryEdit = false
+    @Published var selectedItemID: UUID?
+    private var userSelection: UUID?
+    private var prefixSelection: UUID?
     @Published var isMultiSelectionEnabled = false
     @Published private(set) var selectedItemIDs: [UUID] = []
     @Published private(set) var selectionLimitReachedRevision: UInt = 0
@@ -1269,6 +1263,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         searchProgressTask?.cancel()
         searchGeneration &+= 1
         isPreparingPresentation = true
+        userSelection = nil
         if let historyRevision, let savedRevision, let page = initialPage,
            page.historyRevision == historyRevision,
            page.savedRevision == savedRevision, page.mode == .all {
@@ -1401,6 +1396,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         searchProgressTask?.cancel()
         searchGeneration &+= 1
         isPreparingPresentation = true
+        userSelection = nil
         applyFilterState(openingFilters)
         isSearching = true
         showsSearchProgress = false
@@ -1695,7 +1691,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
         visibleResultLimit = Self.resultPageSize
         setMultiSelectionEnabled(false)
-        selectedItemID = id
+        selectItem(id)
         requestedScrollItemID = id
         isPreparingPresentation = false
         scheduleSearch(debounced: false)
@@ -1915,7 +1911,12 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         let nextIndex = wraps
             ? Self.wrappedIndex(proposedIndex, count: visibleItems.count)
             : min(max(proposedIndex, 0), visibleItems.count - 1)
-        selectedItemID = visibleItems[nextIndex].id
+        selectItem(visibleItems[nextIndex].id)
+    }
+
+    func selectItem(_ id: UUID) {
+        userSelection = id
+        selectedItemID = id
     }
 
     nonisolated static func wrappedIndex(_ proposedIndex: Int, count: Int) -> Int {
@@ -2107,6 +2108,18 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         )
     }
 
+    private func reconcileSearchSelection() {
+        // A temporary match must not replace a deliberate choice or the row
+        // highlighted before typing a prefix that briefly hides it.
+        if let preferred = userSelection ?? prefixSelection,
+           visibleItems.contains(where: { $0.id == preferred }) {
+            if selectedItemID != preferred { selectedItemID = preferred }
+        } else if !visibleItems.contains(where: { $0.id == selectedItemID }) {
+            selectedItemID = visibleItems.first?.id
+        }
+        if query.isEmpty, userSelection != selectedItemID { userSelection = nil }
+    }
+
     private func scheduleSearch(debounced: Bool, cachesInitialPage: Bool = false) {
         guard !isPreparingPresentation else { return }
         let delay = debounced ? searchTiming.delay() : .zero
@@ -2132,9 +2145,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             if isSearching { isSearching = false }
             if showsSearchProgress { showsSearchProgress = false }
             refreshInitialPage()
-            if selectedItemID == nil || !visibleItems.contains(where: { $0.id == selectedItemID }) {
-                selectedItemID = visibleItems.first?.id
-            }
+            reconcileSearchSelection()
             return
         }
         searchGeneration &+= 1
@@ -2253,20 +2264,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                     semanticFilters: availableSemanticFilters, filterFamilies: availableFilterFamilies
                 )
             }
-            // A history or snippet refresh can replace the task for the same query.
-            if hasPendingQueryEdit {
-                hasPendingQueryEdit = false
-                // A prefix can hide the preferred row and a longer query can bring it back.
-                // A temporary first match must not count as keyboard or mouse navigation.
-                let preferred = preferredSearchSelection
-                let target = displayedItems.contains(where: { $0.id == preferred }) ? preferred : displayedItems.first?.id
-                if selectedItemID != target {
-                    selectedItemID = target
-                    preferredSearchSelection = preferred
-                }
-            } else if selectedItemID == nil || !visibleItems.contains(where: { $0.id == selectedItemID }) {
-                selectedItemID = visibleItems.first?.id
-            }
+            reconcileSearchSelection()
         }
     }
 
@@ -4561,7 +4559,7 @@ struct ClipboardHistoryPanelView: View {
                         model.revealCreatedSnippet(id: saved.id, savedItems: savedLibraryController.items)
                     } else {
                         model.updateSavedItems(savedLibraryController.items)
-                        model.selectedItemID = saved.id
+                        model.selectItem(saved.id)
                     }
                     snippetEditorDraft = nil
                     return true
@@ -5124,7 +5122,7 @@ struct ClipboardHistoryPanelView: View {
                         atX: value.location.x,
                         isMultiSelectionEnabled: model.isMultiSelectionEnabled
                     ) else { return }
-                    model.selectedItemID = item.id
+                    model.selectItem(item.id)
                 }
         )
         .simultaneousGesture(
@@ -5177,7 +5175,7 @@ struct ClipboardHistoryPanelView: View {
             (model.isMultiSelectionEnabled ? isMarked : isSelected) ? .isSelected : []
         )
         .accessibilityAction {
-            model.selectedItemID = item.id
+            model.selectItem(item.id)
         }
         .accessibilityActions {
             if model.isMultiSelectionEnabled {
