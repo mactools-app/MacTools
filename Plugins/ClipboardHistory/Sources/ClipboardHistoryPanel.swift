@@ -916,6 +916,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     @Published var query = "" {
         didSet {
             guard query != oldValue else { return }
+            hasPendingQueryEdit = !isPreparingPresentation
             if oldValue.isEmpty || !query.hasPrefix(oldValue) {
                 prefixSelection = query.isEmpty ? nil : selectedItemID
             }
@@ -982,6 +983,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     @Published var selectedItemID: UUID?
     private var userSelection: UUID?
     private var prefixSelection: UUID?
+    private var hasPendingQueryEdit = false
     @Published var isMultiSelectionEnabled = false
     @Published private(set) var selectedItemIDs: [UUID] = []
     @Published private(set) var selectionLimitReachedRevision: UInt = 0
@@ -1632,6 +1634,9 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         if isPreparingPresentation { pendingPresentationFilters = next }
         if next != filters {
             let focusedItemID = selectedItemID
+            // The filter now owns the scroll and action target, even during a pending edit.
+            hasPendingQueryEdit = false
+            prefixSelection = nil
             applyFilterState(next)
             requestedScrollItemID = focusedItemID
             visibleResultLimit = Self.resultPageSize
@@ -2109,14 +2114,17 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     private func reconcileSearchSelection() {
-        // A temporary match must not replace a deliberate choice or the row
-        // highlighted before typing a prefix that briefly hides it.
-        if let preferred = userSelection ?? prefixSelection,
-           visibleItems.contains(where: { $0.id == preferred }) {
-            if selectedItemID != preferred { selectedItemID = preferred }
-        } else if !visibleItems.contains(where: { $0.id == selectedItemID }) {
-            selectedItemID = visibleItems.first?.id
+        func visible(_ id: UUID?) -> UUID? {
+            guard let id, visibleItems.contains(where: { $0.id == id }) else { return nil }
+            return id
         }
+
+        // A refresh can restart a pending edit. Once it finishes, later refreshes
+        // and filter changes should keep the current highlight whenever possible.
+        let preferred = hasPendingQueryEdit ? (visible(userSelection) ?? visible(prefixSelection)) : nil
+        hasPendingQueryEdit = false
+        let target = preferred ?? visible(selectedItemID) ?? visibleItems.first?.id
+        if selectedItemID != target { selectedItemID = target }
         if query.isEmpty, userSelection != selectedItemID { userSelection = nil }
     }
 

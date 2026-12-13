@@ -307,8 +307,9 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         let now = Date()
         let first = item(text: "MT88", pinned: false, capturedAt: now, lastUsedAt: nil)
         let second = item(text: "AB88", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        let notes = item(text: "Notes", pinned: false, capturedAt: now.addingTimeInterval(-120), lastUsedAt: nil)
         let model = ClipboardHistoryPanelModel()
-        model.prepareForPresentation(items: [first, second])
+        model.prepareForPresentation(items: [first, second, notes])
         await model.waitForSearchForTesting()
         model.query = "AB"
         await model.waitForSearchForTesting()
@@ -321,6 +322,12 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         await model.waitForSearchForTesting()
         XCTAssertEqual(model.selectedItemID, second.id)
 
+        // An earlier manual choice outside the results must not mask the matching highlight.
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.selectedItemID, notes.id)
+        model.query = "AB"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
         model.query = "8"
         await model.waitForSearchForTesting()
         XCTAssertTrue(model.visibleItems.isEmpty)
@@ -374,6 +381,27 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         await model.waitForSearchForTesting()
         XCTAssertEqual(model.visibleItems.first?.id, apricot.id)
         XCTAssertEqual(model.selectedItemID, brief.id)
+    }
+
+    func testClearingFilterKeepsTheMatchingClipAsTheActionTarget() async {
+        let now = Date()
+        let plan = item(text: "Project Plan", pinned: false, capturedAt: now, lastUsedAt: nil)
+        var brief = item(text: "Project Brief", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        brief.setSavedMetadata(.init(title: "Brief", savedAt: now.addingTimeInterval(-30)))
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [plan, brief])
+        model.query = "pro"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, plan.id)
+
+        model.applyFilter(.savedOnly(true))
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, brief.id)
+        model.query = "project"
+        model.applyFilter(.clear)
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.actionItemIDs, [brief.id])
+        XCTAssertEqual(model.requestedScrollItemID, brief.id)
     }
 
     func testLatestDebouncedQueryWins() async {
