@@ -177,9 +177,11 @@ final class WindowSwitcherWindowRecords {
         return snapshot.isFresh && !Task.isCancelled ? snapshot.records : []
     }
 
-    func isCurrentFallback(_ entry: WindowSwitcherAppEntry) async -> Bool {
+    func isCurrentFallback(_ entry: WindowSwitcherAppEntry, requireSameOwner: Bool = false) async -> Bool {
         let snapshot = await freshWindowRecordSnapshot()
-        return !Task.isCancelled && snapshot.isFresh && currentWindowRecord(for: entry, in: snapshot.records) != nil
+        guard !Task.isCancelled, snapshot.isFresh,
+              let record = currentWindowRecord(for: entry, in: snapshot.records) else { return false }
+        return !requireSameOwner || record.processIdentifier == entry.owningProcessIdentifier
     }
 
     private func currentWindowRecord(

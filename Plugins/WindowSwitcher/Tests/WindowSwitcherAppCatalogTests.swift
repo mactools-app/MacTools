@@ -528,6 +528,15 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
                 }
             }
 
+            if !replacesWindow {
+                // A menu from the helper's window can have the same ID, title and bounds.
+                var oldHelperWindow = original
+                oldHelperWindow.windowOwnerPID = 43
+                let staleResult = await catalog.closeWindow(oldHelperWindow)
+                XCTAssertEqual(staleResult, .unavailable)
+                XCTAssertTrue(host.read { $0.actions.isEmpty })
+            }
+
             let result = await catalog.closeWindow(original)
             XCTAssertEqual(result, replacesWindow ? .unavailable : .requested)
             XCTAssertEqual(host.read { $0.actions }, replacesWindow ? [] : [kAXPressAction])
@@ -663,6 +672,42 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
         chooser.reconcile(fixtureEntries(opened))
         XCTAssertEqual(chooser.selectedID, original.id)
         XCTAssertEqual(chooser.selected?.isOnOtherDesktop, false)
+    }
+
+    func testOnlyWindowMovingToAnotherSpaceIsRecheckedAfterOverlappingEmptyList() async throws {
+        let host = CatalogAXAccess(number: 7, elementPID: 201)
+        let captures = CatalogAXAccess(number: nil, elementPID: 203)
+        let releaseCapture = DispatchSemaphore(value: 0)
+        let catalog = catalogWithLingeringWindow(host, captures: captures) {
+            let read = captures.read { $0.reads }
+            if read == 3 { _ = releaseCapture.wait(timeout: .now() + 1) }
+            let moving = WindowSwitcherWindowRecord(windowNumber: 7, processIdentifier: 42,
+                title: "Fixture", isOnScreen: read == 1 ? true : nil, bounds: visibleRecord(7, owner: 42).bounds,
+                hasSpace: read != 2, isOnActiveSpace: read == 2 ? nil : read == 1)
+            return [moving, visibleRecord(8, owner: 43)]
+        }
+        defer { releaseCapture.signal(); catalog.stop() }
+        catalog.start()
+        try await waitUntil { catalog.isInvocationReady }
+        let original = try XCTUnwrap(fixtureEntries(catalog).first { $0.windowNumber == 7 })
+        host.update { $0.number = nil }
+        catalog.refresh()
+        try await waitUntil { !catalog.canActivate(original) }
+
+        // Publish an empty AX list while the new Space's capture is in flight.
+        host.update { $0.windowListUnavailable = true }
+        catalog.refresh()
+        try await waitUntil { captures.read { $0.reads } == 3 && catalog.unavailableApplicationCount == 1 }
+        host.update { $0.windowListUnavailable = false }
+        catalog.invalidate(processIdentifiers: [42], windowRecords: false)
+        try await waitUntil { catalog.unavailableApplicationCount == 0 }
+        _ = catalog.opening(sortMode: .fixed)
+        XCTAssertFalse(catalog.canActivate(original))
+        releaseCapture.signal()
+
+        try await waitUntil { catalog.canActivate(original) }
+        let opening = try XCTUnwrap(catalog.opening(sortMode: .fixed))
+        XCTAssertEqual(opening.entries.first { $0.id == original.id }?.isOnOtherDesktop, true)
     }
 
     func testOtherSpaceConfirmationRetiresEarlierEmptyAXExclusion() async throws {

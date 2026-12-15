@@ -829,6 +829,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             }
             let oldHelpers = helperPIDsByHost
             let capturedAt = result.startedAt ?? windowRecordsStartedAt
+            var needsSpaceConfirmation = false
             if let startedAt = result.startedAt {
                 // An older capture can finish after the AX list read. A newer
                 // capture can only retire exclusions for that read.
@@ -836,6 +837,16 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                 for (pid, list) in completeWindowLists {
                     guard let numbersAtEmptyRead = list.windowServerNumbersAtEmptyRead else { continue }
                     let captured = recordsByHost[pid, default: []]
+                    // An empty AX list can mean closure. If it overtook a capture
+                    // showing the window landing on another Space, confirm once now.
+                    if startedAt <= list.startedAt, captured.contains(where: { record in
+                        record.isOnActiveSpace == false && numbersAtEmptyRead.contains(record.windowNumber)
+                            && oldRecords[record.processIdentifier]?.contains {
+                                $0.windowNumber == record.windowNumber && $0.hasSpace == false
+                            } == true
+                    }) {
+                        needsSpaceConfirmation = true
+                    }
                     completeWindowLists[pid]?.windowServerNumbersAtEmptyRead = startedAt <= list.startedAt
                         ? numbersAtEmptyRead.union(captured.lazy.filter(Self.canBeExcludedByEmptyAXRead).map(\.windowNumber))
                         : numbersAtEmptyRead.intersection(captured.lazy.filter { $0.isOnActiveSpace != false }.map(\.windowNumber))
@@ -872,7 +883,8 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                 }
             }
             didReadAllSpaces = true
-            if invocation == invocationGeneration { invocationRequiresRecords = false }
+            if needsSpaceConfirmation { windowRecordsPending = true }
+            else if invocation == invocationGeneration { invocationRequiresRecords = false }
             if !isInvocationReady { invocationRequiredHosts.formUnion(dirtyHosts) }
             schedulePublication()
             drainRefreshes()
@@ -1193,7 +1205,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                 // The menu may still hold a WindowServer-only row. Validate
                 // that row before using the Accessibility handle found later.
                 guard entry.windowNumber == target.windowNumber,
-                      await allSpacesCatalog.isCurrentFallback(entry),
+                      await allSpacesCatalog.isCurrentFallback(entry, requireSameOwner: true),
                       let current = confirmedCloseTarget(matching: entry),
                       current.windowNumber == entry.windowNumber, processWorker(for: current) === worker,
                       let currentElement = current.windowElement, CFEqual(currentElement, element) else { return .unavailable }
@@ -1203,7 +1215,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             let previousElement = publication.retainedAXElement(for: target)
             let fallback = entry.windowElement == nil ? entry : target
             guard fallback.windowNumber == target.windowNumber,
-                  await allSpacesCatalog.isCurrentFallback(fallback) else { return .unavailable }
+                  await allSpacesCatalog.isCurrentFallback(fallback, requireSameOwner: true) else { return .unavailable }
             let scan = await worker.scan()
             guard scan.windowListReadSucceeded,
                   let matchedID = Self.matchingFallbackWindowID(target, windows: scan.windows, records: allSpacesRecords),
@@ -1224,6 +1236,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
 
     private func confirmedCloseTarget(matching entry: WindowSwitcherAppEntry) -> WindowSwitcherAppEntry? {
         guard let current = currentEntry(matching: entry), current.processIdentifier == entry.processIdentifier,
+              entry.windowElement != nil || current.owningProcessIdentifier == entry.owningProcessIdentifier,
               current.isWindowEntry, !current.isAwaitingWindowConfirmation,
               current.windowElement != nil || !current.metadataUnavailable else { return nil }
         return current
