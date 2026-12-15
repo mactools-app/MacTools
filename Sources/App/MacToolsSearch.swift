@@ -61,24 +61,28 @@ struct MacToolsSearchResult: Identifiable, Hashable {
     let suggestionPriority: Int?
     var role: MacToolsSearchResultRole = .standard
 
+    // The public ID of a parameterized action contains its position in the catalog.
+    // Keep the selection and recorder attached to the action when that order changes.
+    enum RowIdentity: Hashable {
+        case action(ActionReference)
+        case item(String)
+    }
+
+    var rowIdentity: RowIdentity {
+        if case let .executeAction(reference) = action { return .action(reference) }
+        return .item(id)
+    }
+
+    // Catalog positions, shortcut keywords and availability hints can change while
+    // the same command is visible. The executor checks availability at invocation.
+    func hasSameActivationTarget(as other: Self) -> Bool {
+        guard case .executeAction = action else { return self == other }
+        return action == other.action && title == other.title && subtitle == other.subtitle
+            && confirmation == other.confirmation
+    }
+
     var accessibilityLabel: String {
         [title, subtitle, kind.title].filter { !$0.isEmpty }.joined(separator: ", ")
-    }
-
-    fileprivate var normalizedTitle: String {
-        Self.normalize(title)
-    }
-
-    fileprivate var normalizedSubtitle: String {
-        Self.normalize(subtitle)
-    }
-
-    fileprivate var normalizedDetail: String {
-        Self.normalize(detail)
-    }
-
-    fileprivate var normalizedKeywords: String {
-        Self.normalize(keywords.joined(separator: " "))
     }
 
     static func normalize(_ value: String) -> String {
@@ -119,22 +123,29 @@ enum MacToolsSearchSupportingText {
 struct MacToolsSearchIndex {
     let items: [MacToolsSearchResult]
     private let indexedItems: [IndexedItem]
-    private let resultsByActionReference: [ActionReference: MacToolsSearchResult]
 
     init(items: [MacToolsSearchResult]) {
         self.items = items
-        self.indexedItems = items.map(IndexedItem.init)
-        self.resultsByActionReference = Dictionary(
-            items.compactMap { result in
-                guard case let .executeAction(reference) = result.action else { return nil }
-                return (reference, result)
-            },
-            uniquingKeysWith: { first, _ in first }
-        )
+        self.indexedItems = items.map { IndexedItem(SearchText($0)) }
     }
 
-    func result(for reference: ActionReference) -> MacToolsSearchResult? {
-        resultsByActionReference[reference]
+    @MainActor
+    init(preparing items: [MacToolsSearchResult]) async throws {
+        // Only immutable strings leave the main actor. Actions and plugin definitions stay here.
+        try Task.checkCancellation()
+        let text = items.map(SearchText.init)
+        self.items = items
+        let worker = Task.detached(priority: .utility) {
+            try text.map { item in
+                try Task.checkCancellation()
+                return IndexedItem(item)
+            }
+        }
+        self.indexedItems = try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     func results(
@@ -145,7 +156,7 @@ struct MacToolsSearchIndex {
         guard !normalizedQuery.isEmpty else {
             return items
                 .filter { $0.suggestionPriority != nil }
-                .sorted(by: suggestionOrder)
+                .sorted(by: Self.suggestionOrder)
         }
 
         let tokens = normalizedQuery
@@ -159,21 +170,23 @@ struct MacToolsSearchIndex {
             uniquingKeysWith: max
         )
 
-        return indexedItems
-            .compactMap { item -> RankedItem? in
+        return indexedItems.indices
+            .compactMap { position -> RankedItem? in
+                let item = indexedItems[position]
                 guard tokens.allSatisfy(item.haystack.contains) else {
                     return nil
                 }
 
+                let result = items[position]
                 let recency: Int
-                if case let .executeAction(reference) = item.result.action {
+                if case let .executeAction(reference) = result.action {
                     recency = recencyByReference[reference] ?? 0
                 } else {
                     recency = 0
                 }
                 return RankedItem(
-                    item: item,
-                    tier: matchTier(item, query: normalizedQuery, tokens: tokens),
+                    result: result,
+                    tier: matchTier(item, role: result.role, query: normalizedQuery, tokens: tokens),
                     score: score(item, query: normalizedQuery, tokens: tokens),
                     recency: recency
                 )
@@ -189,25 +202,26 @@ struct MacToolsSearchIndex {
                     return lhs.recency > rhs.recency
                 }
 
-                if lhs.item.result.kind != rhs.item.result.kind {
-                    return kindOrder(lhs.item.result.kind) < kindOrder(rhs.item.result.kind)
+                if lhs.result.kind != rhs.result.kind {
+                    return kindOrder(lhs.result.kind) < kindOrder(rhs.result.kind)
                 }
 
-                let titleOrder = lhs.item.result.title.localizedStandardCompare(rhs.item.result.title)
+                let titleOrder = lhs.result.title.localizedStandardCompare(rhs.result.title)
                 if titleOrder != .orderedSame {
                     return titleOrder == .orderedAscending
                 }
-                return lhs.item.result.id < rhs.item.result.id
+                return lhs.result.id < rhs.result.id
             }
-            .map(\.item.result)
+            .map(\.result)
     }
 
     private func matchTier(
         _ item: IndexedItem,
+        role: MacToolsSearchResultRole,
         query: String,
         tokens: [String]
     ) -> MatchTier {
-        if item.result.role == .marketplaceCapability,
+        if role == .marketplaceCapability,
            item.normalizedTitle.contains(query)
             || tokens.allSatisfy(item.normalizedTitle.contains) {
             // Informational capabilities must not outrank ordinary title matches.
@@ -263,7 +277,7 @@ struct MacToolsSearchIndex {
         return score
     }
 
-    private func suggestionOrder(
+    fileprivate static func suggestionOrder(
         _ lhs: MacToolsSearchResult,
         _ rhs: MacToolsSearchResult
     ) -> Bool {
@@ -284,20 +298,32 @@ struct MacToolsSearchIndex {
         }
     }
 
-    private struct IndexedItem {
-        let result: MacToolsSearchResult
+    private struct SearchText: Sendable {
+        let title: String
+        let subtitle: String
+        let detail: String
+        let keywords: [String]
+
+        init(_ result: MacToolsSearchResult) {
+            title = result.title
+            subtitle = result.subtitle
+            detail = result.detail
+            keywords = result.keywords
+        }
+    }
+
+    private struct IndexedItem: Sendable {
         let normalizedTitle: String
         let normalizedSubtitle: String
         let normalizedDetail: String
         let normalizedKeywords: String
         let haystack: String
 
-        init(result: MacToolsSearchResult) {
-            self.result = result
-            normalizedTitle = result.normalizedTitle
-            normalizedSubtitle = result.normalizedSubtitle
-            normalizedDetail = result.normalizedDetail
-            normalizedKeywords = result.normalizedKeywords
+        init(_ text: SearchText) {
+            normalizedTitle = MacToolsSearchResult.normalize(text.title)
+            normalizedSubtitle = MacToolsSearchResult.normalize(text.subtitle)
+            normalizedDetail = MacToolsSearchResult.normalize(text.detail)
+            normalizedKeywords = MacToolsSearchResult.normalize(text.keywords.joined(separator: " "))
             haystack = [
                 normalizedTitle,
                 normalizedSubtitle,
@@ -316,7 +342,7 @@ struct MacToolsSearchIndex {
     }
 
     private struct RankedItem {
-        let item: IndexedItem
+        let result: MacToolsSearchResult
         let tier: MatchTier
         let score: Int
         let recency: Int
@@ -347,41 +373,109 @@ struct MacToolsSearchSection: Identifiable, Hashable {
     let results: [MacToolsSearchResult]
 }
 
-enum MacToolsSearchPresentation {
-    static let quickSelectionLimit = 9
-
-    static func sections(
-        query: String,
-        results: [MacToolsSearchResult],
-        recentResults: [MacToolsSearchResult]
-    ) -> [MacToolsSearchSection] {
-        guard MacToolsSearchResult.normalize(query).isEmpty else {
-            return results.isEmpty ? [] : [
-                MacToolsSearchSection(kind: .results, results: results)
-            ]
+struct MacToolsSearchPresentation {
+    struct Row: Identifiable {
+        // A recent command can reappear in the results with a different number and selection.
+        // LazyVStack must not reuse its previous section's rendered row.
+        struct ID: Hashable {
+            let section: MacToolsSearchSectionKind
+            let resultID: MacToolsSearchResult.RowIdentity
         }
 
+        let id: ID
+        let result: MacToolsSearchResult
+        let isSelected: Bool
+        let quickSelectionNumber: Int?
+    }
+
+    let sections: [MacToolsSearchSection]
+    let results: [MacToolsSearchResult]
+    private(set) var selectedIndex: Int?
+
+    init(sections: [MacToolsSearchSection], preserving previous: Self? = nil) {
+        self.sections = sections
+        let results = sections.count == 1 ? sections[0].results : sections.flatMap(\.results)
+        self.results = results
+        let selectedID = previous?.selectedResult?.rowIdentity
+        selectedIndex = selectedID.flatMap { id in
+            results.firstIndex { $0.rowIdentity == id }
+        } ?? results.indices.first
+    }
+
+    var selectedResult: MacToolsSearchResult? {
+        selectedIndex.map { results[$0] }
+    }
+
+    var selectedRowID: Row.ID? {
+        guard let selectedIndex,
+              let section = sections.last(where: { offset(of: $0) <= selectedIndex }) else {
+            return nil
+        }
+        return Row.ID(section: section.kind, resultID: results[selectedIndex].rowIdentity)
+    }
+
+    private func offset(of section: MacToolsSearchSection) -> Int {
+        sections.prefix { $0.kind != section.kind }.reduce(0) { $0 + $1.results.count }
+    }
+
+    mutating func select(at index: Int) {
+        guard results.indices.contains(index) else { return }
+        selectedIndex = index
+    }
+
+    mutating func moveSelection(by offset: Int, displayed: inout Self) -> MacToolsSearchResult? {
+        guard let start = displayed.selectedIndex else { return nil }
+        let count = displayed.results.count
+        let next = (start + offset + count) % count
+        // Keep successive keys in the displayed order. If the target vanished,
+        // Return must still refer to it so the previous row cannot run instead.
+        displayed.selectedIndex = next
+        let target = displayed.results[next]
+        if results.indices.contains(next), results[next].hasSameActivationTarget(as: target) {
+            selectedIndex = next
+        } else {
+            guard let index = results.firstIndex(where: { $0.hasSameActivationTarget(as: target) }) else {
+                return nil
+            }
+            selectedIndex = index
+        }
+        return selectedResult
+    }
+
+    func selectionForSubmission(displayed: MacToolsSearchResult?) -> MacToolsSearchResult? {
+        guard let displayed, let selectedResult, displayed.hasSameActivationTarget(as: selectedResult) else {
+            return nil
+        }
+        return selectedResult
+    }
+
+    // Give lazy rows the selection and position from the same result ordering.
+    func rows(in section: MacToolsSearchSection) -> some RandomAccessCollection<Row> {
+        let offset = offset(of: section)
+        return section.results.indices.lazy.map { index in
+            let position = offset + index
+            return Row(
+                id: Row.ID(section: section.kind, resultID: section.results[index].rowIdentity),
+                result: section.results[index],
+                isSelected: position == selectedIndex,
+                quickSelectionNumber: position < Self.quickSelectionLimit ? position + 1 : nil
+            )
+        }
+    }
+
+    static let quickSelectionLimit = 9
+
+    static func openingSections(
+        suggestions: [MacToolsSearchResult],
+        recentResults: [MacToolsSearchResult]
+    ) -> [MacToolsSearchSection] {
         let recent = Array(recentResults.prefix(CommandPaletteRecentStore.maximumVisibleReferenceCount))
         let recentIDs = Set(recent.map(\.id))
-        let suggested = results.filter { !recentIDs.contains($0.id) }
+        let suggested = suggestions.filter { !recentIDs.contains($0.id) }
         return [
             recent.isEmpty ? nil : MacToolsSearchSection(kind: .recent, results: recent),
             suggested.isEmpty ? nil : MacToolsSearchSection(kind: .suggested, results: suggested)
         ].compactMap { $0 }
-    }
-
-    static func quickSelectionNumber(
-        for resultID: String,
-        in results: [MacToolsSearchResult]
-    ) -> Int? {
-        guard
-            let index = results.prefix(quickSelectionLimit)
-                .firstIndex(where: { $0.id == resultID })
-        else {
-            return nil
-        }
-
-        return results.distance(from: results.startIndex, to: index) + 1
     }
 }
 
@@ -399,11 +493,34 @@ enum MacToolsSearchActivationDecision: Equatable {
 
 @MainActor
 enum MacToolsSearchIndexBuilder {
-    static func build(
+    static func openingSections(
         pluginHost: PluginHost,
-        appHostCommandDefinitions: [AppHostCommandDefinition] = []
-    ) -> MacToolsSearchIndex {
-        var items: [MacToolsSearchResult] = [
+        recentReferences: [ActionReference]
+    ) -> [MacToolsSearchSection] {
+        let ownerTitles = recentReferences.isEmpty ? [:] : Dictionary(
+            pluginHost.pluginManagementItems.map { ($0.id, $0.title) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var recent: [MacToolsSearchResult] = []
+        for reference in recentReferences {
+            // Recent actions are parameterless, so their IDs do not use the catalog position.
+            guard let result = actionResult(
+                reference: reference,
+                id: MacToolsSearchResultID.action(reference: reference, catalogIndex: 0),
+                presentation: pluginHost.actionCatalogPresentations[reference],
+                ownerTitle: ownerTitles[reference.key.providerID]
+            ) else { continue }
+            recent.append(result)
+            if recent.count == CommandPaletteRecentStore.maximumVisibleReferenceCount { break }
+        }
+        return MacToolsSearchPresentation.openingSections(
+            suggestions: navigationResults().sorted(by: MacToolsSearchIndex.suggestionOrder),
+            recentResults: recent
+        )
+    }
+
+    private static func navigationResults() -> [MacToolsSearchResult] {
+        [
             navigationResult(
                 id: "navigation.actions-and-shortcuts",
                 title: FeatureL10n.string("操作与快捷键"),
@@ -480,9 +597,32 @@ enum MacToolsSearchIndexBuilder {
                 suggestionPriority: 7
             )
         ]
+    }
 
-        items += generalSettingsResults()
+    // Capture just the data used by search. Panel state, live controls and view
+    // factories can change without invalidating a completed or in-flight index.
+    struct PluginSources: Equatable {
+        let localizationRevision: Int
+        let managementItems: [PluginManagementItem]
+        let inputItems: [ActionInputItem]
+        let commands: [PluginCommandItem]
+        let settings: [MacToolsSearchResult]
+        let references: [ActionReference]
+        let presentations: [ActionReference: PluginHost.ActionCatalogPresentation]
 
+        @MainActor
+        init(pluginHost: PluginHost) {
+            localizationRevision = pluginHost.localizationRevision
+            managementItems = pluginHost.pluginManagementItems
+            inputItems = pluginHost.actionInputRegistry.items
+            commands = pluginHost.pluginCommandItems
+            settings = pluginSettingResults(pluginHost: pluginHost)
+            references = pluginHost.actionCatalogEntries.map(\.reference)
+            presentations = pluginHost.actionCatalogPresentations
+        }
+    }
+
+    private static func pluginSettingResults(pluginHost: PluginHost) -> [MacToolsSearchResult] {
         let managementItemsByID = Dictionary(
             uniqueKeysWithValues: pluginHost.pluginManagementItems.map { ($0.id, $0) }
         )
@@ -490,7 +630,7 @@ enum MacToolsSearchIndexBuilder {
             uniqueKeysWithValues: pluginHost.pluginSettingsItems.map { ($0.pluginID, $0) }
         )
 
-        items += pluginHost.pluginSettingsItems.map { item in
+        var items = pluginHost.pluginSettingsItems.map { item in
             let managementItem = managementItemsByID[item.pluginID]
             return MacToolsSearchResult(
                 id: "plugin.configuration.\(item.pluginID)",
@@ -550,12 +690,30 @@ enum MacToolsSearchIndexBuilder {
                 suggestionPriority: nil
             )
         }
+        return items
+    }
 
-        let pluginTitlesByID = Dictionary(
-            pluginHost.pluginManagementItems.map { ($0.id, $0.title) },
-            uniquingKeysWith: { first, _ in first }
+    static func build(
+        pluginHost: PluginHost,
+        appHostCommandDefinitions: [AppHostCommandDefinition] = []
+    ) async throws -> MacToolsSearchIndex {
+        try Task.checkCancellation()
+        return try await build(
+            sources: PluginSources(pluginHost: pluginHost),
+            appHostCommandDefinitions: appHostCommandDefinitions
         )
-        items += pluginHost.actionInputRegistry.items.map { item in
+    }
+
+    static func build(
+        sources: PluginSources,
+        appHostCommandDefinitions: [AppHostCommandDefinition]
+    ) async throws -> MacToolsSearchIndex {
+        var items = navigationResults()
+        items += generalSettingsResults()
+        items += sources.settings
+
+        let ownerTitles = Dictionary(uniqueKeysWithValues: sources.managementItems.map { ($0.id, $0.title) })
+        items += sources.inputItems.map { item in
             MacToolsSearchResult(
                 id: "action.input.\(item.id.id)", kind: .command,
                 title: item.definition.title, subtitle: item.descriptor.destination,
@@ -565,71 +723,29 @@ enum MacToolsSearchIndexBuilder {
                 confirmation: nil, suggestionPriority: nil
             )
         }
-        items += pluginHost.actionCatalogEntries.enumerated().compactMap { index, entry in
-            if entry.reference.key.providerID == "mactools",
-               let appAction = AppShortcutAction(
-                   rawValue: entry.reference.key.actionID
-               ),
-               !appAction.isCommandPaletteSearchEligible {
-                return nil
+        // Yield between batches so large catalogs do not block typing.
+        var actionKeys = Set<ActionKey>()
+        var executableActionKeys = Set(sources.inputItems.map(\.id))
+        for (position, reference) in sources.references.enumerated() {
+            if position.isMultiple(of: 64) {
+                await Task.yield()
+                try Task.checkCancellation()
             }
-            guard case let .success(action) = pluginHost.actionRegistry.registeredAction(
-                    for: entry.reference
-            )
-            else {
-                return nil
-            }
-
-            let availability = pluginHost.actionAvailability(for: entry.reference)
-            let ownerTitle = entry.reference.key.providerID == "mactools"
-                ? AppL10n.search("search.subtitle.macTools", defaultValue: "MacTools")
-                : pluginTitlesByID[entry.reference.key.providerID]
-                    ?? entry.reference.key.providerID
-            let subtitle = MacToolsSearchSupportingText.actionSubtitle(
-                ownerTitle: ownerTitle,
-                catalogSubtitle: entry.subtitle
-            )
-            let permissionTitles = pluginHost.actionPermissionTitles(for: entry.reference)
-            let permissionSummary = permissionTitles.isEmpty
-                ? nil
-                : FeatureL10n.format(
-                    "所需权限：%@",
-                    FeatureL10n.joined(permissionTitles)
-                )
-            let detail = [action.definition.description, permissionSummary, availability.reason]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-                .joined(separator: " · ")
-            let shortcutText = pluginHost.actionShortcutSettingsItem(
-                for: entry.reference
-            )?.bindingText
-
-            return MacToolsSearchResult(
-                id: MacToolsSearchResultID.action(
-                    reference: entry.reference,
-                    catalogIndex: index
-                ),
-                kind: .command,
-                title: entry.title,
-                subtitle: subtitle,
-                detail: detail,
-                keywords: action.definition.keywords + [shortcutText].compactMap { $0 },
-                systemImage: action.definition.systemImage,
-                action: .executeAction(entry.reference),
-                confirmation: action.definition.risk == .confirmationRequired
-                    ? action.definition.confirmation.map(MacToolsCommandConfirmation.init)
-                    : nil,
-                suggestionPriority: nil
-            )
+            actionKeys.insert(reference.key)
+            guard let result = actionResult(
+                reference: reference,
+                id: MacToolsSearchResultID.action(reference: reference, catalogIndex: position),
+                presentation: sources.presentations[reference],
+                ownerTitle: ownerTitles[reference.key.providerID]
+            ) else { continue }
+            items.append(result)
+            executableActionKeys.insert(reference.key)
         }
 
-        let actionKeys = Set(pluginHost.actionCatalogEntries.map(\.reference.key))
-        items += pluginHost.pluginCommandItems.compactMap { item in
-            guard !actionKeys.contains(
-                ActionKey(providerID: item.pluginID, actionID: item.definition.id)
-            ) else {
-                return nil
-            }
+        items += sources.commands.compactMap { item in
+            let key = ActionKey(providerID: item.pluginID, actionID: item.definition.id)
+            guard !actionKeys.contains(key) else { return nil }
+            executableActionKeys.insert(key)
 
             return MacToolsSearchResult(
                 id: item.id,
@@ -669,23 +785,63 @@ enum MacToolsSearchIndexBuilder {
         }
 
         // Discovery must not displace commands that Search can already execute.
-        let executableActionKeys = Set(items.compactMap { result -> ActionKey? in
-            switch result.action {
-            case let .executeAction(reference):
-                reference.key
-            case let .collectActionInput(item):
-                item.id
-            case let .pluginCommand(pluginID, definition):
-                ActionKey(providerID: pluginID, actionID: definition.id)
-            default:
-                nil
-            }
-        })
-        items += pluginHost.pluginManagementItems.flatMap { item in
+        items += sources.managementItems.flatMap { item in
             marketplaceDiscoveryResults(for: item, excludingActionKeys: executableActionKeys)
         }
 
-        return MacToolsSearchIndex(items: deduplicated(items))
+        return try await MacToolsSearchIndex(preparing: deduplicated(items))
+    }
+
+    // A row can still be displayed while the next catalog is being indexed. Check
+    // that its reference still describes the same command, regardless of position.
+    static func isCurrentAction(_ result: MacToolsSearchResult, pluginHost: PluginHost) -> Bool {
+        guard case let .executeAction(reference) = result.action else { return false }
+        guard let current = actionResult(
+            reference: reference,
+            id: result.id,
+            presentation: pluginHost.actionPresentationForSubmission(reference),
+            ownerTitle: pluginHost.pluginManagementItems.first { $0.id == reference.key.providerID }?.title
+        ) else { return false }
+        return result.hasSameActivationTarget(as: current)
+    }
+
+    private static func actionResult(
+        reference: ActionReference,
+        id: String,
+        presentation: PluginHost.ActionCatalogPresentation?,
+        ownerTitle: String?
+    ) -> MacToolsSearchResult? {
+        let providerID = reference.key.providerID
+        if providerID == "mactools",
+           let appAction = AppShortcutAction(rawValue: reference.key.actionID),
+           !appAction.isCommandPaletteSearchEligible {
+            return nil
+        }
+        guard let presentation else { return nil }
+
+        let subtitle = MacToolsSearchSupportingText.actionSubtitle(
+            ownerTitle: providerID == "mactools"
+                ? AppL10n.search("search.subtitle.macTools", defaultValue: "MacTools")
+                : ownerTitle ?? providerID,
+            catalogSubtitle: presentation.subtitle
+        )
+        let detail = [presentation.description, presentation.permissionSummary, presentation.availabilityReason]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+
+        return MacToolsSearchResult(
+            id: id,
+            kind: .command,
+            title: presentation.title,
+            subtitle: subtitle,
+            detail: detail,
+            keywords: presentation.keywords + [presentation.bindingText].compactMap { $0 },
+            systemImage: presentation.systemImage,
+            action: .executeAction(reference),
+            confirmation: presentation.confirmation.map(MacToolsCommandConfirmation.init),
+            suggestionPriority: nil
+        )
     }
 
     static func marketplaceDiscoveryResults(

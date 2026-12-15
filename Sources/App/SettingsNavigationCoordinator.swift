@@ -159,11 +159,6 @@ enum MarketplacePluginSearchAvailability {
     }
 }
 
-struct UnifiedSearchQuickSelectionRequest: Equatable {
-    let id: UInt
-    let number: Int
-}
-
 enum SettingsSidebarSection: String, Hashable {
     case app
     case customize
@@ -246,7 +241,7 @@ final class SettingsNavigationCoordinator: ObservableObject {
     @Published private(set) var sidebarFocusRequestID: UInt = 0
     @Published private(set) var sidebarNumberShortcutRequest: SidebarNumberShortcutRequest?
     @Published private(set) var sidebarMoveShortcutRequest: SidebarMoveShortcutRequest?
-    @Published private(set) var unifiedSearchQuickSelectionRequest: UnifiedSearchQuickSelectionRequest?
+    let unifiedSearchQuickSelection = UnifiedSearchQuickSelection()
     @Published private(set) var searchRevealRequest: SettingsSearchRevealRequest?
 
     private(set) var history: [SettingsNavigationDestination]
@@ -267,7 +262,6 @@ final class SettingsNavigationCoordinator: ObservableObject {
     private var nextSearchFocusRequestID: UInt = 0
     private var nextAboutUpdateActionRequestID: UInt = 0
     private var nextSearchRevealRequestID: UInt = 0
-    private var nextUnifiedSearchQuickSelectionRequestID: UInt = 0
     private var nextSidebarNumberShortcutRequestID: UInt = 0
     private var nextSidebarMoveShortcutRequestID: UInt = 0
 
@@ -473,33 +467,11 @@ final class SettingsNavigationCoordinator: ObservableObject {
     func dismissUnifiedSearch() {
         isUnifiedSearchPresented = false
         unifiedSearchPresentationOrigin = nil
-        unifiedSearchQuickSelectionRequest = nil
     }
 
     @discardableResult
     func requestUnifiedSearchQuickSelection(number: Int) -> Bool {
-        guard isUnifiedSearchPresented, (1...9).contains(number) else {
-            return false
-        }
-
-        nextUnifiedSearchQuickSelectionRequestID &+= 1
-        unifiedSearchQuickSelectionRequest = UnifiedSearchQuickSelectionRequest(
-            id: nextUnifiedSearchQuickSelectionRequestID,
-            number: number
-        )
-        return true
-    }
-
-    @discardableResult
-    func consumeUnifiedSearchQuickSelectionRequest(
-        _ request: UnifiedSearchQuickSelectionRequest
-    ) -> Bool {
-        guard unifiedSearchQuickSelectionRequest == request else {
-            return false
-        }
-
-        unifiedSearchQuickSelectionRequest = nil
-        return true
+        isUnifiedSearchPresented && unifiedSearchQuickSelection.request(number: number)
     }
 
     @discardableResult

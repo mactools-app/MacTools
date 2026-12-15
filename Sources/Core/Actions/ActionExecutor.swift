@@ -457,12 +457,14 @@ final class ActionExecutor {
         _ invocation: ActionInvocation,
         expectedDefinition: ActionDefinition,
         confirmationService overrideConfirmationService: (any ActionConfirmationRequesting)? = nil,
+        admissionCheck: (@MainActor () -> Bool)? = nil,
         completionObserver: (@MainActor (ActionExecutionOutcome) -> Void)? = nil
     ) async -> SurfaceIndependentActionStartResult {
         switch await prepare(
             invocation,
             confirmationService: overrideConfirmationService,
-            expectedDefinition: expectedDefinition
+            expectedDefinition: expectedDefinition,
+            admissionCheck: admissionCheck
         ) {
         case let .prepared(execution):
             let executionID = UUID()
