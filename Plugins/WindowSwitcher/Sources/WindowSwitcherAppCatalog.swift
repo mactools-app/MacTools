@@ -609,6 +609,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
     }
 
     func opening(sortMode: WindowSwitcherSortMode, deadlineReached: Bool = false) -> WindowSwitcherOpening? {
+        guard !invocationRequiresRecords else { return nil }
         publishCompletedUpdates()
         guard isInvocationReady else { return nil }
         var focusedID = focusedWindowID

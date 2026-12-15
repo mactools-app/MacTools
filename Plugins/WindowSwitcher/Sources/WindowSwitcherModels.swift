@@ -721,11 +721,6 @@ enum WindowSwitcherShortcutAssignment {
         let activeIdentities = Set(targets.map(\.identity))
         let pendingIdentities = Set(identities(for: (catalogEntries ?? []).filter(\.isAwaitingWindowConfirmation)))
             .subtracting(activeIdentities)
-        let pendingTokens = Set(pendingIdentities.compactMap { identity -> String? in
-            if let manual = resolvedBindingState.manual[identity].flatMap(normalizedManualToken),
-               !reservedTokens.contains(manual) { return manual }
-            return resolvedBindingState.automatic[identity].flatMap(normalizedShortcutToken)
-        })
         let reservedManualTokens = Set<String>(resolvedBindingState.manual.compactMap { identity, rawToken in
             guard !isUnresolvedLegacyIdentity(identity, activeIdentities: activeIdentities) else {
                 return nil
@@ -733,8 +728,6 @@ enum WindowSwitcherShortcutAssignment {
 
             return normalizedManualToken(rawToken)
         })
-        let availableTokens = shortcutTokens(count: maximumShortcutCount)
-        var usedTokens = reservedManualTokens.union(reservedTokens).union(pendingTokens)
         var manualByIdentity: [String: String] = [:]
         if !reservedManualTokens.isEmpty {
             // Returning windows can be appended to the chooser. Resolve duplicate
@@ -748,6 +741,11 @@ enum WindowSwitcherShortcutAssignment {
             }
         }
 
+        let pendingTokens = Set(pendingIdentities.compactMap { identity in
+            manualByIdentity[identity] ?? resolvedBindingState.automatic[identity].flatMap(normalizedShortcutToken)
+        })
+        let availableTokens = shortcutTokens(count: maximumShortcutCount)
+        var usedTokens = reservedManualTokens.union(reservedTokens).union(pendingTokens)
         var assignedTokens = targets.map { manualByIdentity[$0.identity] }
         for target in targets where assignedTokens[target.index] == nil {
             guard let token = resolvedBindingState.automatic[target.identity].flatMap(normalizedShortcutToken),
@@ -936,7 +934,8 @@ enum WindowSwitcherShortcutAssignment {
             }
 
             activeTokens.insert(token)
-            guard !manualIdentities.contains(target.identity) else {
+            // A duplicate manual binding can fall back to an automatic key.
+            guard effectiveManualBindings[target.identity] != token else {
                 continue
             }
 

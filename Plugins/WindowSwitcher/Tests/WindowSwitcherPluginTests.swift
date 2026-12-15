@@ -454,7 +454,7 @@ final class WindowSwitcherPluginTests: XCTestCase {
         XCTAssertEqual(result.bindingState.automatic["bundle:com.apple.finder"], "j")
     }
 
-    func testDuplicateManualKeyKeepsCatalogPriorityWhenFirstWindowReturnsLast() {
+    func testDuplicateManualKeyPreservesWinnerAndFallbackWhileEitherWindowIsPending() throws {
         var alpha = makeEntry(index: 0, appName: "Alpha")
         alpha.windowNumber = 7
         var beta = makeEntry(index: 1, appName: "Beta")
@@ -470,6 +470,20 @@ final class WindowSwitcherPluginTests: XCTestCase {
         let restored = WindowSwitcherShortcutAssignment.assignShortcuts(
             to: [beta, alpha], bindingState: pending.bindingState, catalogEntries: [alpha, beta])
         XCTAssertEqual(restored.entries.filter { $0.shortcutToken == "x" }.map(\.id), [alpha.id])
+
+        // Beta uses an automatic fallback even though it has a saved manual key.
+        let fallback = try XCTUnwrap(restored.entries.first { $0.id == beta.id }?.shortcutToken)
+        var newcomer = makeEntry(index: 2, appName: "Blender")
+        newcomer.windowNumber = 11
+        beta.isAwaitingWindowConfirmation = true
+        let opened = WindowSwitcherShortcutAssignment.assignShortcuts(
+            to: [alpha, newcomer], bindingState: restored.bindingState, catalogEntries: [alpha, beta, newcomer])
+        XCTAssertNotEqual(opened.entries.last?.shortcutToken, fallback)
+        beta.isAwaitingWindowConfirmation = false
+        let returned = WindowSwitcherShortcutAssignment.assignShortcuts(
+            to: [alpha, newcomer, beta], bindingState: opened.bindingState, catalogEntries: [alpha, beta, newcomer])
+        XCTAssertEqual(returned.entries.last?.shortcutToken, fallback)
+        XCTAssertEqual(returned.bindingState.manual, bindings.manual)
     }
 
     func testPendingManualShortcutDoesNotDisplaceAnotherAppsAutomaticKey() throws {
