@@ -98,6 +98,11 @@ struct WindowSwitcherPublishedWindows {
                 var window = priorRetained[number] ?? priorAX.map { RetainedWindow(awaitingConfirmationSince: nil, previousAX: $0) }
                 if completeList?.windowNumbers.contains(number) == true {
                     window?.awaitingConfirmationSince = nil
+                } else if let completeList, window?.previousAX != nil, record.hasSpace == false,
+                          record.isOnScreen == nil, record.isOnActiveSpace == nil {
+                    // During a full-screen transition AX can omit a window while
+                    // WindowServer still lists its number between Spaces.
+                    window?.awaitingConfirmationSince = completeList.startedAt
                 } else if let omittedAt = window?.awaitingConfirmationSince {
                     let placementIsKnown = record.isOnScreen == true || record.hasSpace != nil || record.isOnActiveSpace != nil
                     if recordsAreFresh, recordsStartedAt.map({ $0 >= omittedAt }) == true, placementIsKnown {

@@ -948,10 +948,9 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
             let awaitingConfirmation = unconfirmedWindowNumbers.contains(record.windowNumber)
             guard !windowNumbersExcludedByEmptyAXList.contains(record.windowNumber) || awaitingConfirmation || record.isOnScreen == false
                     || (record.isOnScreen == nil && record.hasSpace == true) else { return nil }
-            // Unknown Space membership is not proof that a newly discovered
-            // off-screen surface is a window. Previously AX-confirmed windows
-            // may survive a missing Space query, but not a confirmed removal.
-            guard record.isOnScreen == true || record.hasSpace == true
+            // Only a pending row can bridge an empty Space list. It stays out
+            // of new choosers and cannot authorize activation or Close.
+            guard awaitingConfirmation || record.isOnScreen == true || record.hasSpace == true
                 || (record.hasSpace == nil && confirmedAXWindowNumbers.contains(record.windowNumber)) else { return nil }
             // Do not replace usable AX windows with ambiguous CG duplicates.
             guard !windows.contains(where: { $0.windowNumber == nil && sameBounds($0.bounds, record.bounds) }) else { return nil }

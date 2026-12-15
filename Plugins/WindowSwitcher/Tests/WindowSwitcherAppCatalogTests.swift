@@ -219,6 +219,38 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
         XCTAssertEqual(session.entries.compactMap(\.windowNumber), [6, 8])
     }
 
+    func testFullScreenTransitionKeepsSelectionUntilTheSameWindowReturns() {
+        let original = catalogRow("original", owner: 42, number: 7, elementPID: 201)
+        let sibling = catalogRow("sibling", owner: 42, number: 8, elementPID: 202)
+        let visible = [visibleRecord(7, owner: 42), visibleRecord(8, owner: 42)]
+        let inTransit = WindowSwitcherWindowRecord(windowNumber: 7, processIdentifier: 42, title: "Fixture",
+            isOnScreen: nil, bounds: visible[0].bounds, hasSpace: false)
+        let start = ContinuousClock.now
+        var publication = WindowSwitcherPublishedWindows()
+        publication.update(snapshots: [42: [original, sibling]], records: visible,
+                           recordsAreFresh: true, recordsStartedAt: start)
+        var session = WindowSwitcherSession(entries: publication.entries, selectedID: original.id,
+                                            isPersistent: true, originalWindowID: original.id)
+
+        // AppKit temporarily omits the window from AXWindows while WindowServer
+        // still lists its number without a Space. Both changes can arrive together.
+        publication.update(snapshots: [42: [sibling]], records: [inTransit, visible[1]], recordsAreFresh: true,
+                           completeWindowLists: [42: .init(startedAt: start + .milliseconds(1), windowNumbers: [8])],
+                           recordsStartedAt: start + .milliseconds(2))
+        session.reconcile(publication.entries)
+        XCTAssertEqual(session.selectedID, original.id)
+        XCTAssertEqual(publication.entries.filter { !$0.isAwaitingWindowConfirmation }.map(\.id), [sibling.id])
+
+        var navigated = session
+        navigated.advance(1)
+        let returned = catalogRow("new-worker-id", owner: 42, number: 7, elementPID: 201)
+        publication.update(snapshots: [42: [returned, sibling]], records: visible, recordsAreFresh: true)
+        session.reconcile(publication.entries)
+        navigated.reconcile(publication.entries)
+        XCTAssertEqual(session.selected?.workerWindowID, returned.id)
+        XCTAssertEqual(navigated.selectedID, sibling.id)
+    }
+
     func testReplacementWindowCannotInheritPendingSelection() throws {
         let original = catalogRow("original", owner: 42, number: 7, elementPID: 201)
         let replacement = catalogRow("replacement", owner: 42, number: 7, elementPID: 202)
