@@ -157,7 +157,7 @@ final class ClipboardHistoryMutationTests: XCTestCase {
             id: id, text: "", capturedAt: capturedAt, sourceApplication: nil,
             kind: .image, payloadByteCount: digest.count, filterContentKinds: [.image], fileURLs: [],
             representationTypeIdentifiers: [ClipboardRepresentationType.png], payloadDigest: digest,
-            allowsRichTextImport: false, textCharacterCount: 0, textLineCount: 0,
+            allowsRichTextImport: false, allowsPlainTextRichImport: false, textCharacterCount: 0, textLineCount: 0,
             isSearchTextTruncated: false, isPinned: false, lastUsedAt: nil, imageSearchText: nil,
             hasCompletedImageTextIndexing: false, payloadLoader: { payload }
         )

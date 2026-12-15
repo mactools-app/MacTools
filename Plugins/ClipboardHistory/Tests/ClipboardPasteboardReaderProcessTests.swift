@@ -91,29 +91,62 @@ final class ClipboardPasteboardReaderProcessTests: XCTestCase {
         XCTAssertEqual(plainText(in: recovered), "ok")
     }
 
-    func testNeverRespondingHelperIsKilledWithinDeadline() async throws {
+    func testHelperThatDoesNotReadALargeRequestIsKilledWithinDeadline() async throws {
         let reader = ClipboardPasteboardReaderProcess(
             helperURL: { URL(fileURLWithPath: "/bin/sleep") },
             helperArguments: ["60"],
             requestTimeout: .milliseconds(50)
         )
         let request = ClipboardPasteboardReaderRequest(
-            pasteboardName: NSPasteboard.Name.general.rawValue,
-            maximumByteCount: 1_024,
-            expectedChangeCount: NSPasteboard.general.changeCount
+            kind: .verifyHTMLColor, pasteboardName: "", maximumByteCount: 0,
+            expectedChangeCount: 0, html: Data(repeating: 0x20, count: 120 * 1_024)
         )
 
         do {
             _ = try await reader.read(request)
-            XCTFail("A helper that never responds must time out")
+            XCTFail("A helper that leaves the request pipe full must time out")
         } catch {
-            XCTAssertTrue(error is ClipboardPasteboardReaderProcess.TimeoutError
-                || error is ClipboardPasteboardReaderWireError)
+            XCTAssertTrue(error is ClipboardPasteboardReaderProcess.TimeoutError, String(describing: error))
         }
         let hasLiveSession = await reader.hasLiveSessionForTesting
         let launchCount = await reader.launchCountForTesting
         XCTAssertFalse(hasLiveSession)
         XCTAssertEqual(launchCount, 1)
+    }
+
+    func testStoppingHelperInvalidatesRequestsAlreadyWaitingForItsSlot() async throws {
+        let helperURL = try XCTUnwrap(Self.helperURL)
+        let reader = ClipboardPasteboardReaderProcess(
+            helperURL: { helperURL },
+            helperArguments: ["--verify-html-colors", "--response-delay-milliseconds", "1200"]
+        )
+        defer { reader.stopImmediately() }
+        let request = ClipboardPasteboardReaderRequest(
+            kind: .verifyHTMLColor, pasteboardName: "", maximumByteCount: 0,
+            expectedChangeCount: 0, html: Data("<b>#AABBCC</b>".utf8)
+        )
+        let active = Task { try await reader.read(request) }
+        let queued = Task { try await reader.read(request) }
+        defer {
+            active.cancel()
+            queued.cancel()
+        }
+        for _ in 0..<200 {
+            if await reader.waitingRequestCountForTesting == 1 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let waiting = await reader.waitingRequestCountForTesting
+        XCTAssertEqual(waiting, 1)
+        reader.stopImmediately()
+        let activeResult = await active.result
+        let queuedResult = await queued.result
+        for result in [activeResult, queuedResult] {
+            if case .success = result { XCTFail("A request from before stop completed successfully") }
+        }
+        let launchCount = await reader.launchCountForTesting
+        XCTAssertEqual(launchCount, 1)
+        let response = try await reader.read(request)
+        XCTAssertEqual(response.colorCandidate, "#AABBCC")
     }
 
     func testExitedHelperIsRelaunchedForTheNextClipboardRevision() async throws {
@@ -186,7 +219,7 @@ final class ClipboardPasteboardReaderProcessTests: XCTestCase {
             .flatMap { String(data: $0.data, encoding: .utf8) }
     }
 
-    private static var helperURL: URL? {
+    static var helperURL: URL? {
         var directory = Bundle(for: Self.self).bundleURL
         while directory.path != "/" {
             let candidate = directory

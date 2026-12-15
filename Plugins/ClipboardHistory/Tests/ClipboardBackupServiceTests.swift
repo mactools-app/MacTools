@@ -109,6 +109,103 @@ final class ClipboardBackupServiceTests: XCTestCase {
         }
     }
 
+    func testMergingOlderBackupPreservesValidatedColorForTheSameRichTextClip() throws {
+        let source = try Fixture(), destination = try Fixture()
+        let id = UUID()
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #FF6600}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("Design token coral".utf8)),
+        ])])
+        let legacy = ClipboardHistoryItem(
+            id: id, payload: payload, capturedAt: Date(timeIntervalSince1970: 100),
+            sourceApplication: nil, isPinned: false, lastUsedAt: nil
+        )
+        let captured = ClipboardHistoryItem(
+            id: id, payload: payload, capturedAt: Date(timeIntervalSince1970: 200),
+            sourceApplication: nil, isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#FF6600",
+            richTextColorVerificationState: .verified
+        )
+        try source.history.save([legacy])
+        try destination.history.save([captured])
+        _ = try source.service.backUp(to: source.archive, password: password, scope: full)
+        let preview = try destination.service.preview(url: source.archive, password: password)
+        try destination.service.commit(preview)
+
+        let stored = try destination.history.load()
+        XCTAssertEqual(stored.map(\.id), [id])
+        let restored = try XCTUnwrap(stored.first)
+        XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(restored))
+        XCTAssertEqual(ClipboardColorValue.literal(for: restored)?.hex, "#FF6600")
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: restored.searchIndex, query: "#FF6600"))
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: restored.searchIndex, query: "design token coral"))
+        XCTAssertEqual(try restored.loadPayload(), payload)
+    }
+
+    func testVerifiedNegativeWinsOverAnOlderDraftColorInBothBackupMergeDirections() throws {
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 Coral is #FF6600}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("Design token coral".utf8)),
+        ])])
+        let current = ClipboardHistoryItem(
+            id: UUID(), payload: payload, capturedAt: Date(), sourceApplication: nil, isPinned: false,
+            lastUsedAt: nil, richTextColorVerificationState: .verified
+        )
+        let metadata = try JSONEncoder().encode(ClipboardBackupRecord.History(item: current))
+        let encodedPayload = try PropertyListEncoder().encode(payload)
+        let record = ClipboardBackupRecord(table: .items, id: current.id, metadata: metadata, payload: encodedPayload)
+        var legacyMetadata = try XCTUnwrap(JSONSerialization.jsonObject(with: metadata) as? [String: Any])
+        legacyMetadata.removeValue(forKey: "richTextColorVerificationState")
+        legacyMetadata.removeValue(forKey: "richTextColorVerifiedInRepresentationOrder")
+        legacyMetadata["hasCheckedRichTextColor"] = true
+        legacyMetadata["richTextColorLiteral"] = "#FF6600"
+        legacyMetadata["text"] = "#FF6600"
+        var legacy = record
+        legacy.metadata = try JSONSerialization.data(withJSONObject: legacyMetadata)
+
+        for merged in [try legacy.merging(record).history, try record.merging(legacy).history] {
+            XCTAssertEqual(merged.colorVerificationState, .verified)
+            XCTAssertEqual(merged.richTextColorVerificationState?.rawValue, "verified")
+            XCTAssertNil(merged.richTextColorLiteral)
+            XCTAssertEqual(merged.text, "Design token coral")
+        }
+    }
+
+    func testDraftBackupMergeAndExportKeepTheLegacyPlainTextFlagCorrect() throws {
+        let source = try Fixture(), destination = try Fixture()
+        let oversizedHTML = "<b>#ABCDEF</b><!--" + String(repeating: "x", count: 128 * 1_024) + "-->"
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1 #ABCDEF}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.html, data: Data(oversizedHTML.utf8)),
+        ])])
+        let item = ClipboardHistoryItem(id: UUID(), payload: payload, capturedAt: .now,
+            sourceApplication: nil, isPinned: false, lastUsedAt: nil,
+            richTextColorLiteral: "#ABCDEF", richTextColorVerificationState: .verified)
+        var draft = ClipboardBackupRecord.History(item: item)
+        draft.allowsRichTextImport = true
+        draft.allowsPreferredRichTextImport = nil
+        let encodedPayload = PropertyListEncoder()
+        encodedPayload.outputFormat = .binary
+        let writer = try ClipboardBackupArchive.Writer(url: source.archive, password: password)
+        try writer.append(.init(table: .items, id: item.id, metadata: JSONEncoder().encode(draft),
+            payload: encodedPayload.encode(payload)))
+        try writer.finish(.init(scope: full, records: 1, history: 1, payloadBytes: Int64(payload.byteCount)))
+        try destination.history.save([item])
+
+        let preview = try destination.service.preview(url: source.archive, password: password)
+        try destination.service.commit(preview)
+        let key = SymmetricKey(data: try XCTUnwrap(destination.keyStore.currentKey))
+        let database = try ClipboardBackupDatabase(url: destination.url, key: key)
+        let merged = try XCTUnwrap(database.lookup(table: .items, id: item.id))
+        XCTAssertEqual(try merged.history.allowsRichTextImport, false)
+
+        _ = try destination.service.backUp(to: destination.archive, password: password, scope: full)
+        _ = try ClipboardBackupArchive.read(url: destination.archive, password: password) { record in
+            XCTAssertEqual(try record.history.allowsRichTextImport, false)
+            XCTAssertEqual(try record.history.allowsPreferredRichTextImport, true)
+            XCTAssertEqual(try PropertyListDecoder().decode(ClipboardHistoryPayload.self, from: record.payload), payload)
+        }
+    }
+
     func testConflictingIDsPreserveBothAndDuplicateSnippetBodiesRemainDistinct() throws {
         let source = try Fixture(), destination = try Fixture()
         let id = UUID()

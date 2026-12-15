@@ -2014,7 +2014,9 @@ final class ClipboardHistoryPlugin:
         if pasteFormat == .plainText {
             guard source != .snippet,
                   let item = controller.items.first(where: { $0.id == itemID }),
-                  ClipboardPlainTextConversion.isAvailable(for: item) else {
+                  ClipboardPlainTextConversion.isAvailable(for: item)
+                    || (item.allowsPlainTextRichImport == nil
+                        && ClipboardRichTextInterpretation.allowsPlainTextRichImport(snapshot.payload)) else {
                 return .rejected(localization.string(
                     "itemShortcut.plainTextUnavailable", defaultValue: "This item has no plain text to paste."
                 ))
