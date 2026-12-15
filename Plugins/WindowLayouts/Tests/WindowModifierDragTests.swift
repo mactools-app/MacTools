@@ -271,9 +271,10 @@ private final class RecordingWindowFrameIO: WindowFrameReading, WindowFrameWriti
         _ frame: CGRect,
         of window: AccessibilityWindowHandle,
         resize: Bool
-    ) async throws {
+    ) async throws -> WindowFrameWriteResult {
         writes.append(Write(frame: frame, window: window, resize: resize))
         onWrite()
+        return .success
     }
 }
 
