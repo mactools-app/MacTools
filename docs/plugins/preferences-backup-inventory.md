@@ -6,7 +6,7 @@ Run `python3 scripts/plugins/generate-preferences-backup-inventory.py` after cha
 Declarations describe supported field boundaries. Runtime availability and export/restore failures are reported separately.
 See [the backup contract](preferences-backup.md) for exclusions and recovery limits.
 
-localOnly: 2; none: 25; partial: 38; portable: 7.
+localOnly: 3; none: 25; partial: 38; portable: 7.
 
 | Plugin | ID | Coverage | Exclusion codes |
 | --- | --- | --- | --- |
@@ -53,6 +53,7 @@ localOnly: 2; none: 25; partial: 38; portable: 7.
 | [Lock Screen](../../Plugins/LockScreen) | `lock-screen` | none | — |
 | [Mac Settings](../../Plugins/MacSettings) | `mac-settings` | partial | device-state |
 | [Hide Menu Bar Icons](../../Plugins/MenuBarHidden) | `menu-bar-hidden` | partial | device-state |
+| [Menu Bar Mirror](../../Plugins/MenuBarMirror) | `menu-bar-mirror` | localOnly | device-state, permissions |
 | [Microphone Mute](../../Plugins/MicrophoneMute) | `microphone-mute` | none | — |
 | [Middle Click](../../Plugins/MiddleClick) | `middle-click` | portable | — |
 | [Mouse Enhancer](../../Plugins/MouseEnhancer) | `mouse-enhancer` | partial | device-state |

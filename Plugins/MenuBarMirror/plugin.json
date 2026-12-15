@@ -1,0 +1,255 @@
+{
+  "id": "menu-bar-mirror",
+  "displayName": "菜单栏镜像",
+  "summary": "在浮动面板中查看和操作菜单栏项目。",
+  "localizedMetadata": {
+    "ar": {
+      "displayName": "مرآة شريط القوائم",
+      "summary": "اعرض عناصر شريط القوائم واستخدمها في لوحة عائمة."
+    },
+    "de": {
+      "displayName": "Menüleistenspiegel",
+      "summary": "Menüleistenelemente in einem schwebenden Fenster anzeigen und bedienen."
+    },
+    "en": {
+      "displayName": "Menu Bar Mirror",
+      "summary": "View and use menu bar items in a floating panel."
+    },
+    "es": {
+      "displayName": "Espejo de la barra de menús",
+      "summary": "Consulta y usa los elementos de la barra de menús en un panel flotante."
+    },
+    "fr": {
+      "displayName": "Miroir de la barre des menus",
+      "summary": "Affichez et utilisez les éléments de la barre des menus dans un panneau flottant."
+    },
+    "ja": {
+      "displayName": "メニューバーミラー",
+      "summary": "フローティングパネルでメニューバー項目を表示して操作します。"
+    },
+    "ko": {
+      "displayName": "메뉴 막대 미러",
+      "summary": "플로팅 패널에서 메뉴 막대 항목을 보고 사용합니다."
+    },
+    "pt": {
+      "displayName": "Espelho da barra de menus",
+      "summary": "Veja e use itens da barra de menus em um painel flutuante."
+    },
+    "ru": {
+      "displayName": "Зеркало строки меню",
+      "summary": "Просматривайте и используйте элементы строки меню на плавающей панели."
+    },
+    "tr": {
+      "displayName": "Menü Çubuğu Aynası",
+      "summary": "Menü çubuğu öğelerini kayan panelde görüntüleyin ve kullanın."
+    },
+    "zh-Hans": {
+      "displayName": "菜单栏镜像",
+      "summary": "在浮动面板中查看和操作菜单栏项目。"
+    },
+    "zh-Hant": {
+      "displayName": "選單列鏡像",
+      "summary": "在浮動面板中查看和操作選單列項目。"
+    }
+  },
+  "version": "1.0.0",
+  "minHostVersion": "2.2.5",
+  "pluginKitVersion": 7,
+  "bundleRelativePath": "MenuBarMirror.bundle",
+  "factoryClass": "MenuBarMirrorPlugin.MenuBarMirrorPluginFactory",
+  "build": {
+    "project": "../../MacTools.xcodeproj",
+    "scheme": "MenuBarMirrorPlugin"
+  },
+  "capabilities": {
+    "panelItems": [
+      "row",
+      "widget"
+    ],
+    "settings": "form"
+  },
+  "permissions": [
+    "accessibility",
+    "screen-recording"
+  ],
+  "category": "productivity",
+  "productStrings": {
+    "display-name": "@displayName",
+    "summary": "@summary",
+    "setup.requirements.title": "@standardSetup.requirements.title",
+    "setup.requirements.description": "@standardSetup.requirements.description",
+    "toggle": "@localizable.toggle",
+    "edit": "@localizable.edit"
+  },
+  "presentation": {
+    "longDescription": "@productStrings.summary",
+    "examples": [
+      {
+        "id": "primary-use",
+        "text": "@productStrings.summary"
+      }
+    ],
+    "screenshots": [],
+    "documentationURL": "https://github.com/mactools-app/MacTools/blob/main/docs/plugins/menu-bar-mirror.md",
+    "supportURL": "https://github.com/mactools-app/MacTools/issues",
+    "publisher": "MacTools",
+    "license": "GPL-3.0-only"
+  },
+  "discovery": {
+    "keywords": [
+      "menu bar",
+      "mirror",
+      "status icons",
+      "floating panel"
+    ],
+    "localizedSynonyms": {
+      "ar": [
+        "مرآة شريط القوائم"
+      ],
+      "de": [
+        "Menüleistenspiegel"
+      ],
+      "en": [
+        "Menu Bar Mirror"
+      ],
+      "es": [
+        "Espejo de la barra de menús"
+      ],
+      "fr": [
+        "Miroir de la barre des menus"
+      ],
+      "ja": [
+        "メニューバーミラー"
+      ],
+      "ko": [
+        "메뉴 막대 미러"
+      ],
+      "pt": [
+        "Espelho da barra de menus"
+      ],
+      "ru": [
+        "Зеркало строки меню"
+      ],
+      "tr": [
+        "Menü Çubuğu Aynası"
+      ],
+      "zh-Hans": [
+        "菜单栏镜像"
+      ],
+      "zh-Hant": [
+        "選單列鏡像"
+      ]
+    },
+    "useCases": [
+      {
+        "id": "primary-use",
+        "title": "@productStrings.display-name"
+      }
+    ],
+    "goalCategories": [
+      "productivity"
+    ],
+    "relatedPluginIDs": [],
+    "alternativePluginIDs": [],
+    "localizedSynonymRefs": [
+      "@productStrings.toggle",
+      "@productStrings.edit"
+    ]
+  },
+  "requirements": {
+    "minimumMacOSVersion": "14.0",
+    "architectures": [
+      "arm64",
+      "x86_64"
+    ],
+    "hardware": [],
+    "applications": [],
+    "executables": [],
+    "permissionIDs": [
+      "accessibility",
+      "screen-recording"
+    ],
+    "setupComplexity": "guided",
+    "requiresRelaunch": false
+  },
+  "privacy": {
+    "dataObserved": [
+      "menu-bar-items",
+      "menu-bar-icon-images",
+      "running-applications",
+      "pointer-events"
+    ],
+    "dataPersisted": [
+      "plugin-configuration",
+      "menu-bar-item-layout"
+    ],
+    "retention": {
+      "policy": "user-controlled"
+    },
+    "networkUse": "none",
+    "networkDomains": [],
+    "allowsUserConfiguredDomains": false,
+    "telemetry": "none",
+    "processesSensitiveUserContent": true,
+    "diagnosticExportsContainUserData": false
+  },
+  "setup": {
+    "steps": [
+      {
+        "id": "review-requirements",
+        "title": "@productStrings.setup.requirements.title",
+        "description": "@productStrings.setup.requirements.description"
+      }
+    ],
+    "optionalSurfaces": []
+  },
+  "relationships": {
+    "relatedPluginIDs": [],
+    "includedPackIDs": [],
+    "suggestedRecipeIDs": [],
+    "supersedesPluginIDs": []
+  },
+  "actions": {
+    "providers": [
+      {
+        "id": "menu-bar-mirror",
+        "kind": "static",
+        "staticActions": [
+          {
+            "id": "toggle-panel",
+            "title": "@productStrings.toggle",
+            "description": "@productStrings.summary",
+            "keywords": [
+              "菜单栏镜像",
+              "Menu Bar Mirror",
+              "menu bar",
+              "status icons"
+            ],
+            "systemImage": "menubar.rectangle",
+            "parameters": [],
+            "permissionIDs": [
+              "accessibility",
+              "screen-recording"
+            ],
+            "risk": "safe",
+            "surfaces": [
+              "unified-search",
+              "global-shortcut",
+              "manual"
+            ],
+            "automaticEligible": false,
+            "externalInvocation": "unavailable"
+          }
+        ],
+        "dynamicTemplates": []
+      }
+    ]
+  },
+  "preferencesBackup": {
+    "status": "localOnly",
+    "exclusions": [
+      "device-state",
+      "permissions"
+    ]
+  }
+}

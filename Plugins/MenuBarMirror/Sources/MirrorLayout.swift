@@ -1,0 +1,230 @@
+import Foundation
+
+struct MirrorItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let pid: pid_t
+    let name: String
+    let frame: CGRect
+    var nameRank: Int?
+
+    var isActivity: Bool { id.contains("/live-activity-pill-") }
+}
+
+struct MirrorLayout: Codable, Equatable {
+    enum Style: String, Codable, CaseIterable { case row, grid, column }
+    enum Sort: String, Codable, CaseIterable { case original, name, manual }
+    enum Placement: String, Codable, CaseIterable { case center, pointer, last }
+
+    var style = Style.grid
+    var sort = Sort.original
+    var placement = Placement.center
+    var order: [String] = []
+    var hidden: Set<String> = []
+    var blendIcons: Bool?
+    var preferLocalMenus: Bool?
+    var hideOriginalPopup: Bool?
+    var pinned = false
+    var positions: [String: CGPoint] = [:]
+    var pinnedDisplay: String?
+    // An absent entry means fit to content, including layouts saved before resizing.
+    var sizes: [String: CGSize]?
+
+    static let minimumSize = CGSize(width: 198, height: 96)
+
+    func size(on screen: String, available: CGSize) -> CGSize? {
+        guard let size = sizes?[screen], size.width.isFinite, size.height.isFinite,
+              size.width > 0, size.height > 0 else { return nil }
+        return CGSize(width: min(available.width, max(Self.minimumSize.width, size.width)),
+                      height: min(available.height, max(Self.minimumSize.height, size.height)))
+    }
+
+    mutating func remember(_ size: CGSize?, on screen: String) {
+        var values = sizes ?? [:]
+        values[screen] = size
+        sizes = values.isEmpty ? nil : values
+    }
+
+    struct Insertion: Equatable {
+        let id: String
+        let after: Bool
+    }
+
+    struct DropTarget {
+        let insertion: Insertion
+        let gap: CGRect
+        let frames: [String: CGRect]
+
+        // Compare with the final gap, not whichever moving icon is under
+        // the pointer. Favor the same row when two gaps are close together.
+        func distance(to point: CGPoint) -> CGFloat {
+            hypot(gap.midX - point.x, 2 * (gap.midY - point.y))
+        }
+    }
+
+    // Compute the possible layouts once per gesture. A wide item can wrap
+    // the rest of the row, including the destination of the dragged icon.
+    static func targets(for id: String, in shown: [MirrorItem], viewport: CGSize,
+                        grid: ([MirrorItem]) -> Grid) -> [DropTarget] {
+        guard let start = shown.firstIndex(where: { $0.id == id }) else { return [] }
+        var others = shown
+        let item = others.remove(at: start)
+        let contentHeight = max(viewport.height, grid(shown).height)
+        return shown.indices.map { index in
+            var projected = others
+            projected.insert(item, at: index)
+            let frames = grid(projected).frames(in: viewport, fittingHeight: contentHeight)
+            let insertion = Insertion(id: shown[index].id, after: index > start)
+            return DropTarget(insertion: insertion, gap: frames[index],
+                              frames: Dictionary(zip(projected.map(\.id), frames), uniquingKeysWith: { first, _ in first }))
+        }
+    }
+
+    mutating func reorder(_ id: String, to insertion: Insertion, items: [MirrorItem]) {
+        let shown = sorted(items).filter { !hidden.contains($0.id) }.map(\.id)
+        guard let start = shown.firstIndex(of: id), let target = shown.firstIndex(of: insertion.id) else { return }
+        let slot = target + (insertion.after ? 1 : 0)
+        guard slot != start, slot != start + 1 else { return }
+        move(id, before: slot < shown.count ? shown[slot] : nil, hiding: false, items: items)
+    }
+
+    // AX names can contain a changing percentage or time. Preserve the
+    // displayed order, but refresh the accessible label with every scan.
+    func stabilizeNames(_ items: inout [MirrorItem], after previous: [MirrorItem]) {
+        guard sort == .name, !previous.isEmpty,
+              previous.elementsEqual(items, by: { $0.id == $1.id && $0.pid == $1.pid }) else { return }
+        if previous.first?.nameRank != nil {
+            for index in items.indices { items[index].nameRank = previous[index].nameRank }
+        } else if !previous.elementsEqual(items, by: { $0.name == $1.name }) {
+            let order = previous.indices.sorted {
+                previous[$0].name.localizedStandardCompare(previous[$1].name) == .orderedAscending
+            }
+            for (rank, index) in order.enumerated() { items[index].nameRank = rank }
+        }
+    }
+
+    func sorted(_ items: [MirrorItem]) -> [MirrorItem] {
+        switch sort {
+        case .original: return items
+        case .name:
+            if items.allSatisfy({ $0.nameRank != nil }) {
+                return items.sorted { ($0.nameRank ?? 0) < ($1.nameRank ?? 0) }
+            }
+            return items.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .manual:
+            let ranks = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+            return items.sorted { (ranks[$0.id] ?? .max) < (ranks[$1.id] ?? .max) }
+        }
+    }
+
+    // Keep the slots of temporarily absent apps. A drop between groups also changes visibility.
+    mutating func move(_ id: String, before target: String?, hiding: Bool, items: [MirrorItem]) {
+        guard items.contains(where: { $0.id == id }), target != id,
+              target == nil || items.contains(where: { $0.id == target }) else { return }
+        let active = sorted(items).map(\.id)
+        if sort != .manual { order = active }
+        let known = Set(order)
+        order += active.filter { !known.contains($0) }
+        order.removeAll { $0 == id }
+        order.insert(id, at: target.flatMap { order.firstIndex(of: $0) } ?? order.endIndex)
+        sort = .manual
+        if hiding { hidden.insert(id) } else { hidden.remove(id) }
+    }
+
+    struct Grid {
+        static let gap: CGFloat = 5
+        let widths: [CGFloat]
+        let rows: [Range<Int>]
+        let iconHeight: CGFloat
+        let menuWidth: CGFloat
+        let scrolls: Bool
+        var rowHeight: CGFloat { iconHeight + 10 }
+        var height: CGFloat { CGFloat(max(1, rows.count)) * (rowHeight + Self.gap) - Self.gap }
+
+        func inset(_ row: Range<Int>) -> CGFloat {
+            scrolls || row.lowerBound == 0 ? menuWidth : 0
+        }
+
+        func width(_ row: Range<Int>) -> CGFloat {
+            widths[row].reduce(0, +) + CGFloat(row.count - 1) * Self.gap + inset(row)
+        }
+
+        // Match the centered stacks. The actual buttons stay in place for
+        // hit testing and scrolling while their artwork moves between rows.
+        func frames(in viewport: CGSize, fittingHeight: CGFloat = .greatestFiniteMagnitude) -> [CGRect] {
+            var result: [CGRect] = []
+            let step = min(rowHeight + Self.gap, (fittingHeight + Self.gap) / CGFloat(max(1, rows.count)))
+            var y = max(0, (viewport.height - height) / 2)
+            for row in rows {
+                let rowWidth = width(row)
+                let scale = min(1, (viewport.width - inset(row)) / (rowWidth - inset(row)))
+                var x = max(0, (viewport.width - rowWidth) / 2)
+                for index in row {
+                    result.append(CGRect(x: x, y: y, width: widths[index] * scale, height: step - Self.gap))
+                    x += (widths[index] + Self.gap) * scale
+                }
+                y += step
+            }
+            return result
+        }
+    }
+
+    // Reserve only the first row's trailing end for Pin and More. If rows can scroll
+    // under the button, keep that narrow strip clear throughout the grid.
+    func grid(widths: [CGFloat], viewport: CGSize?, limit: CGFloat,
+              menuWidth: CGFloat = 0, maxHeight: CGFloat = .greatestFiniteMagnitude) -> Grid {
+        let width = viewport?.width ?? limit
+        let height = viewport?.height ?? maxHeight
+        func plan(_ iconHeight: CGFloat, scrolling: Bool = false) -> Grid {
+            let line = width - (scrolling ? menuWidth : 0)
+            let firstInset = scrolling ? 0 : menuWidth
+            let sizes = widths.enumerated().map { index, natural in
+                let scaled = ceil((natural - 8) * iconHeight / 28) + 8
+                return min(max(10, line - (index == 0 ? firstInset : 0)), scaled)
+            }
+            let rows = Self.rows(widths: sizes, maxWidth: style == .column ? 0 : line,
+                                 spacing: Grid.gap, firstInset: firstInset)
+            return Grid(widths: sizes, rows: rows, iconHeight: iconHeight, menuWidth: menuWidth, scrolls: scrolling)
+        }
+        let heights: [CGFloat] = viewport == nil ? [28] : [36, 34, 32, 30, 28, 26, 24]
+        for size in heights {
+            let candidate = plan(size)
+            if candidate.height <= height { return candidate }
+        }
+        return plan(viewport == nil ? 28 : 24, scrolling: true)
+    }
+
+    static func rows(widths: [CGFloat], maxWidth: CGFloat, spacing: CGFloat,
+                     firstInset: CGFloat = 0) -> [Range<Int>] {
+        var result: [Range<Int>] = []
+        var start = 0
+        var used = firstInset
+        for (index, width) in widths.enumerated() {
+            if index > start, used + spacing + width > maxWidth {
+                result.append(start..<index)
+                start = index
+                used = 0
+            }
+            used += (index == start ? 0 : spacing) + width
+        }
+        if start < widths.count { result.append(start..<widths.count) }
+        return result
+    }
+
+    // An item can be an entire status strip. Keep its natural aspect ratio even if it needs its own row.
+    func lineLimit(available: CGFloat, widest: CGFloat) -> CGFloat {
+        switch style {
+        case .row: available
+        case .grid: min(available, max(410, widest))
+        case .column: min(available, widest)
+        }
+    }
+
+    static func position(_ desired: CGPoint, size: CGSize, in area: CGRect, snap: CGFloat = 0) -> CGPoint {
+        func coordinate(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
+            if !value.isFinite || value <= low + snap || high < low { return low }
+            return value >= high - snap ? high : value
+        }
+        return CGPoint(x: coordinate(desired.x, area.minX, area.maxX - size.width),
+                       y: coordinate(desired.y, area.minY, area.maxY - size.height))
+    }
+}
