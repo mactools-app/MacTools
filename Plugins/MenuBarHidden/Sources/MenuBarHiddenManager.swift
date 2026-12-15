@@ -49,8 +49,7 @@ final class MenuBarHiddenManager: ObservableObject {
     }
 
     private var isActive = false
-    private var settingsVisible = false
-    private var hiddenIconsPanelVisible = false
+    private(set) var visibleSurfaces: Set<MenuBarHiddenIconSurface> = []
     private var isDraggingMenuBarItem = false
     private var currentDragTarget: MenuBarHiddenMenuBarDragTarget = .unknown
     private var isRecoveringControlItemOrder = false
@@ -163,9 +162,11 @@ final class MenuBarHiddenManager: ObservableObject {
         recoverControlItemOrderIfNeeded(sessionID: nil)
         scheduleStoredLayoutRestoreIfNeeded(delay: .milliseconds(700))
         scheduleAlwaysHiddenItemsRestoreIfNeeded(delay: .milliseconds(600))
+        refreshIconsIfUIVisible()
     }
 
     func deactivate() {
+        visibleSurfaces.removeAll()
         guard isActive else { return }
         isActive = false
         moveTask?.cancel(); moveTask = nil
@@ -268,8 +269,18 @@ final class MenuBarHiddenManager: ObservableObject {
         refreshIconsIfUIVisible()
     }
 
-    func setSettingsVisible(_ visible: Bool) {
-        settingsVisible = visible
+    func setVisible(_ surface: MenuBarHiddenIconSurface, _ visible: Bool) {
+        if visible {
+            visibleSurfaces.insert(surface)
+            // Before host activation, refresh(reason:) cannot run yet.
+            if !isActive { refreshPermissions() }
+        } else {
+            visibleSurfaces.remove(surface)
+        }
+        guard surface == .settings else {
+            if visible { refresh(reason: .hiddenIconsPanelAppeared) }
+            return
+        }
         settingsSettleRefreshTask?.cancel()
         settingsSettleRefreshTask = nil
         if visible {
@@ -286,11 +297,6 @@ final class MenuBarHiddenManager: ObservableObject {
                 }
             }
         }
-    }
-
-    func setHiddenIconsPanelVisible(_ visible: Bool) {
-        hiddenIconsPanelVisible = visible
-        if visible { refresh(reason: .hiddenIconsPanelAppeared) }
     }
 
     func setDraggingMenuBarItem(_ dragging: Bool, startLocation: NSPoint?) {
@@ -496,12 +502,8 @@ final class MenuBarHiddenManager: ObservableObject {
     }
 
     private func refreshIconsIfUIVisible() {
-        guard settingsVisible || hiddenIconsPanelVisible else { return }
-        guard permissions.canManageItems else { return }
-        iconCache.refresh(
-            groups: [snapshot.visibleItems, snapshot.hiddenItems, snapshot.alwaysHiddenItems],
-            displayID: currentDisplayID
-        )
+        guard !visibleSurfaces.isEmpty, permissions.canManageItems else { return }
+        iconCache.refresh(snapshot: snapshot, surfaces: visibleSurfaces, displayID: currentDisplayID)
     }
 
     private func excludedControlWindowIDs() -> Set<CGWindowID> {

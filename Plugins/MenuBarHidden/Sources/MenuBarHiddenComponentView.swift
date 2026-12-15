@@ -450,11 +450,7 @@ private final class MenuBarHiddenComponentIconNSView: NSView {
 
     private func configureCancellables() {
         cancellables.removeAll()
-        let tag = item.tag
-        iconCache.$images
-            .map { [weak iconCache] _ in iconCache?.image(for: tag) }
-            .removeDuplicates(by: MenuBarHiddenIconCache.CapturedImage.isVisuallyEqual)
-            .receive(on: DispatchQueue.main)
+        iconCache.imagePublisher(for: item.tag)
             .sink { [weak self] image in
                 self?.cachedImage = image
             }

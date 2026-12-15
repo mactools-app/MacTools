@@ -365,6 +365,10 @@ enum MenuBarHiddenRunningApplicationPolicy {
 
 // MARK: - Snapshot
 
+enum MenuBarHiddenIconSurface {
+    case settings, widget, popup
+}
+
 struct MenuBarHiddenSnapshot: Equatable {
     var visibleItems: [MenuBarItem]
     var hiddenItems: [MenuBarItem]
@@ -380,6 +384,13 @@ struct MenuBarHiddenSnapshot: Equatable {
 
     var hiddenCount: Int { hiddenItems.count }
     var allItems: [MenuBarItem] { visibleItems + hiddenItems + alwaysHiddenItems }
+
+    func iconGroups(for surfaces: Set<MenuBarHiddenIconSurface>) -> [[MenuBarItem]] {
+        guard permissions.canManageItems else { return [] }
+        if surfaces.contains(.settings) { return [visibleItems, hiddenItems, alwaysHiddenItems] }
+        if surfaces.contains(.widget) { return [hiddenItems, alwaysHiddenItems] }
+        return surfaces.contains(.popup) ? [hiddenItems] : []
+    }
 }
 
 enum MenuBarHiddenAlwaysHiddenRestorePolicy {

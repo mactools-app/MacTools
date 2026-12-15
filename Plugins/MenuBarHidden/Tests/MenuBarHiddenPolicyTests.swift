@@ -22,6 +22,24 @@ final class MenuBarHiddenPolicyTests: XCTestCase {
         XCTAssertEqual(snapshot.allItems.map(\.tag), [visible.tag, hidden.tag])
     }
 
+    func testIconCaptureFollowsVisibleSurfacesAndPermissionChanges() {
+        let rect = CGRect(x: 10, y: 0, width: 20, height: 20)
+        let visible = makeItem(pid: 41, title: "Visible", bounds: rect)
+        let hidden = makeItem(pid: 42, title: "Hidden", bounds: rect)
+        let always = makeItem(pid: 43, title: "Always", bounds: rect)
+        var snapshot = MenuBarHiddenSnapshot(
+            visibleItems: [visible], hiddenItems: [hidden], alwaysHiddenItems: [always],
+            permissions: .init(hasAccessibility: true, hasScreenRecording: true)
+        )
+        XCTAssertTrue(snapshot.iconGroups(for: []).isEmpty)
+        XCTAssertEqual(snapshot.iconGroups(for: [.popup]), [[hidden]])
+        XCTAssertEqual(snapshot.iconGroups(for: [.widget]), [[hidden], [always]])
+        XCTAssertEqual(snapshot.iconGroups(for: [.widget, .popup]), [[hidden], [always]])
+        XCTAssertEqual(snapshot.iconGroups(for: [.settings, .widget]), [[visible], [hidden], [always]])
+        snapshot.permissions = .init(hasAccessibility: true, hasScreenRecording: false)
+        XCTAssertTrue(snapshot.iconGroups(for: [.settings]).isEmpty)
+    }
+
     func testLayoutPolicyKeepsHostIconVisible() {
         let dividerBounds = CGRect(x: 100, y: 0, width: 10, height: 20)
         let host = makeItem(

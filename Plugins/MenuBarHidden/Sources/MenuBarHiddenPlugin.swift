@@ -139,7 +139,6 @@ final class MenuBarHiddenPlugin: MacToolsPlugin, PluginActionProviding, MenuBarH
             NotificationCenter.default.removeObserver(launchObserver)
             self.launchObserver = nil
         }
-        controller.setHiddenIconsPanelVisible(false)
         controller.deactivate()
     }
 
@@ -148,8 +147,7 @@ final class MenuBarHiddenPlugin: MacToolsPlugin, PluginActionProviding, MenuBarH
             return
         }
 
-        controller.setHiddenIconsPanelVisible(true)
-        controller.refreshPermissions()
+        controller.setVisible(.widget, true)
     }
 
     func panelItemDidBecomeHidden(_ surface: String) {
@@ -157,7 +155,7 @@ final class MenuBarHiddenPlugin: MacToolsPlugin, PluginActionProviding, MenuBarH
             return
         }
 
-        controller.setHiddenIconsPanelVisible(false)
+        controller.setVisible(.widget, false)
     }
 
     private func activateAfterHostStatusItem() {
@@ -330,7 +328,7 @@ final class MenuBarHiddenPlugin: MacToolsPlugin, PluginActionProviding, MenuBarH
             }
         ])
         .onVisibilityChange { [controller] isVisible in
-            controller.setSettingsVisible(isVisible)
+            controller.setVisible(.settings, isVisible)
         }
     }
 
