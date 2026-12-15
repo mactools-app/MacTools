@@ -9,17 +9,10 @@ enum SelectedTextCaptureStrategyID: String, Equatable, Sendable {
     case simulatedCopy
 }
 
-// Only the identity crosses tasks. Never use the retained AX reference for attribute reads.
-struct SelectionFocus: Equatable, @unchecked Sendable {
-    private let element: AXUIElement
-
-    init(_ element: AXUIElement) {
-        self.element = element
-    }
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        CFEqual(lhs.element, rhs.element)
-    }
+// Only compare the AX handle across tasks. Never read attributes from a retained handle.
+enum SelectionFocus: Equatable, @unchecked Sendable {
+    case element(AXUIElement)
+    case unavailable
 }
 
 struct SelectedTextCaptureContext: Sendable {

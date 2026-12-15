@@ -31,7 +31,7 @@ final class SelectedTextCapturePipelineTests: XCTestCase {
     }
 
     func testCopyFallbackReceivesTheOriginalFocusAfterAnUnavailableStrategy() async {
-        let focus = SelectionFocus(AXUIElementCreateApplication(getpid()))
+        let focus = SelectionFocus.element(AXUIElementCreateApplication(getpid()))
         var unreadable = SelectedTextCaptureResult.missing
         unreadable.fallbackFocus = focus
         let pipeline = SelectedTextCapturePipeline(strategies: [
