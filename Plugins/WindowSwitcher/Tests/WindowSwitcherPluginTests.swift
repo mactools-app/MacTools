@@ -454,6 +454,28 @@ final class WindowSwitcherPluginTests: XCTestCase {
         XCTAssertEqual(result.bindingState.automatic["bundle:com.apple.finder"], "j")
     }
 
+    func testPendingManualShortcutDoesNotDisplaceAnotherAppsAutomaticKey() throws {
+        var first = makeEntry(index: 0, appName: "First")
+        first.windowNumber = 7
+        var finch = makeEntry(index: 1, appName: "Finch")
+        finch.windowNumber = 8
+        let storage = WindowSwitcherMemoryStorage()
+        let store = WindowSwitcherStore(storage: storage, processIsRunning: { _ in true })
+        let initial = store.assignShortcuts(to: [first])
+        let automatic = try XCTUnwrap(initial.first?.shortcutToken)
+        guard case .updated = store.setManualShortcut("x", for: first.id, in: initial) else {
+            return XCTFail("Expected a manual override")
+        }
+        XCTAssertEqual(store.assignShortcuts(to: [first, finch]).last?.shortcutToken, automatic)
+
+        var pending = first
+        pending.isAwaitingWindowConfirmation = true
+        let shown = store.assignShortcuts(to: [finch], catalogEntries: [pending, finch])
+        XCTAssertEqual(shown.first?.shortcutToken, automatic)
+        let reloaded = WindowSwitcherStore(storage: storage, processIsRunning: { _ in true })
+        XCTAssertEqual(reloaded.assignShortcuts(to: [first, finch]).map(\.shortcutToken), ["x", automatic])
+    }
+
     func testManualShortcutRejectsConflictWithRunningEntry() {
         let store = WindowSwitcherStore(storage: WindowSwitcherMemoryStorage())
         let entries = store.assignShortcuts(to: [

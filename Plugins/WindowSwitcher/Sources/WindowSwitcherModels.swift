@@ -721,7 +721,11 @@ enum WindowSwitcherShortcutAssignment {
         let activeIdentities = Set(targets.map(\.identity))
         let pendingIdentities = Set(identities(for: (catalogEntries ?? []).filter(\.isAwaitingWindowConfirmation)))
             .subtracting(activeIdentities)
-        let pendingTokens = Set(pendingIdentities.compactMap { resolvedBindingState.automatic[$0].flatMap(normalizedShortcutToken) })
+        let pendingTokens = Set(pendingIdentities.compactMap { identity -> String? in
+            if let manual = resolvedBindingState.manual[identity].flatMap(normalizedManualToken),
+               !reservedTokens.contains(manual) { return manual }
+            return resolvedBindingState.automatic[identity].flatMap(normalizedShortcutToken)
+        })
         let reservedManualTokens = Set<String>(resolvedBindingState.manual.compactMap { identity, rawToken in
             guard !isUnresolvedLegacyIdentity(identity, activeIdentities: activeIdentities) else {
                 return nil

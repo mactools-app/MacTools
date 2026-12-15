@@ -219,6 +219,28 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
         XCTAssertEqual(session.entries.compactMap(\.windowNumber), [6, 8])
     }
 
+    func testRepeatedAXOmissionDoesNotHideAConfirmedFallbackAgain() throws {
+        let original = catalogRow("original", owner: 42, number: 7, elementPID: 201)
+        let sibling = catalogRow("sibling", owner: 42, number: 8, elementPID: 202)
+        let records = [visibleRecord(7, owner: 42), visibleRecord(8, owner: 42)]
+        let start = ContinuousClock.now
+        var publication = WindowSwitcherPublishedWindows()
+        publication.update(snapshots: [42: [original, sibling]], records: records,
+                           recordsAreFresh: true, recordsStartedAt: start)
+
+        func publish(capture: Int, omission: Int) throws -> WindowSwitcherAppEntry {
+            publication.update(snapshots: [42: [sibling]], records: records, recordsAreFresh: true,
+                completeWindowLists: [42: .init(startedAt: start + .milliseconds(omission), windowNumbers: [8])],
+                recordsStartedAt: start + .milliseconds(capture))
+            return try XCTUnwrap(publication.entries.first { $0.id == original.id })
+        }
+
+        XCTAssertTrue(try publish(capture: 0, omission: 10).isAwaitingWindowConfirmation)
+        XCTAssertFalse(try publish(capture: 20, omission: 30).isAwaitingWindowConfirmation)
+        XCTAssertFalse(try publish(capture: 20, omission: 30).isAwaitingWindowConfirmation)
+        XCTAssertFalse(try publish(capture: 40, omission: 50).isAwaitingWindowConfirmation)
+    }
+
     func testFullScreenTransitionKeepsSelectionUntilTheSameWindowReturns() {
         let original = catalogRow("original", owner: 42, number: 7, elementPID: 201)
         let sibling = catalogRow("sibling", owner: 42, number: 8, elementPID: 202)

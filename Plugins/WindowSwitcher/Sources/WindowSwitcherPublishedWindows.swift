@@ -108,13 +108,12 @@ struct WindowSwitcherPublishedWindows {
                     if recordsAreFresh, recordsStartedAt.map({ $0 >= omittedAt }) == true, placementIsKnown {
                         window?.awaitingConfirmationSince = nil
                     }
-                } else if let completeList, let recordsStartedAt, completeList.startedAt > recordsStartedAt,
+                } else if priorAX != nil, let completeList, let recordsStartedAt, completeList.startedAt > recordsStartedAt,
                           confirmedAXWindowNumbers[pid]?.contains(number) == true,
                           record.isOnActiveSpace != false, record.isOnScreen ?? (record.isOnActiveSpace == true) {
-                    // The complete AX list omitted a previously known window
-                    // still shown on the active Space by an older capture.
-                    window = RetainedWindow(awaitingConfirmationSince: completeList.startedAt,
-                                            previousAX: window?.previousAX ?? previousAX[number]?.windowElement)
+                    // Only losing a live AX row starts a wait. Repeated omissions
+                    // must leave a WindowServer-confirmed fallback available.
+                    window?.awaitingConfirmationSince = completeList.startedAt
                 }
                 retained[number] = window
                 if window?.awaitingConfirmationSince != nil { unconfirmed.insert(number) }
