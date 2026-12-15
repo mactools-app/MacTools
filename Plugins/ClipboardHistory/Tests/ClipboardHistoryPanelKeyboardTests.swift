@@ -319,6 +319,160 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         XCTAssertTrue(model.hasMoreResults)
     }
 
+    func testSearchUsesMeasuredGapsAndRestartsAfterPause() {
+        var timing = ClipboardSearchTiming()
+        let start = ContinuousClock.now
+        XCTAssertEqual(timing.delay(at: start), .zero)
+        XCTAssertEqual(timing.delay(at: start + .milliseconds(35)), .milliseconds(45))
+        XCTAssertEqual(timing.delay(at: start + .milliseconds(155)), .zero)
+        XCTAssertEqual(timing.delay(at: start + .milliseconds(270)), .milliseconds(120))
+    }
+
+    func testPrefixResultDoesNotOverrideSelectionForCompletedQuery() async {
+        let now = Date()
+        let newer = item(text: "MT88", pinned: false, capturedAt: now, lastUsedAt: nil)
+        let older = item(text: "88 bottles", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [newer, older])
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, newer.id)
+
+        model.query = "8"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, older.id)
+        model.query = "88"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, newer.id)
+
+        model.moveSelection(by: 1)
+        model.query = "8"
+        await model.waitForSearchForTesting()
+        model.query = "88"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, older.id)
+    }
+
+    func testRefreshDuringTypingKeepsTheCompletedQuerySelection() async {
+        let now = Date()
+        let first = item(text: "MT88", pinned: false, capturedAt: now, lastUsedAt: nil)
+        let second = item(text: "88 bottles", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        var note = item(text: "Notes", pinned: false, capturedAt: now.addingTimeInterval(-120), lastUsedAt: nil)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [first, second, note])
+        await model.waitForSearchForTesting()
+        model.query = "8"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+
+        model.query = "88"
+        note.setSavedMetadata(.init(title: "New note", savedAt: now))
+        model.updateItems([first, second, note], changedIDs: [note.id])
+        await model.waitForSearchForTesting()
+        XCTAssertTrue(model.canPasteCurrentResults)
+        XCTAssertEqual(model.selectedItemID, first.id)
+    }
+
+    func testNewQueryKeepsTheHighlightThroughAnEmptyPrefix() async {
+        let now = Date()
+        let first = item(text: "MT88", pinned: false, capturedAt: now, lastUsedAt: nil)
+        let second = item(text: "AB88", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        let notes = item(text: "Notes", pinned: false, capturedAt: now.addingTimeInterval(-120), lastUsedAt: nil)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [first, second, notes])
+        await model.waitForSearchForTesting()
+        model.query = "AB"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+        model.query = "88"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+
+        model.query = ""
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+
+        // An earlier manual choice outside the results must not mask the matching highlight.
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.selectedItemID, notes.id)
+        model.query = "AB"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+        model.query = "8"
+        await model.waitForSearchForTesting()
+        XCTAssertTrue(model.visibleItems.isEmpty)
+        model.selectedItemID = nil
+        model.query = "88"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, second.id)
+    }
+
+    func testCorrectingOrClearingSearchRestoresTheChosenClip() async {
+        let now = Date()
+        let plan = item(text: "Project Plan", pinned: false, capturedAt: now, lastUsedAt: nil)
+        let brief = item(text: "Project Brief", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        let notes = item(text: "Notes", pinned: false, capturedAt: now.addingTimeInterval(-120), lastUsedAt: nil)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [plan, brief, notes])
+        await model.waitForSearchForTesting()
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.selectedItemID, brief.id)
+
+        model.query = "n"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, notes.id)
+        model.query = ""
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, brief.id)
+
+        model.query = "pro"
+        await model.waitForSearchForTesting()
+        model.query = "prox"
+        await model.waitForSearchForTesting()
+        XCTAssertNil(model.selectedItemID)
+        model.query = "pro"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, brief.id)
+    }
+
+    func testRefiningSearchKeepsTheHighlightWhenAnotherClipStartsMatching() async {
+        let now = Date()
+        let notes = item(text: "Notes", pinned: false, capturedAt: now, lastUsedAt: nil)
+        let apricot = item(text: "Apricot", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        let brief = item(text: "Project Brief", pinned: false, capturedAt: now.addingTimeInterval(-120), lastUsedAt: nil)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [notes, apricot, brief])
+        await model.waitForSearchForTesting()
+        model.query = "p"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, brief.id)
+
+        model.query = "pr"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.visibleItems.first?.id, apricot.id)
+        XCTAssertEqual(model.selectedItemID, brief.id)
+    }
+
+    func testClearingFilterKeepsTheMatchingClipAsTheActionTarget() async {
+        let now = Date()
+        let plan = item(text: "Project Plan", pinned: false, capturedAt: now, lastUsedAt: nil)
+        var brief = item(text: "Project Brief", pinned: false, capturedAt: now.addingTimeInterval(-60), lastUsedAt: nil)
+        brief.setSavedMetadata(.init(title: "Brief", savedAt: now.addingTimeInterval(-30)))
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: [plan, brief])
+        model.query = "pro"
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, plan.id)
+
+        model.applyFilter(.savedOnly(true))
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.selectedItemID, brief.id)
+        model.query = "project"
+        model.applyFilter(.clear)
+        await model.waitForSearchForTesting()
+        XCTAssertEqual(model.actionItemIDs, [brief.id])
+        XCTAssertEqual(model.requestedScrollItemID, brief.id)
+    }
+
     func testLatestDebouncedQueryWins() async {
         let foo = item(text: "foo", pinned: false)
         let bar = item(text: "bar", pinned: false)
@@ -326,10 +480,13 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         model.prepareForPresentation(items: [foo, bar])
         await model.waitForSearchForTesting()
 
-        model.query = "foo"
+        model.query = "b"
+        model.query = "ba"
         model.query = "bar"
+        XCTAssertFalse(model.canPasteCurrentResults)
         await model.waitForSearchForTesting()
 
+        XCTAssertTrue(model.canPasteCurrentResults)
         XCTAssertEqual(model.visibleItems.map(\.id), [bar.id])
     }
 

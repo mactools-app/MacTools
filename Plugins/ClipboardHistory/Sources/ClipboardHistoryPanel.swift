@@ -869,6 +869,26 @@ struct ClipboardHistoryPreviousApplicationState<Application> {
     }
 }
 
+struct ClipboardSearchTiming {
+    private static let pause: Duration = .milliseconds(120)
+    private var lastEdit: ContinuousClock.Instant?
+    private var estimatedGap: Duration?
+
+    mutating func delay(at now: ContinuousClock.Instant = .now) -> Duration {
+        defer { lastEdit = now }
+        guard let lastEdit else { return .zero }
+        let gap = lastEdit.duration(to: now)
+        guard gap < Self.pause else {
+            estimatedGap = nil
+            return .zero
+        }
+        // Smooth changes in typing speed without storing a history of keystrokes.
+        let prediction = estimatedGap.map { ($0 + gap) / 2 } ?? gap
+        estimatedGap = prediction
+        return min(Self.pause, prediction + .milliseconds(10))
+    }
+}
+
 @MainActor
 final class ClipboardHistoryPanelModel: ObservableObject {
     struct RuntimeStatus: Equatable {
@@ -890,17 +910,33 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     }
 
     nonisolated static let resultPageSize = 50
-    nonisolated static let searchDebounceNanoseconds: UInt64 = 120_000_000
+    private var searchTiming = ClipboardSearchTiming()
     nonisolated static let maximumMultiSelectionItemCount = ClipboardSequentialPasteSession.maximumItemCount
 
     @Published var query = "" {
         didSet {
             guard query != oldValue else { return }
+            hasPendingQueryEdit = !isPreparingPresentation
+            if oldValue.isEmpty || !query.hasPrefix(oldValue) {
+                prefixSelection = query.isEmpty ? nil : selectedItemID
+            }
             requestedScrollItemID = nil
             visibleResultLimit = Self.resultPageSize
+            if oldValue.isEmpty || query.isEmpty || isBulkEdit(replacing: oldValue) {
+                searchTiming = ClipboardSearchTiming()
+            }
             scheduleSearch(debounced: true)
         }
     }
+
+    private func isBulkEdit(replacing previous: String) -> Bool {
+        // The shared search field supplies a string binding, including menu pastes.
+        if let event = NSApp?.currentEvent {
+            if event.type != .keyDown || event.modifierFlags.contains(.command) { return true }
+        }
+        return abs(query.utf16.count - previous.utf16.count) > 1
+    }
+
     @Published var mode: ClipboardPanelMode = .all {
         didSet {
             guard mode != oldValue, !isApplyingFilterState else { return }
@@ -945,6 +981,9 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     var canPasteCurrentResults: Bool { !isSearching && !isPreparingPresentation }
 
     @Published var selectedItemID: UUID?
+    private var userSelection: UUID?
+    private var prefixSelection: UUID?
+    private var hasPendingQueryEdit = false
     @Published var isMultiSelectionEnabled = false
     @Published private(set) var selectedItemIDs: [UUID] = []
     @Published private(set) var selectionLimitReachedRevision: UInt = 0
@@ -1274,6 +1313,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         searchProgressTask?.cancel()
         searchGeneration &+= 1
         isPreparingPresentation = true
+        userSelection = nil
         if let historyRevision, let savedRevision, let page = initialPage,
            page.historyRevision == historyRevision,
            page.savedRevision == savedRevision, page.mode == .all {
@@ -1404,6 +1444,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         searchProgressTask?.cancel()
         searchGeneration &+= 1
         isPreparingPresentation = true
+        userSelection = nil
         applyFilterState(openingFilters)
         isSearching = true
         showsSearchProgress = false
@@ -1656,6 +1697,9 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         if next != filters {
             pendingSnippetRevealID = nil
             let focusedItemID = selectedItemID
+            // The filter now owns the scroll and action target, even during a pending edit.
+            hasPendingQueryEdit = false
+            prefixSelection = nil
             applyFilterState(next)
             requestedScrollItemID = focusedItemID
             visibleResultLimit = Self.resultPageSize
@@ -1721,7 +1765,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
         visibleResultLimit = Self.resultPageSize
         setMultiSelectionEnabled(false)
-        selectedItemID = id
+        selectItem(id)
         requestedScrollItemID = id
         isPreparingPresentation = false
         scheduleSearch(debounced: false)
@@ -1941,7 +1985,12 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         let nextIndex = wraps
             ? Self.wrappedIndex(proposedIndex, count: visibleItems.count)
             : min(max(proposedIndex, 0), visibleItems.count - 1)
-        selectedItemID = visibleItems[nextIndex].id
+        selectItem(visibleItems[nextIndex].id)
+    }
+
+    func selectItem(_ id: UUID) {
+        userSelection = id
+        selectedItemID = id
     }
 
     nonisolated static func wrappedIndex(_ proposedIndex: Int, count: Int) -> Int {
@@ -2127,8 +2176,24 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         )
     }
 
+    private func reconcileSearchSelection() {
+        func visible(_ id: UUID?) -> UUID? {
+            guard let id, visibleItems.contains(where: { $0.id == id }) else { return nil }
+            return id
+        }
+
+        // A refresh can restart a pending edit. Once it finishes, later refreshes
+        // and filter changes should keep the current highlight whenever possible.
+        let preferred = hasPendingQueryEdit ? (visible(userSelection) ?? visible(prefixSelection)) : nil
+        hasPendingQueryEdit = false
+        let target = preferred ?? visible(selectedItemID) ?? visibleItems.first?.id
+        if selectedItemID != target { selectedItemID = target }
+        if query.isEmpty, userSelection != selectedItemID { userSelection = nil }
+    }
+
     private func scheduleSearch(debounced: Bool, cachesInitialPage: Bool = false) {
         guard !isPreparingPresentation else { return }
+        let delay = debounced ? searchTiming.delay() : .zero
         if query.isEmpty, contentFilter == .all, semanticFilter == .any, !savedOnly,
            let index = presentationIndex {
             searchGeneration &+= 1
@@ -2151,9 +2216,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
             if isSearching { isSearching = false }
             if showsSearchProgress { showsSearchProgress = false }
             refreshInitialPage()
-            if selectedItemID == nil || !visibleItems.contains(where: { $0.id == selectedItemID }) {
-                selectedItemID = visibleItems.first?.id
-            }
+            reconcileSearchSelection()
             return
         }
         searchGeneration &+= 1
@@ -2179,9 +2242,9 @@ final class ClipboardHistoryPanelModel: ObservableObject {
         }
 
         searchTask = Task { [weak self] in
-            if debounced {
+            if delay > .zero {
                 do {
-                    try await Task.sleep(nanoseconds: Self.searchDebounceNanoseconds)
+                    try await Task.sleep(for: delay)
                 } catch {
                     return
                 }
@@ -2276,9 +2339,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
                     semanticFilters: availableSemanticFilters, filterFamilies: availableFilterFamilies
                 )
             }
-            if selectedItemID == nil || !visibleItems.contains(where: { $0.id == selectedItemID }) {
-                selectedItemID = visibleItems.first?.id
-            }
+            reconcileSearchSelection()
         }
     }
 
@@ -4616,7 +4677,7 @@ struct ClipboardHistoryPanelView: View {
                         model.revealCreatedSnippet(id: saved.id, savedItems: savedLibraryController.items)
                     } else {
                         model.updateSavedItems(savedLibraryController.items)
-                        model.selectedItemID = saved.id
+                        model.selectItem(saved.id)
                     }
                     snippetEditorDraft = nil
                     return true
@@ -5185,7 +5246,7 @@ struct ClipboardHistoryPanelView: View {
                         atX: value.location.x,
                         isMultiSelectionEnabled: model.isMultiSelectionEnabled
                     ) else { return }
-                    model.selectedItemID = item.id
+                    model.selectItem(item.id)
                 }
         )
         .simultaneousGesture(
@@ -5245,7 +5306,7 @@ struct ClipboardHistoryPanelView: View {
             (model.isMultiSelectionEnabled ? isMarked : isSelected) ? .isSelected : []
         )
         .accessibilityAction {
-            model.selectedItemID = item.id
+            model.selectItem(item.id)
         }
         .accessibilityActions {
             if model.isMultiSelectionEnabled {
