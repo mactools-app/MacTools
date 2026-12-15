@@ -270,6 +270,19 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
 
         var navigated = session
         navigated.advance(1)
+
+        // AX omits the window again while the capture confirming its new Space is in flight.
+        let repeatedList = WindowSwitcherPublishedWindows.CompleteWindowList(
+            startedAt: start + .milliseconds(4), windowNumbers: [8])
+        publication.update(snapshots: [42: [sibling]], records: [inTransit, visible[1]], recordsAreFresh: true,
+                           completeWindowLists: [42: repeatedList], recordsStartedAt: start + .milliseconds(2))
+        var moved = inTransit
+        moved.hasSpace = true
+        moved.isOnActiveSpace = false
+        publication.update(snapshots: [42: [sibling]], records: [moved, visible[1]], recordsAreFresh: true,
+                           completeWindowLists: [42: repeatedList], recordsStartedAt: start + .milliseconds(3))
+        XCTAssertEqual(publication.entries.first { $0.id == original.id }?.isAwaitingWindowConfirmation, false)
+
         let returned = catalogRow("new-worker-id", owner: 42, number: 7, elementPID: 201)
         publication.update(snapshots: [42: [returned, sibling]], records: visible, recordsAreFresh: true)
         session.reconcile(publication.entries)

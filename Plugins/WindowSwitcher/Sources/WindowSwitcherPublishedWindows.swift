@@ -120,9 +120,11 @@ struct WindowSwitcherPublishedWindows {
                     window?.awaitingConfirmationSince = nil
                 } else if let completeList, window?.previousAX != nil, record.hasSpace == false,
                           record.isOnScreen == nil, record.isOnActiveSpace == nil {
-                    // During a full-screen transition AX can omit a window while
-                    // WindowServer still lists its number between Spaces.
-                    window?.awaitingConfirmationSince = completeList.startedAt
+                    // While the window is between Spaces, repeated AX omissions must
+                    // not invalidate a capture in flight. An empty list can mean closure.
+                    if window?.awaitingConfirmationSince == nil || completeList.windowServerNumbersAtEmptyRead != nil {
+                        window?.awaitingConfirmationSince = completeList.firstOmissions[number] ?? completeList.startedAt
+                    }
                 } else if let omittedAt = window?.awaitingConfirmationSince {
                     let placementIsKnown = record.isOnScreen == true || record.hasSpace != nil || record.isOnActiveSpace != nil
                     if recordsAreFresh, recordsStartedAt.map({ $0 >= omittedAt }) == true, placementIsKnown {
