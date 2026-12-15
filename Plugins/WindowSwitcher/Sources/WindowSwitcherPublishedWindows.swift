@@ -48,6 +48,19 @@ struct WindowSwitcherPublishedWindows {
         return retainedWindows[entry.processIdentifier]?[number]?.previousAX
     }
 
+    func needsSpaceConfirmation(in recordsByHost: [pid_t: [WindowSwitcherWindowRecord]],
+                                capturedAt: ContinuousClock.Instant) -> Bool {
+        // A window can move directly to another Space. Only recheck a pending
+        // window if this capture started too early to confirm its new placement.
+        retainedWindows.contains { pid, windows in
+            recordsByHost[pid, default: []].contains { record in
+                guard record.isOnActiveSpace == false,
+                      let omittedAt = windows[record.windowNumber]?.awaitingConfirmationSince else { return false }
+                return capturedAt < omittedAt
+            }
+        }
+    }
+
     func hasNewPendingWindowEvidence(from previousCapture: ContinuousClock.Instant?, to capture: ContinuousClock.Instant) -> Bool {
         retainedWindows.values.contains { windows in
             windows.values.contains { window in

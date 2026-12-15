@@ -834,19 +834,10 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                 // An older capture can finish after the AX list read. A newer
                 // capture can only retire exclusions for that read.
                 let recordsByHost = Dictionary(grouping: result.records) { processMapping.host(for: $0.processIdentifier) }
+                needsSpaceConfirmation = publication.needsSpaceConfirmation(in: recordsByHost, capturedAt: startedAt)
                 for (pid, list) in completeWindowLists {
                     guard let numbersAtEmptyRead = list.windowServerNumbersAtEmptyRead else { continue }
                     let captured = recordsByHost[pid, default: []]
-                    // An empty AX list can mean closure. If it overtook a capture
-                    // showing the window landing on another Space, confirm once now.
-                    if startedAt <= list.startedAt, captured.contains(where: { record in
-                        record.isOnActiveSpace == false && numbersAtEmptyRead.contains(record.windowNumber)
-                            && oldRecords[record.processIdentifier]?.contains {
-                                $0.windowNumber == record.windowNumber && $0.hasSpace == false
-                            } == true
-                    }) {
-                        needsSpaceConfirmation = true
-                    }
                     completeWindowLists[pid]?.windowServerNumbersAtEmptyRead = startedAt <= list.startedAt
                         ? numbersAtEmptyRead.union(captured.lazy.filter(Self.canBeExcludedByEmptyAXRead).map(\.windowNumber))
                         : numbersAtEmptyRead.intersection(captured.lazy.filter { $0.isOnActiveSpace != false }.map(\.windowNumber))

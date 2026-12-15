@@ -675,30 +675,48 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
     }
 
     func testOnlyWindowMovingToAnotherSpaceIsRecheckedAfterOverlappingEmptyList() async throws {
+        try await checkOverlappingSpaceMove(inTransit: true, hasSibling: false)
+    }
+
+    func testDirectSpaceMoveIsRecheckedAfterOverlappingOmission() async throws {
+        try await checkOverlappingSpaceMove(inTransit: false, hasSibling: false)
+        try await checkOverlappingSpaceMove(inTransit: false, hasSibling: true)
+    }
+
+    private func checkOverlappingSpaceMove(inTransit: Bool, hasSibling: Bool) async throws {
         let host = CatalogAXAccess(number: 7, elementPID: 201)
+        if hasSibling { host.update { $0.secondWindowNumber = 9 } }
         let captures = CatalogAXAccess(number: nil, elementPID: 203)
         let releaseCapture = DispatchSemaphore(value: 0)
+        let landingRead = inTransit ? 3 : 2
         let catalog = catalogWithLingeringWindow(host, captures: captures) {
             let read = captures.read { $0.reads }
-            if read == 3 { _ = releaseCapture.wait(timeout: .now() + 1) }
-            let moving = WindowSwitcherWindowRecord(windowNumber: 7, processIdentifier: 42,
-                title: "Fixture", isOnScreen: read == 1 ? true : nil, bounds: visibleRecord(7, owner: 42).bounds,
-                hasSpace: read != 2, isOnActiveSpace: read == 2 ? nil : read == 1)
-            return [moving, visibleRecord(8, owner: 43)]
+            if read == landingRead { _ = releaseCapture.wait(timeout: .now() + 1) }
+            var records = [visibleRecord(8, owner: 43)]
+            if hasSibling { records.append(visibleRecord(9, owner: 42)) }
+            let original = visibleRecord(7, owner: 42)
+            if read == 1 { return records + [original] }
+            let landed = read >= landingRead
+            records.append(WindowSwitcherWindowRecord(windowNumber: 7, processIdentifier: 42,
+                title: original.title, isOnScreen: nil, bounds: original.bounds,
+                hasSpace: landed, isOnActiveSpace: landed ? false : nil))
+            return records
         }
         defer { releaseCapture.signal(); catalog.stop() }
         catalog.start()
         try await waitUntil { catalog.isInvocationReady }
         let original = try XCTUnwrap(fixtureEntries(catalog).first { $0.windowNumber == 7 })
-        host.update { $0.number = nil }
-        catalog.refresh()
-        try await waitUntil { !catalog.canActivate(original) }
+        if inTransit {
+            host.update { $0.number = nil }
+            catalog.refresh()
+            try await waitUntil { !catalog.canActivate(original) }
+        }
 
-        // Publish an empty AX list while the new Space's capture is in flight.
+        // Publish the AX omission while the destination capture is in flight.
         host.update { $0.windowListUnavailable = true }
         catalog.refresh()
-        try await waitUntil { captures.read { $0.reads } == 3 && catalog.unavailableApplicationCount == 1 }
-        host.update { $0.windowListUnavailable = false }
+        try await waitUntil { captures.read { $0.reads } == landingRead && catalog.unavailableApplicationCount == 1 }
+        host.update { $0.number = nil; $0.windowListUnavailable = false }
         catalog.invalidate(processIdentifiers: [42], windowRecords: false)
         try await waitUntil { catalog.unavailableApplicationCount == 0 }
         _ = catalog.opening(sortMode: .fixed)
