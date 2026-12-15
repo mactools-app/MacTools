@@ -1,7 +1,29 @@
 import XCTest
+import MacToolsPluginKit
 @testable import PowerStatusPlugin
 
 final class PowerStatusPluginTests: XCTestCase {
+
+    @MainActor
+    func testHostFollowsPresentationWhileWidgetStillReceivesTelemetry() {
+        var sample = makeSnapshot(systemPowerW: 20, batteryPercent: 80)
+        let model = PowerStatusViewModel(readSnapshot: { sample })
+        let plugin = PowerStatusPlugin(
+            context: PluginRuntimeContext(pluginID: "power-status"), viewModel: model
+        )
+        var updates = 0
+        plugin.onStateChange = { updates += 1 }
+        plugin.refresh()
+        sample = makeSnapshot(systemPowerW: 20, batteryPercent: 79)
+        plugin.refresh()
+        XCTAssertEqual(model.snapshot.batteryPercent, 79)
+        XCTAssertEqual(updates, 1)
+
+        sample = .empty
+        plugin.refresh()
+        XCTAssertFalse(plugin.widgetState.isAvailable)
+        XCTAssertEqual(updates, 2)
+    }
 
     func testSnapshotEmptyDefaults() {
         let snapshot = PowerStatusSnapshot.empty
