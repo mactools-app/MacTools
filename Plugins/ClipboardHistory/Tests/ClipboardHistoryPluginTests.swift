@@ -390,6 +390,41 @@ final class ClipboardHistoryPluginTests: XCTestCase {
         })
     }
 
+    func testPlainTextShortcutDoesNotRewriteACopyMadeBeforeTheReadStarts() async {
+        let pasteboard = PluginTestClipboardPasteboard()
+        pasteboard.simulateCopy("original")
+        let sender = FakeClipboardPasteCommandSender()
+        let hud = FakeClipboardPrivacyHUDPresenter()
+        let plugin = makePlugin(pasteboard: pasteboard, pasteCommandSender: sender, privacyHUDPresenter: hud)
+        defer { plugin.deactivate(reason: .hostShutdown) }
+
+        plugin.handleShortcutAction(id: "paste-clipboard-as-plain-text")
+        pasteboard.simulateCopy("new external copy")
+        let finished = await waitUntil { !hud.failures.isEmpty || sender.sendCount > 0 }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(pasteboard.plainTextWriteCount, 0)
+        XCTAssertEqual(sender.sendCount, 0)
+        XCTAssertEqual(pasteboard.text, "new external copy")
+    }
+
+    func testAppSwitchDuringPlainTextPasteWaitCancelsDispatch() async {
+        let pasteboard = PluginTestClipboardPasteboard()
+        pasteboard.simulateCopy("original")
+        var frontmost: pid_t = 42
+        let sender = PreDispatchClipboardPasteCommandSender()
+        let plugin = makePlugin(pasteboard: pasteboard, pasteCommandSender: sender,
+                                frontmostProcessIdentifier: { frontmost })
+        defer { plugin.deactivate(reason: .hostShutdown) }
+        plugin.handleShortcutAction(id: "paste-clipboard-as-plain-text")
+        let waiting = await waitUntil { sender.isWaiting }
+        XCTAssertTrue(waiting)
+        frontmost = 43
+        sender.resume()
+        let finished = await waitUntil { sender.finishedCount == 1 }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(sender.sentCount, 0)
+    }
+
     func testExternalCopyDuringPlainTextPasteWaitCancelsDispatch() async {
         let pasteboard = PluginTestClipboardPasteboard()
         pasteboard.simulateCopy("original")
@@ -1172,14 +1207,14 @@ private final class PluginTestClipboardPasteboard: ClipboardPasteboardAccess {
     }
 
     func writePlainText(_ text: String) -> Bool {
-        plainTextWriteCount += 1
-        return writePayload(.plainText(text))
+        writePayload(.plainText(text))
     }
 
     func writePayload(_ payload: ClipboardHistoryPayload) -> Bool {
         self.payload = payload
         text = payload.plainText
         typeNames = Set(payload.representations.map(\.typeIdentifier))
+        if typeNames == [ClipboardRepresentationType.plainText] { plainTextWriteCount += 1 }
         changeCount += 1
         return true
     }

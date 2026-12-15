@@ -1460,10 +1460,17 @@ final class ClipboardHistoryPlugin:
         case ShortcutID.ignoreNextCopy:
             armIgnoreNextCopy()
         case ShortcutID.pastePlainText:
-            let targetProcessIdentifier = frontmostProcessIdentifier()
+            let originalVersion = controller.currentPasteboardVersion
+            let destination = frontmostProcessIdentifier().map {
+                ClipboardPasteDestination(
+                    processIdentifier: $0,
+                    frontmostProcessIdentifier: frontmostProcessIdentifier
+                )
+            }
+            let generation = itemShortcutLifecycleGeneration
             Task { @MainActor [weak self] in
                 await self?.performPasteClipboardAsPlainText(
-                    targetProcessIdentifier: targetProcessIdentifier
+                    destination: destination, originalVersion: originalVersion, generation: generation
                 )
             }
         case ShortcutID.pasteSequentially:
@@ -1727,7 +1734,10 @@ final class ClipboardHistoryPlugin:
         }
     }
 
-    private func performPasteClipboardAsPlainText(targetProcessIdentifier: pid_t?) async {
+    private func performPasteClipboardAsPlainText(
+        destination: ClipboardPasteDestination?, originalVersion: Int, generation: UInt64
+    ) async {
+        guard generation == itemShortcutLifecycleGeneration else { return }
         guard accessibilityTrusted() else {
             privacyHUDPresenter.showFailure(localizedMessage: { [localization] in localization.string(
                 "hud.pastePlain.accessibilityRequired",
@@ -1739,18 +1749,29 @@ final class ClipboardHistoryPlugin:
             onStateChange?()
             return
         }
-        guard let targetProcessIdentifier,
-              frontmostProcessIdentifier() == targetProcessIdentifier else {
+        func reportFailure() {
             privacyHUDPresenter.showFailure(localizedMessage: { [localization] in localization.string(
                 "hud.pastePlain.failed",
                 defaultValue: "无法粘贴纯文本"
             ) })
+        }
+        guard let destination, destination.isCurrent else {
+            reportFailure()
             return
         }
-        switch await controller.rewriteCurrentClipboardAsPlainText() {
-        case .succeeded:
+        let result = await controller.rewriteCurrentClipboardAsPlainText(
+            expectedChangeCount: originalVersion,
+            canWrite: { generation == self.itemShortcutLifecycleGeneration && destination.isCurrent }
+        )
+        guard generation == itemShortcutLifecycleGeneration else { return }
+        let preparedClipboardVersion: Int
+        switch result {
+        case let .succeeded(version):
+            preparedClipboardVersion = version
             resetImplicitQueueForManualClipboardWrite()
-            break
+        case .interrupted:
+            reportFailure()
+            return
         case .imageTextRecognitionPending:
             privacyHUDPresenter.showFailure(localizedMessage: { [localization] in localization.string(
                 "panel.imageText.pending",
@@ -1770,16 +1791,12 @@ final class ClipboardHistoryPlugin:
             ) })
             return
         }
-        let preparedClipboardVersion = controller.currentPasteboardVersion
-        guard await pasteCommandSender.sendPasteCommand(
-            to: targetProcessIdentifier,
-            expectedPasteboardVersion: preparedClipboardVersion,
-            currentPasteboardVersion: { self.controller.currentPasteboardVersion }
-        ) else {
-            privacyHUDPresenter.showFailure(localizedMessage: { [localization] in localization.string(
-                "hud.pastePlain.failed",
-                defaultValue: "无法粘贴纯文本"
-            ) })
+        guard await pasteCommandSender.sendPasteCommand(to: destination, beforeSending: {
+            generation == self.itemShortcutLifecycleGeneration
+                && self.controller.currentPasteboardVersion == preparedClipboardVersion
+        }) else {
+            guard generation == itemShortcutLifecycleGeneration else { return }
+            reportFailure()
             if !accessibilityTrusted() {
                 requestPermissionGuidance?(PermissionID.accessibility)
                 onStateChange?()

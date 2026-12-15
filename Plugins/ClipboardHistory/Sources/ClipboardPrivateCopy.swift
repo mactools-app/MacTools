@@ -66,14 +66,10 @@ protocol ClipboardPasteCommandSending {
 }
 
 extension ClipboardPasteCommandSending {
-    func sendPasteCommand(
-        to processIdentifier: pid_t,
-        expectedPasteboardVersion: Int,
-        currentPasteboardVersion: () -> Int
-    ) async -> Bool {
-        await sendPasteCommand(to: processIdentifier, beforeSending: {
-            !Task.isCancelled && currentPasteboardVersion() == expectedPasteboardVersion
-        })
+    func sendPasteCommand(to destination: ClipboardPasteDestination, beforeSending: () -> Bool) async -> Bool {
+        await sendPasteCommand(to: destination.processIdentifier) {
+            beforeSending() && destination.isCurrent
+        }
     }
 }
 
@@ -130,15 +126,50 @@ struct SystemClipboardCopyCommandSender: ClipboardCopyCommandSending {
     }
 }
 
+/// Keep the target app fixed while letting it paste into its currently focused field.
+@MainActor
+struct ClipboardPasteDestination {
+    let processIdentifier: pid_t
+    private let frontmostProcessIdentifier: () -> pid_t?
+
+    init(
+        processIdentifier: pid_t,
+        frontmostProcessIdentifier: @escaping () -> pid_t? = {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier
+        }
+    ) {
+        self.processIdentifier = processIdentifier
+        self.frontmostProcessIdentifier = frontmostProcessIdentifier
+    }
+
+    var isCurrent: Bool {
+        !Task.isCancelled && frontmostProcessIdentifier() == processIdentifier
+    }
+
+    func restoreIfNeeded(activate: () -> Bool) async -> Bool {
+        if isCurrent { return true }
+        // Only hand focus back if MacTools took it. Never activate over another app.
+        let host = ProcessInfo.processInfo.processIdentifier
+        guard !Task.isCancelled, frontmostProcessIdentifier() == host, activate() else { return false }
+
+        let deadline = ContinuousClock.now + .milliseconds(400)
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            let current = frontmostProcessIdentifier()
+            if current == processIdentifier { return true }
+            guard current == host else { return false }
+            do { try await Task.sleep(for: .milliseconds(8)) } catch { return false }
+        }
+        return false
+    }
+}
+
 @MainActor
 struct SystemClipboardPasteCommandSender: ClipboardPasteCommandSending {
-    func sendPasteCommand(to processIdentifier: pid_t, beforeSending: () -> Bool) async -> Bool {
-        await waitForModifierKeysToClear()
-        // Give the previously active application one run-loop turn to regain key focus.
-        try? await Task.sleep(nanoseconds: 80_000_000)
+    private static let trackedModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
 
-        guard !Task.isCancelled,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier,
+    func sendPasteCommand(to processIdentifier: pid_t, beforeSending: () -> Bool) async -> Bool {
+        let isFrontmost = { NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier }
+        guard await Self.waitForModifierRelease(isFrontmost: isFrontmost),
               AXIsProcessTrusted(),
               let source = CGEventSource(stateID: .combinedSessionState),
               let keyDown = CGEvent(
@@ -155,8 +186,10 @@ struct SystemClipboardPasteCommandSender: ClipboardPasteCommandSending {
         }
 
         // No suspension between the caller's ownership check and event dispatch.
-        guard beforeSending(), !Task.isCancelled,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier else { return false }
+        guard beforeSending(), !Task.isCancelled, isFrontmost(),
+              CGEventSource.flagsState(.combinedSessionState).intersection(Self.trackedModifiers).isEmpty else {
+            return false
+        }
         keyDown.setIntegerValueField(.eventSourceUserData, value: SystemClipboardSnippetReplacementAccess.syntheticEventMarker)
         keyUp.setIntegerValueField(.eventSourceUserData, value: SystemClipboardSnippetReplacementAccess.syntheticEventMarker)
         keyDown.flags = .maskCommand
@@ -166,17 +199,16 @@ struct SystemClipboardPasteCommandSender: ClipboardPasteCommandSending {
         return true
     }
 
-    private func waitForModifierKeysToClear() async {
-        let trackedModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
-        let deadline = Date().addingTimeInterval(0.3)
-
-        while Date() < deadline {
-            let current = CGEventSource.flagsState(.combinedSessionState)
-            if current.intersection(trackedModifiers).isEmpty {
-                return
-            }
-            try? await Task.sleep(nanoseconds: 15_000_000)
+    static func waitForModifierRelease(
+        isFrontmost: () -> Bool,
+        flags: () -> CGEventFlags = { CGEventSource.flagsState(.combinedSessionState) }
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !flags().intersection(trackedModifiers).isEmpty {
+            guard !Task.isCancelled, isFrontmost(), ContinuousClock.now < deadline else { return false }
+            do { try await Task.sleep(for: .milliseconds(8)) } catch { return false }
         }
+        return !Task.isCancelled && isFrontmost()
     }
 }
 
