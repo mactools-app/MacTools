@@ -9,9 +9,7 @@ private final class CatalogAXAccess: WindowSwitcherAXAccess, @unchecked Sendable
         var focused = false
         var replacesWindow = false
         var hasUnreadableSecondary = false
-        var focusesExcludedPanel = false
         var secondWindowNumber: CGWindowID?
-        var focusesSecondWindow = false
         var windowListUnavailable = false
         var windowMetadataUnavailable = false
         var beforeRead: (() -> Void)?
@@ -37,15 +35,13 @@ private final class CatalogAXAccess: WindowSwitcherAXAccess, @unchecked Sendable
         read { $0.beforeRead }?()
         return read { state in
             guard !state.windowListUnavailable else { return nil }
-            if state.hasUnreadableSecondary { return [window, secondWindow] }
             let windows = state.number == nil ? [] : [state.replacesWindow ? secondWindow : window]
-            return state.focusesExcludedPanel || state.secondWindowNumber != nil ? windows + [secondWindow] : windows
+            return state.hasUnreadableSecondary || state.secondWindowNumber != nil ? windows + [secondWindow] : windows
         }
     }
     func element(_ owner: AXUIElement, attribute: String) -> AXUIElement? {
         if attribute == kAXFocusedWindowAttribute {
             let focused = read { state -> AXUIElement? in
-                if state.focusesExcludedPanel || state.focusesSecondWindow { return secondWindow }
                 guard state.focused else { return nil }
                 return state.replacesWindow ? secondWindow : window
             }
@@ -60,9 +56,7 @@ private final class CatalogAXAccess: WindowSwitcherAXAccess, @unchecked Sendable
         }
         var point = CGPoint(x: 20, y: 20)
         var size = CGSize(width: 800, height: 600)
-        let isPanel = CFEqual(window, secondWindow) && read { $0.focusesExcludedPanel }
-        let subrole = isPanel ? "AXFloatingWindow" : kAXStandardWindowSubrole
-        return [kAXWindowRole, subrole, "Fixture", false,
+        return [kAXWindowRole, kAXStandardWindowSubrole, "Fixture", false,
                 AXValueCreate(.cgPoint, &point)!, AXValueCreate(.cgSize, &size)!]
     }
     func windowNumber(_ window: AXUIElement) -> CGWindowID? {
@@ -239,6 +233,17 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
         XCTAssertFalse(try publish(capture: 20, omission: 30).isAwaitingWindowConfirmation)
         XCTAssertFalse(try publish(capture: 20, omission: 30).isAwaitingWindowConfirmation)
         XCTAssertFalse(try publish(capture: 40, omission: 50).isAwaitingWindowConfirmation)
+
+        // The same observations can be coalesced before the chooser refreshes.
+        publication.update(snapshots: [42: [original, sibling]], records: records,
+                           recordsAreFresh: true, recordsStartedAt: start + .milliseconds(60))
+        let first = WindowSwitcherPublishedWindows.CompleteWindowList(startedAt: start + .milliseconds(70),
+            windowNumbers: [8], previous: .init(startedAt: start + .milliseconds(60), windowNumbers: [7, 8]))
+        let latest = WindowSwitcherPublishedWindows.CompleteWindowList(startedAt: start + .milliseconds(90),
+            windowNumbers: [8], previous: first)
+        publication.update(snapshots: [42: [sibling]], records: records, recordsAreFresh: true,
+                           completeWindowLists: [42: latest], recordsStartedAt: start + .milliseconds(80))
+        XCTAssertEqual(publication.entries.first { $0.id == original.id }?.isAwaitingWindowConfirmation, false)
     }
 
     func testFullScreenTransitionKeepsSelectionUntilTheSameWindowReturns() {
@@ -603,6 +608,18 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
         let afterPartialRead = try XCTUnwrap(catalog.opening(sortMode: .fixed))
         XCTAssertEqual(fixtureEntries(afterPartialRead).compactMap(\.windowNumber), [8])
         XCTAssertEqual(captures.read { $0.reads }, 1)
+
+        // A partial read can still positively identify a window. A later
+        // incomplete read must not revive the older empty-list exclusion.
+        closed.update { $0.number = 7; $0.windowMetadataUnavailable = false; $0.hasUnreadableSecondary = true }
+        catalog.prepareForInvocation(sortMode: .fixed)
+        try await waitUntil { catalog.isInvocationReady }
+        let verified = try XCTUnwrap(fixtureEntries(catalog).first { $0.windowNumber == 7 })
+        XCTAssertNotNil(verified.windowElement)
+        closed.update { $0.number = nil }
+        catalog.prepareForInvocation(sortMode: .fixed)
+        try await waitUntil { catalog.isInvocationReady }
+        XCTAssertTrue(fixtureEntries(catalog).contains { $0.id == verified.id && $0.windowNumber == 7 })
     }
 
     func testFailedAXReadKeepsKnownWindowWhenItsSpaceBecomesActive() async throws {

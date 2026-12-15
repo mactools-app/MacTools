@@ -7,8 +7,28 @@ import ApplicationServices
 struct WindowSwitcherPublishedWindows {
     struct CompleteWindowList {
         let startedAt: ContinuousClock.Instant
-        let windowNumbers: Set<CGWindowID>
+        var windowNumbers: Set<CGWindowID>
         var windowServerNumbersAtEmptyRead: Set<CGWindowID>?
+        var firstOmissions: [CGWindowID: ContinuousClock.Instant] = [:]
+
+        var excludedWindowNumbers: Set<CGWindowID> {
+            windowServerNumbersAtEmptyRead?.subtracting(windowNumbers) ?? []
+        }
+
+        init(startedAt: ContinuousClock.Instant, windowNumbers: Set<CGWindowID>,
+             windowServerNumbersAtEmptyRead: Set<CGWindowID>? = nil, previous: Self? = nil) {
+            self.startedAt = startedAt
+            self.windowNumbers = windowNumbers
+            self.windowServerNumbersAtEmptyRead = windowServerNumbersAtEmptyRead
+            // While AX still lists siblings, a capture between coalesced reads
+            // can confirm an omitted window. An empty list is fresh evidence
+            // that the last window closed and needs its own confirmation.
+            guard windowServerNumbersAtEmptyRead == nil, let previous else { return }
+            firstOmissions = previous.firstOmissions.filter { !windowNumbers.contains($0.key) }
+            for number in previous.windowNumbers where !windowNumbers.contains(number) {
+                firstOmissions[number] = startedAt
+            }
+        }
     }
 
     private struct RetainedWindow {
@@ -108,19 +128,20 @@ struct WindowSwitcherPublishedWindows {
                     if recordsAreFresh, recordsStartedAt.map({ $0 >= omittedAt }) == true, placementIsKnown {
                         window?.awaitingConfirmationSince = nil
                     }
-                } else if priorAX != nil, let completeList, let recordsStartedAt, completeList.startedAt > recordsStartedAt,
+                } else if priorAX != nil, let completeList, let recordsStartedAt,
                           confirmedAXWindowNumbers[pid]?.contains(number) == true,
                           record.isOnActiveSpace != false, record.isOnScreen ?? (record.isOnActiveSpace == true) {
                     // Only losing a live AX row starts a wait. Repeated omissions
                     // must leave a WindowServer-confirmed fallback available.
-                    window?.awaitingConfirmationSince = completeList.startedAt
+                    let omittedAt = completeList.firstOmissions[number] ?? completeList.startedAt
+                    if omittedAt > recordsStartedAt { window?.awaitingConfirmationSince = omittedAt }
                 }
                 retained[number] = window
                 if window?.awaitingConfirmationSince != nil { unconfirmed.insert(number) }
             }
             // Carry complete evidence across incomplete reads and let later
             // WindowServer candidates pass the usual checks.
-            let excludedWindowNumbers = recordsAreFresh ? completeList?.windowServerNumbersAtEmptyRead ?? [] : []
+            let excludedWindowNumbers = recordsAreFresh ? completeList?.excludedWindowNumbers ?? [] : []
             let merged = WindowSwitcherAppCatalog.mergeAllSpacesEntries(normalized, records: processRecords,
                 knownWindowIDs: knownWindowIDs[pid] ?? [:],
                 confirmedAXWindowNumbers: confirmedAXWindowNumbers[pid] ?? [],

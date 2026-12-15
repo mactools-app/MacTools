@@ -454,6 +454,24 @@ final class WindowSwitcherPluginTests: XCTestCase {
         XCTAssertEqual(result.bindingState.automatic["bundle:com.apple.finder"], "j")
     }
 
+    func testDuplicateManualKeyKeepsCatalogPriorityWhenFirstWindowReturnsLast() {
+        var alpha = makeEntry(index: 0, appName: "Alpha")
+        alpha.windowNumber = 7
+        var beta = makeEntry(index: 1, appName: "Beta")
+        beta.windowNumber = 9
+        var bindings = WindowSwitcherShortcutBindingState()
+        bindings.manual = ["window:100:cg:7": "x", "window:101:cg:9": "x"]
+
+        alpha.isAwaitingWindowConfirmation = true
+        let pending = WindowSwitcherShortcutAssignment.assignShortcuts(
+            to: [beta], bindingState: bindings, catalogEntries: [alpha, beta])
+        XCTAssertNotEqual(pending.entries.first?.shortcutToken, "x")
+        alpha.isAwaitingWindowConfirmation = false
+        let restored = WindowSwitcherShortcutAssignment.assignShortcuts(
+            to: [beta, alpha], bindingState: pending.bindingState, catalogEntries: [alpha, beta])
+        XCTAssertEqual(restored.entries.filter { $0.shortcutToken == "x" }.map(\.id), [alpha.id])
+    }
+
     func testPendingManualShortcutDoesNotDisplaceAnotherAppsAutomaticKey() throws {
         var first = makeEntry(index: 0, appName: "First")
         first.windowNumber = 7

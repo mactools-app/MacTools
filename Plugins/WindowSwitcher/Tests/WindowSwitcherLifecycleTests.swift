@@ -31,10 +31,9 @@ private final class ControlledSwitcherCatalog: WindowSwitcherCatalog {
     var isInvocationReady: Bool { invocationReady ?? isInitialDiscoveryComplete }
     var prepareInvocation: (() -> Void)?
     func prepareForInvocation(sortMode: WindowSwitcherSortMode) { prepareInvocation?() }
-    var canOpenAtDeadline = false
     var openingOverride: WindowSwitcherOpening?
     func opening(sortMode: WindowSwitcherSortMode, deadlineReached: Bool) -> WindowSwitcherOpening? {
-        guard isInvocationReady || (deadlineReached && canOpenAtDeadline), !windows.isEmpty else { return nil }
+        guard isInvocationReady, !windows.isEmpty else { return nil }
         defer { openingOverride = nil }
         return openingOverride ?? WindowSwitcherOpening(entries: windows, focusedWindowID: focusedWindowID)
     }

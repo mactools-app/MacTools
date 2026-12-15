@@ -530,10 +530,10 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                         entries.append(empty)
                     }
                 }
+                let verified = Set(entries.lazy.filter { !$0.metadataUnavailable }.compactMap(\.windowNumber))
                 if let excluded = launchRetryRemovedNumbers[pid] {
                     // A later AX read can confirm a window with a reused number.
                     // Merely reading the other windows does not clear the exclusion.
-                    let verified = entries.filter { !$0.metadataUnavailable }.compactMap(\.windowNumber)
                     let remaining = excluded.subtracting(verified)
                     launchRetryRemovedNumbers[pid] = remaining.isEmpty ? nil : remaining
                 }
@@ -544,9 +544,11 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                     let windowServerNumbersAtEmptyRead = entries.isEmpty
                         ? emptyListExclusions(for: pid, readAt: listReadAt, recordsBeforeScan: recordsBeforeScan,
                                               previousList: previousList) : nil
-                    completeWindowLists[pid] = .init(startedAt: listReadAt,
-                        windowNumbers: Set(entries.compactMap(\.windowNumber)),
-                        windowServerNumbersAtEmptyRead: windowServerNumbersAtEmptyRead)
+                    completeWindowLists[pid] = .init(startedAt: listReadAt, windowNumbers: verified,
+                        windowServerNumbersAtEmptyRead: windowServerNumbersAtEmptyRead, previous: previousList)
+                } else if !verified.isEmpty {
+                    // A partial read proves presence, never absence.
+                    completeWindowLists[pid]?.windowNumbers.formUnion(verified)
                 }
                 let completeList = completeWindowLists[pid]
                 if !result.windowListReadSucceeded, entries.isEmpty, let previous, !previous.isEmpty {
@@ -752,6 +754,10 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
                            completeWindowLists: completeWindowLists,
                            recordsStartedAt: windowRecordsStartedAt,
                            displayContext: { self.displayContext(for: $0) })
+        // Pending windows now carry their own confirmation times.
+        for (pid, list) in completeWindowLists where !list.firstOmissions.isEmpty {
+            completeWindowLists[pid]?.firstOmissions.removeAll()
+        }
         if NSApp.isActive, let focusedID = hostWindows.focusedID {
             publication.recency.observeForeground(entries: publication.entries.filter {
                 $0.processIdentifier == ProcessInfo.processInfo.processIdentifier
@@ -1027,7 +1033,7 @@ final class WindowSwitcherAppCatalog: WindowSwitcherCatalog {
     }
 
     private func currentEntry(matching entry: WindowSwitcherAppEntry) -> WindowSwitcherAppEntry? {
-        entries(sortMode: .fixed).first { $0.id == entry.id }
+        publication.entries.first { $0.id == entry.id && listingPolicy.admits($0) }
     }
 
     func canActivate(_ entry: WindowSwitcherAppEntry) -> Bool {

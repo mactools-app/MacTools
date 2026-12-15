@@ -734,21 +734,21 @@ enum WindowSwitcherShortcutAssignment {
             return normalizedManualToken(rawToken)
         })
         let availableTokens = shortcutTokens(count: maximumShortcutCount)
-        var assignedTokens = Array<String?>(repeating: nil, count: entries.count)
-        var activeManualTokens = Set<String>()
         var usedTokens = reservedManualTokens.union(reservedTokens).union(pendingTokens)
-
-        for target in targets {
-            guard let token = resolvedBindingState.manual[target.identity].flatMap(normalizedManualToken),
-                  !reservedTokens.contains(token),
-                  activeManualTokens.insert(token).inserted
-            else {
-                continue
+        var manualByIdentity: [String: String] = [:]
+        if !reservedManualTokens.isEmpty {
+            // Returning windows can be appended to the chooser. Resolve duplicate
+            // saved keys in catalog order, including temporarily unavailable owners.
+            let manualOrder = catalogEntries.map { identities(for: $0) } ?? targets.map(\.identity)
+            var claimed = reservedTokens
+            for identity in manualOrder {
+                guard let token = resolvedBindingState.manual[identity].flatMap(normalizedManualToken),
+                      claimed.insert(token).inserted else { continue }
+                manualByIdentity[identity] = token
             }
-
-            assignedTokens[target.index] = token
         }
 
+        var assignedTokens = targets.map { manualByIdentity[$0.identity] }
         for target in targets where assignedTokens[target.index] == nil {
             guard let token = resolvedBindingState.automatic[target.identity].flatMap(normalizedShortcutToken),
                   !usedTokens.contains(token)
