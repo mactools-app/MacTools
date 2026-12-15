@@ -56,59 +56,57 @@ enum UnifiedSearchResultRowLayout {
     }
 }
 
-enum UnifiedSearchSelectionPolicy {
-    static func shouldResetForQueryChange(from oldQuery: String, to newQuery: String) -> Bool {
-        MacToolsSearchResult.normalize(oldQuery) != MacToolsSearchResult.normalize(newQuery)
+@MainActor
+final class UnifiedSearchQuickSelection {
+    struct Request {
+        let index: Int
+        let result: MacToolsSearchResult
     }
 
-    static func selection(
-        currentID: String?,
-        availableIDs: [String],
-        resetToFirst: Bool
-    ) -> String? {
-        guard !resetToFirst,
-              let currentID,
-              availableIDs.contains(currentID) else {
-            return availableIDs.first
+    let requests = PassthroughSubject<Request, Never>()
+    var displayedResults: [MacToolsSearchResult] = []
+
+    func request(number: Int) -> Bool {
+        guard (1...MacToolsSearchPresentation.quickSelectionLimit).contains(number) else { return false }
+        // Consume unused numbers too, so they cannot fall through to the Settings sidebar.
+        let index = number - 1
+        if displayedResults.indices.contains(index) {
+            requests.send(Request(index: index, result: displayedResults[index]))
         }
-        return currentID
+        return true
     }
 }
 
 @MainActor
 final class UnifiedSearchPaletteModel: ObservableObject {
-    @Published private(set) var query = ""
-    @Published private(set) var results: [MacToolsSearchResult]
-    @Published private(set) var sections: [MacToolsSearchSection]
+    @Published private(set) var presentation = MacToolsSearchPresentation(sections: [])
+    private(set) var query = ""
+    var results: [MacToolsSearchResult] { presentation.results }
+    var sections: [MacToolsSearchSection] { presentation.sections }
 
-    private let commandContext: AppHostCommandContext
+    let commandContext: AppHostCommandContext
+    private(set) var isPresented: Bool
+    private(set) var isSearching = false
+    private var pluginSources: MacToolsSearchIndexBuilder.PluginSources?
+    private var pluginSourcesNeedCheck = false
+    private var resultsNeedRefresh = false
+    private var loginStatusNeedsRefresh = false
+    private var shouldPrepareIndex = false
     private let recentStore: CommandPaletteRecentStore
-    private var index: MacToolsSearchIndex
+    private var index: MacToolsSearchIndex?
     private var stateCancellables: Set<AnyCancellable> = []
-    private var rebuildTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var indexTask: Task<Void, Never>?
 
     init(
         commandContext: AppHostCommandContext,
-        recentStore: CommandPaletteRecentStore
+        recentStore: CommandPaletteRecentStore,
+        isPresented: Bool = true
     ) {
         self.commandContext = commandContext
         self.recentStore = recentStore
-        commandContext.launchAtLoginController.refreshStatus()
-        let index = Self.buildIndex(commandContext: commandContext)
-        self.index = index
-        let suggestedResults = index.results(matching: "")
-        let recentReferences = Self.resolvedRecentReferences(
-            from: recentStore,
-            registry: commandContext.pluginHost.actionRegistry
-        )
-        let recentResults = recentReferences.compactMap { index.result(for: $0) }
-        let sections = MacToolsSearchPresentation.sections(
-            query: "",
-            results: suggestedResults,
-            recentResults: recentResults
-        )
-        self.sections = sections
-        self.results = sections.flatMap(\.results)
+        self.isPresented = isPresented
+        updateResults()
         observeStateChanges()
     }
 
@@ -119,9 +117,11 @@ final class UnifiedSearchPaletteModel: ObservableObject {
             return
         }
 
+        let resetSelection = searchSuppressed != suppressSearch
+            || MacToolsSearchResult.normalize(self.query) != MacToolsSearchResult.normalize(query)
         self.query = query
         searchSuppressed = suppressSearch
-        updateResults()
+        updateResults(resetSelection: resetSelection)
     }
 
     func queryBinding(
@@ -141,10 +141,77 @@ final class UnifiedSearchPaletteModel: ObservableObject {
     }
 
     func refresh() {
-        rebuildTask?.cancel()
-        commandContext.launchAtLoginController.refreshStatus()
-        index = Self.buildIndex(commandContext: commandContext)
-        updateResults()
+        loginStatusNeedsRefresh = true
+        scheduleResultsRefresh()
+    }
+
+    func refresh(after rejection: ActionExecutionRejection, for reference: ActionReference) {
+        if case .unavailable = rejection {
+            commandContext.pluginHost.refreshActionAvailability(for: reference)
+        } else {
+            refresh()
+        }
+    }
+
+    func beginPresentation(prepareIndex: Bool = true) {
+        isPresented = true
+        resetForPresentation()
+        prepareForSearch(preloadIndex: prepareIndex)
+    }
+
+    func prepareForSearch(preloadIndex: Bool = true) {
+        shouldPrepareIndex = preloadIndex
+        loginStatusNeedsRefresh = true
+        scheduleRefresh()
+    }
+
+    func endPresentation() {
+        isPresented = false
+        refreshTask?.cancel()
+        refreshTask = nil
+        indexTask?.cancel()
+        indexTask = nil
+        resetForPresentation()
+    }
+
+    private func resetForPresentation() {
+        // Reuse the rendered opening rows until the query, selection, or source data changes.
+        guard resultsNeedRefresh || pluginSourcesNeedCheck || !query.isEmpty
+            || searchSuppressed || presentation.selectedIndex != 0 else {
+            return
+        }
+        query = ""
+        searchSuppressed = false
+        updateResults(resetSelection: true)
+    }
+
+    func select(at index: Int) {
+        presentation.select(at: index)
+    }
+
+    func moveSelection(by offset: Int, displayed: inout MacToolsSearchPresentation) -> MacToolsSearchResult? {
+        guard isPresented, !searchSuppressed else { return nil }
+        return presentation.moveSelection(by: offset, displayed: &displayed)
+    }
+
+    private func isCurrentTarget(_ result: MacToolsSearchResult) -> Bool {
+        guard isPresented, !searchSuppressed else { return false }
+        guard case .executeAction = result.action else { return true }
+        return MacToolsSearchIndexBuilder.isCurrentAction(result, pluginHost: commandContext.pluginHost)
+    }
+
+    func resultForSubmission(displayed: MacToolsSearchResult?) -> MacToolsSearchResult? {
+        guard let result = presentation.selectionForSubmission(displayed: displayed),
+              isCurrentTarget(result) else { return nil }
+        return result
+    }
+
+    func selectQuickResult(_ request: UnifiedSearchQuickSelection.Request) -> Bool {
+        guard results.indices.contains(request.index),
+              results[request.index].hasSameActivationTarget(as: request.result),
+              isCurrentTarget(request.result) else { return false }
+        select(at: request.index)
+        return true
     }
 
     var recentActionsEnabled: Bool {
@@ -185,78 +252,124 @@ final class UnifiedSearchPaletteModel: ObservableObject {
     private func observeStateChanges() {
         commandContext.pluginHost.objectWillChange
             .sink { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.scheduleIndexRebuild()
-                }
+                self?.pluginSourcesNeedCheck = true
+                self?.scheduleRefresh()
             }
             .store(in: &stateCancellables)
 
-        commandContext.launchAtLoginController.objectWillChange
-            .sink { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.scheduleIndexRebuild()
-                }
-            }
+        commandContext.launchAtLoginController.$isEnabled
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in self?.scheduleResultsRefresh() }
             .store(in: &stateCancellables)
 
         NotificationCenter.default.publisher(for: AppAppearancePreference.didChangeNotification)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.scheduleIndexRebuild()
+                    self?.scheduleResultsRefresh()
                 }
             }
             .store(in: &stateCancellables)
 
         recentStore.objectWillChange
-            .sink { [weak self] in
-                Task { @MainActor [weak self] in
-                    await Task.yield()
-                    self?.updateResults()
-                }
-            }
+            .sink { [weak self] in self?.scheduleResultsRefresh(invalidateIndex: false) }
             .store(in: &stateCancellables)
     }
 
-    private func scheduleIndexRebuild() {
-        rebuildTask?.cancel()
-        rebuildTask = Task { @MainActor [weak self] in
-            await Task.yield()
-            guard !Task.isCancelled, let self else {
-                return
-            }
+    private func scheduleResultsRefresh(invalidateIndex: Bool = true) {
+        if invalidateIndex {
+            indexTask?.cancel()
+            indexTask = nil
+            index = nil
+        }
+        resultsNeedRefresh = true
+        scheduleRefresh()
+    }
 
-            index = Self.buildIndex(commandContext: commandContext)
-            updateResults()
+    private func checkPluginSources() {
+        guard pluginSourcesNeedCheck else { return }
+        pluginSourcesNeedCheck = false
+        guard let pluginSources else {
+            resultsNeedRefresh = true
+            return
+        }
+        let current = MacToolsSearchIndexBuilder.PluginSources(pluginHost: commandContext.pluginHost)
+        if current != pluginSources {
+            self.pluginSources = current
+            scheduleResultsRefresh()
+        } else {
+            // Alias overrides and shortcut controls read live host state outside the index.
+            objectWillChange.send()
         }
     }
 
-    private static func buildIndex(
-        commandContext: AppHostCommandContext
-    ) -> MacToolsSearchIndex {
-        MacToolsSearchIndexBuilder.build(
-            pluginHost: commandContext.pluginHost,
-            appHostCommandDefinitions: AppHostCommandCatalog.applicableDefinitions(
-                in: commandContext
-            )
-        )
+    private func scheduleRefresh() {
+        guard isPresented, refreshTask == nil else { return }
+        refreshTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled, let self else { return }
+            // Coalesce objectWillChange notifications without cancelling the login check.
+            // A direct input presentation can return to search without reopening the panel.
+            if loginStatusNeedsRefresh {
+                loginStatusNeedsRefresh = false
+                commandContext.launchAtLoginController.refreshStatus()
+            }
+            checkPluginSources()
+            if resultsNeedRefresh { updateResults() }
+            if shouldPrepareIndex { prepareIndexIfNeeded() }
+            refreshTask = nil
+        }
     }
 
-    private func updateResults() {
+    private func prepareIndexIfNeeded() {
+        guard index == nil, indexTask == nil else { return }
+        let sources = pluginSources ?? MacToolsSearchIndexBuilder.PluginSources(pluginHost: commandContext.pluginHost)
+        pluginSources = sources
+        indexTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let context = self?.commandContext else { return }
+            guard let prepared = try? await MacToolsSearchIndexBuilder.build(
+                sources: sources,
+                appHostCommandDefinitions: AppHostCommandCatalog.applicableDefinitions(in: context)
+            ), !Task.isCancelled, let self else { return }
+            indexTask = nil
+            index = prepared
+            // Query edits reuse this build. Only the latest query can publish matches.
+            if resultsNeedRefresh { updateResults() }
+        }
+    }
+
+    private func updateResults(resetSelection: Bool = false) {
+        let showOpening = searchSuppressed || MacToolsSearchResult.normalize(query).isEmpty
+        if !showOpening && (index == nil || loginStatusNeedsRefresh || pluginSourcesNeedCheck) {
+            shouldPrepareIndex = true
+            resultsNeedRefresh = true
+            // Keep the mounted recorder and keyboard selection during a same-query refresh.
+            // A different query must immediately retire the previously actionable rows.
+            if resetSelection || presentation.sections.first?.kind != .results {
+                isSearching = true
+                presentation = MacToolsSearchPresentation(sections: [])
+            }
+            if indexTask == nil { scheduleRefresh() }
+            return
+        }
+
         let recentReferences = Self.resolvedRecentReferences(
             from: recentStore,
             registry: commandContext.pluginHost.actionRegistry
         )
-        let matchingResults = index.results(
-            matching: searchSuppressed ? "" : query,
-            recentReferences: recentReferences
-        )
-        let recentResults = recentReferences.compactMap { index.result(for: $0) }
-        sections = MacToolsSearchPresentation.sections(
-            query: searchSuppressed ? "" : query,
-            results: matchingResults,
-            recentResults: recentResults
-        )
-        results = sections.flatMap(\.results)
+        let sections: [MacToolsSearchSection]
+        if !showOpening, let index {
+            let matches = index.results(matching: query, recentReferences: recentReferences)
+            sections = matches.isEmpty ? [] : [MacToolsSearchSection(kind: .results, results: matches)]
+        } else {
+            sections = MacToolsSearchIndexBuilder.openingSections(
+                pluginHost: commandContext.pluginHost,
+                recentReferences: recentReferences
+            )
+        }
+        isSearching = false
+        resultsNeedRefresh = false
+        presentation = MacToolsSearchPresentation(sections: sections, preserving: resetSelection ? nil : presentation)
     }
 
     private static func resolvedRecentReferences(
@@ -274,11 +387,29 @@ final class UnifiedSearchPaletteModel: ObservableObject {
 
 struct UnifiedSearchPresentationView: View {
     @Environment(\.accessibilityReduceTransparency) private var accessibilityReduceTransparency
-    let pluginHost: PluginHost
-    let launchAtLoginController: LaunchAtLoginController
-    let appearanceUserDefaults: UserDefaults
-    let recentStore: CommandPaletteRecentStore
+    @StateObject private var model: UnifiedSearchPaletteModel
     @ObservedObject var navigationCoordinator: SettingsNavigationCoordinator
+
+    init(
+        pluginHost: PluginHost,
+        launchAtLoginController: LaunchAtLoginController,
+        appearanceUserDefaults: UserDefaults,
+        recentStore: CommandPaletteRecentStore,
+        navigationCoordinator: SettingsNavigationCoordinator
+    ) {
+        self.navigationCoordinator = navigationCoordinator
+        _model = StateObject(wrappedValue: UnifiedSearchPaletteModel(
+            commandContext: AppHostCommandContext(
+                pluginHost: pluginHost,
+                launchAtLoginController: launchAtLoginController,
+                appearanceUserDefaults: appearanceUserDefaults,
+                resetCommandPalettePosition: {
+                    WindowPositionStore.shared.resetPosition(for: .commandPalette)
+                }
+            ),
+            recentStore: recentStore
+        ))
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -292,30 +423,25 @@ struct UnifiedSearchPresentationView: View {
                     .accessibilityHidden(true)
 
                 UnifiedSearchPaletteView(
-                    pluginHost: pluginHost,
-                    launchAtLoginController: launchAtLoginController,
-                    appearanceUserDefaults: appearanceUserDefaults,
-                    recentStore: recentStore,
+                    model: model,
                     availableSize: geometry.size,
                     presentationOrigin: navigationCoordinator.unifiedSearchPresentationOrigin,
                     focusRequestID: navigationCoordinator.unifiedSearchFocusRequestID,
                     resetRequestID: nil,
-                    quickSelectionRequest: navigationCoordinator.unifiedSearchQuickSelectionRequest,
+                    quickSelection: navigationCoordinator.unifiedSearchQuickSelection,
                     showsCustomShadow: true,
                     actions: UnifiedSearchPaletteActions(
                         dismiss: navigationCoordinator.dismissUnifiedSearch,
                         dismissAfterSuccessfulExecution: navigationCoordinator.dismissUnifiedSearch,
                         navigate: navigationCoordinator.navigateFromSearch,
-                        consumeQuickSelection: navigationCoordinator.consumeUnifiedSearchQuickSelectionRequest,
-                        setPendingExecutionCancellation: { _ in },
-                        resetCommandPalettePosition: {
-                            WindowPositionStore.shared.resetPosition(for: .commandPalette)
-                        }
+                        setPendingExecutionCancellation: { _ in }
                     )
                 )
                 .padding(24)
             }
         }
+        .onAppear { model.beginPresentation() }
+        .onDisappear { model.endPresentation() }
     }
 }
 
@@ -323,9 +449,7 @@ struct UnifiedSearchPaletteActions {
     let dismiss: () -> Void
     let dismissAfterSuccessfulExecution: () -> Void
     let navigate: (SettingsNavigationDestination, SettingsSearchRevealTarget?) -> Bool
-    let consumeQuickSelection: (UnifiedSearchQuickSelectionRequest) -> Bool
     let setPendingExecutionCancellation: ((() -> Void)?) -> Void
-    var resetCommandPalettePosition: (() -> Void)? = nil
     var setDismissalSuspended: (Bool) -> Void = { _ in }
 }
 
@@ -362,7 +486,6 @@ private struct UnifiedSearchPaletteShadowModifier: ViewModifier {
 }
 
 struct UnifiedSearchPaletteView: View {
-    let initialInputItem: ActionInputItem?
     private enum PendingAlert: Identifiable {
         case execute(MacToolsSearchResult)
         case replaceShortcut(
@@ -382,68 +505,32 @@ struct UnifiedSearchPaletteView: View {
         }
     }
 
-    let pluginHost: PluginHost
-    let commandContext: AppHostCommandContext
+    @ObservedObject var model: UnifiedSearchPaletteModel
+    private var pluginHost: PluginHost { model.commandContext.pluginHost }
     let availableSize: CGSize
     let presentationOrigin: UnifiedSearchPresentationOrigin?
     let focusRequestID: UInt
     let resetRequestID: UInt?
-    let quickSelectionRequest: UnifiedSearchQuickSelectionRequest?
+    let quickSelection: UnifiedSearchQuickSelection
     let showsCustomShadow: Bool
     let actions: UnifiedSearchPaletteActions
-    let dragCoordinator: WindowSnapCoordinator?
+    var initialInputItem: ActionInputItem? = nil
+    var dragCoordinator: WindowSnapCoordinator? = nil
     @Environment(\.accessibilityReduceTransparency) private var accessibilityReduceTransparency
     @Environment(\.colorSchemeContrast) private var searchContrast
-    @StateObject private var model: UnifiedSearchPaletteModel
     @StateObject private var inputModel = CommandPaletteInputModel()
     @State private var inlineMatch: CommandPaletteAliasMatch?
     @State private var isComposingInput = false
     @State private var inputDraft: (item: ActionInputItem, message: String)?
     @State private var searchHasMarkedText = false
     @StateObject private var searchInputState = CommandPaletteSearchInputState()
-    @State private var selectedResultID: String?
     @State private var pendingAlert: PendingAlert?
-    @State private var isRecordingShortcut = false
     @State private var executionFeedback: String?
     @State private var executionTask: Task<Void, Never>?
     @State private var executionGeneration: UInt = 0
 
-    init(
-        pluginHost: PluginHost,
-        launchAtLoginController: LaunchAtLoginController,
-        appearanceUserDefaults: UserDefaults,
-        recentStore: CommandPaletteRecentStore,
-        availableSize: CGSize,
-        presentationOrigin: UnifiedSearchPresentationOrigin?,
-        focusRequestID: UInt,
-        resetRequestID: UInt?,
-        quickSelectionRequest: UnifiedSearchQuickSelectionRequest?,
-        showsCustomShadow: Bool,
-        actions: UnifiedSearchPaletteActions,
-        initialInputItem: ActionInputItem? = nil,
-        dragCoordinator: WindowSnapCoordinator? = nil
-    ) {
-        self.initialInputItem = initialInputItem
-        self.pluginHost = pluginHost
-        let commandContext = AppHostCommandContext(
-            pluginHost: pluginHost,
-            launchAtLoginController: launchAtLoginController,
-            appearanceUserDefaults: appearanceUserDefaults,
-            resetCommandPalettePosition: actions.resetCommandPalettePosition
-        )
-        self.commandContext = commandContext
-        self.availableSize = availableSize
-        self.presentationOrigin = presentationOrigin
-        self.focusRequestID = focusRequestID
-        self.resetRequestID = resetRequestID
-        self.quickSelectionRequest = quickSelectionRequest
-        self.showsCustomShadow = showsCustomShadow
-        self.actions = actions
-        self.dragCoordinator = dragCoordinator
-        _model = StateObject(wrappedValue: UnifiedSearchPaletteModel(
-            commandContext: commandContext,
-            recentStore: recentStore
-        ))
+    private var isPresentingAlert: Bool {
+        pendingAlert != nil || inputModel.confirmationRequested
     }
 
     var body: some View {
@@ -492,9 +579,7 @@ struct UnifiedSearchPaletteView: View {
         }
         .modifier(UnifiedSearchPaletteShadowModifier(isEnabled: showsCustomShadow))
         .onAppear {
-            syncSelection()
             presentRequestedInput()
-            handleQuickSelectionRequest(quickSelectionRequest)
         }
         .onChange(of: pluginHost.actionInputAliases.overrides) {
             guard !isComposingInput else { return }
@@ -509,24 +594,26 @@ struct UnifiedSearchPaletteView: View {
                 inlineMatch = CommandPaletteAliasMatch(item: previous.item, message: previous.message, isAmbiguous: true)
             }
         }
-        .onChange(of: resultIDs) {
-            syncSelection()
+        .onChange(of: numberedResults, initial: true) { _, results in
+            quickSelection.displayedResults = results
         }
-        .onChange(of: quickSelectionRequest) { _, request in
-            handleQuickSelectionRequest(request)
+        .onReceive(quickSelection.requests) { request in
+            guard !isComposingInput, inlineMatch == nil, model.selectQuickResult(request) else { return }
+            activate(request.result)
         }
         .onChange(of: resetRequestID) {
             resetTransientState()
             presentRequestedInput()
         }
         .onDisappear {
+            quickSelection.displayedResults = []
             invalidateExecution()
             inputModel.reset()
             inputDraft = nil
             updateInputQuery("")
             inlineMatch = nil
         }
-        .onChange(of: isRecordingShortcut || pendingAlert != nil || inputModel.confirmationRequested) { _, suspended in
+        .onChange(of: isPresentingAlert) { _, suspended in
             actions.setDismissalSuspended(suspended)
         }
         .onExitCommand { leaveInputOrDismiss() }
@@ -604,6 +691,7 @@ struct UnifiedSearchPaletteView: View {
                 query = String(model.query.dropLast(suffix.count)) + inputModel.message
             }
             isComposingInput = false
+            model.prepareForSearch()
             updateInputQuery(query)
         } else if inlineMatch != nil {
             inlineMatch = nil
@@ -699,17 +787,17 @@ struct UnifiedSearchPaletteView: View {
     }
 
     private func updateInputQuery(_ newQuery: String) {
-        let oldQuery = model.query
         executionFeedback = nil
         inputModel.reset()
         inlineMatch = searchHasMarkedText ? nil
             : pluginHost.commandPaletteAliasResolver.resolve(newQuery)
         model.updateQuery(newQuery, suppressSearch: inlineMatch != nil)
-        syncSelection(resetToFirst: UnifiedSearchSelectionPolicy.shouldResetForQueryChange(from: oldQuery, to: newQuery))
     }
 
     private var searchField: some View {
-        HStack(spacing: PluginPaletteMetrics.searchToolbarSpacing) {
+        // AppKit may deliver several keys before SwiftUI updates the field again.
+        var displayed = inlineMatch == nil ? model.presentation : MacToolsSearchPresentation(sections: [])
+        return HStack(spacing: PluginPaletteMetrics.searchToolbarSpacing) {
             HStack(spacing: PluginPaletteMetrics.searchContentSpacing) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 CommandPaletteSearchField(
@@ -717,7 +805,8 @@ struct UnifiedSearchPaletteView: View {
                     placeholder: AppL10n.search("search.prompt", defaultValue: "搜索插件、设置和命令"),
                     accessibilityLabel: AppL10n.search("search.title", defaultValue: "搜索 MacTools"),
                     accessibilityIdentifier: "mactools.unified-search.field", focusRequestID: focusRequestID,
-                    alternateSubmitModifier: .command, onCommand: handleSearchFieldCommand,
+                    alternateSubmitModifier: .command,
+                    onCommand: { handleSearchFieldCommand($0, displayed: &displayed) },
                     preservesText: { pluginHost.commandPaletteAliasResolver.resolve($0) != nil },
                     onMarkedTextChange: { marked in
                         searchHasMarkedText = marked
@@ -749,7 +838,7 @@ struct UnifiedSearchPaletteView: View {
             HStack {
                 Text(originText)
                 Spacer()
-                Text(resultCountText)
+                if !model.isSearching { Text(resultCountText) }
             }
             .accessibilityElement(children: .combine)
 
@@ -866,9 +955,14 @@ struct UnifiedSearchPaletteView: View {
     }
 
     private var resultList: some View {
-        ScrollViewReader { proxy in
+        let presentation = model.presentation
+        return ScrollViewReader { proxy in
             ScrollView {
-                if results.isEmpty {
+                if model.isSearching {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, minHeight: 220)
+                } else if presentation.results.isEmpty {
                     ContentUnavailableView(
                         AppL10n.search("search.empty.title", defaultValue: "未找到结果"),
                         systemImage: "magnifyingglass",
@@ -882,7 +976,7 @@ struct UnifiedSearchPaletteView: View {
                     .frame(maxWidth: .infinity, minHeight: 220)
                 } else {
                     LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(searchSections) { section in
+                        ForEach(presentation.sections) { section in
                             if let title = section.kind.title {
                                 Text(title)
                                     .font(PluginSettingsTheme.Typography.secondaryLabel)
@@ -892,12 +986,8 @@ struct UnifiedSearchPaletteView: View {
                                     .accessibilityAddTraits(.isHeader)
                             }
 
-                            ForEach(section.results) { result in
-                                resultRow(
-                                    result,
-                                    quickSelectionNumber: quickSelectionNumber(for: result)
-                                )
-                                    .id(result.id)
+                            ForEach(presentation.rows(in: section)) { row in
+                                resultRow(row)
                             }
                         }
                     }
@@ -910,23 +1000,22 @@ struct UnifiedSearchPaletteView: View {
                     for: availableSize.height
                 )
             )
-            .onChange(of: selectedResultID) { _, resultID in
+            .onChange(of: presentation.selectedRowID) { _, resultID in
                 guard let resultID else {
                     return
                 }
 
-                withAnimation(.easeOut(duration: 0.12)) {
+                withAnimation(model.isPresented ? .easeOut(duration: 0.12) : nil) {
                     proxy.scrollTo(resultID, anchor: .center)
                 }
             }
         }
     }
 
-    private func resultRow(
-        _ result: MacToolsSearchResult,
-        quickSelectionNumber: Int?
-    ) -> some View {
-        let isSelected = result.id == selectedResultID
+    private func resultRow(_ row: MacToolsSearchPresentation.Row) -> some View {
+        let result = row.result
+        let quickSelectionNumber = row.quickSelectionNumber
+        let isSelected = row.isSelected
         let showsInlineActions = UnifiedSearchResultRowLayout.showsInlineActions(
             for: result.action,
             isSelected: isSelected
@@ -939,7 +1028,10 @@ struct UnifiedSearchPaletteView: View {
                 : 0
         ) {
             Button {
-                selectedResultID = result.id
+                guard let index = model.results.firstIndex(where: { $0.hasSameActivationTarget(as: result) }) else {
+                    return
+                }
+                model.select(at: index)
                 activate(result)
             } label: {
                 HStack(spacing: PluginPaletteMetrics.rowContentSpacing) {
@@ -996,7 +1088,7 @@ struct UnifiedSearchPaletteView: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.plain)
-            // Selection is owned by `selectedResultID`. Keeping the primary row button out of
+            // Selection is owned by the presentation. Keeping the primary row button out of
             // the focus ring prevents AppKit from rendering a second, conflicting highlight;
             // keyboard activation continues through the search field's Return handling.
             .focusable(false)
@@ -1049,11 +1141,10 @@ struct UnifiedSearchPaletteView: View {
                         return .rejected(error.localizedDescription)
                     }
                 },
-                onBeginRecording: {
-                    isRecordingShortcut = true
-                    actions.setDismissalSuspended(true)
-                },
-                onEndRecording: { isRecordingShortcut = false }
+                // The AppKit popover can open and close between SwiftUI updates.
+                // A shortcut conflict may hand dismissal off to an alert.
+                onBeginRecording: { actions.setDismissalSuspended(true) },
+                onEndRecording: { actions.setDismissalSuspended(isPresentingAlert) }
             )
             .controlSize(.mini)
             .fixedSize(horizontal: true, vertical: false)
@@ -1112,7 +1203,7 @@ struct UnifiedSearchPaletteView: View {
                     )
                 )
                     .lineLimit(1)
-            } else {
+            } else if !model.isSearching {
                 Text(
                     AppL10n.search(
                         "search.footer.tryAnotherQuery",
@@ -1166,20 +1257,8 @@ struct UnifiedSearchPaletteView: View {
         model.results
     }
 
-    private var searchSections: [MacToolsSearchSection] {
-        model.sections
-    }
-
-    private var resultIDs: [String] {
-        results.map(\.id)
-    }
-
     private var selectedResult: MacToolsSearchResult? {
-        guard let selectedResultID else {
-            return nil
-        }
-
-        return results.first { $0.id == selectedResultID }
+        model.presentation.selectedResult
     }
 
     private var resultCountText: String {
@@ -1216,15 +1295,6 @@ struct UnifiedSearchPaletteView: View {
         }
     }
 
-    private func quickSelectionNumber(
-        for result: MacToolsSearchResult
-    ) -> Int? {
-        MacToolsSearchPresentation.quickSelectionNumber(
-            for: result.id,
-            in: results
-        )
-    }
-
     private func accessibilityHint(
         for result: MacToolsSearchResult,
         number: Int?
@@ -1236,29 +1306,6 @@ struct UnifiedSearchPaletteView: View {
         return "⌘\(number). \(result.detail)"
     }
 
-    private func syncSelection(resetToFirst: Bool = false) {
-        selectedResultID = UnifiedSearchSelectionPolicy.selection(
-            currentID: selectedResultID,
-            availableIDs: resultIDs,
-            resetToFirst: resetToFirst
-        )
-    }
-
-    private func moveSelection(by offset: Int) {
-        let availableResults = results
-        guard !availableResults.isEmpty else {
-            return
-        }
-
-        let currentIndex = selectedResultID.flatMap { selectedID in
-            availableResults.firstIndex { $0.id == selectedID }
-        } ?? 0
-        let nextIndex = (currentIndex + offset + availableResults.count) % availableResults.count
-        let result = availableResults[nextIndex]
-        selectedResultID = result.id
-        announceSelection(result)
-    }
-
     private func announceSelection(_ result: MacToolsSearchResult) {
         NSAccessibility.post(
             element: NSApplication.shared,
@@ -1268,14 +1315,6 @@ struct UnifiedSearchPaletteView: View {
                 .priority: NSAccessibilityPriorityLevel.high.rawValue
             ]
         )
-    }
-
-    private func activateSelectedResult() {
-        guard let selectedResult else {
-            return
-        }
-
-        activate(selectedResult)
     }
 
     private var selectedInputCompletion: String? {
@@ -1290,58 +1329,39 @@ struct UnifiedSearchPaletteView: View {
     }
 
     private func handleSearchFieldCommand(
-        _ command: PluginPaletteSearchCommand
+        _ command: PluginPaletteSearchCommand,
+        displayed: inout MacToolsSearchPresentation
     ) {
         switch command {
         case let .moveSelection(offset):
-            moveSelection(by: offset)
+            if let result = model.moveSelection(by: offset, displayed: &displayed) {
+                announceSelection(result)
+            }
         case .submit:
             if let match = inlineMatch {
                 guard isCurrentInlineMatch(match) else { return }
                 if match.message == nil { composeInput(match.item, message: "") }
                 else { submitInline(match) }
-            } else { activateSelectedResult() }
+            } else if let result = model.resultForSubmission(displayed: displayed.selectedResult) {
+                activate(result)
+            }
         case .alternateSubmit:
             if let match = inlineMatch {
                 guard isCurrentInlineMatch(match) else { return }
                 composeInput(match.item, message: match.message ?? "")
+            } else if let result = model.resultForSubmission(displayed: displayed.selectedResult),
+                      case let .executeAction(reference) = result.action,
+                      pluginHost.canPresentActionOwner(for: reference) {
+                _ = pluginHost.presentActionOwner(for: reference)
             }
-            else { openSelectedResultOwner() }
         case .cancel:
             leaveInputOrDismiss()
         }
     }
 
-    private func openSelectedResultOwner() {
-        guard
-            let selectedResult,
-            case let .executeAction(reference) = selectedResult.action,
-            pluginHost.canPresentActionOwner(for: reference)
-        else {
-            return
-        }
-
-        _ = pluginHost.presentActionOwner(for: reference)
-    }
-
-    private func handleQuickSelectionRequest(
-        _ request: UnifiedSearchQuickSelectionRequest?
-    ) {
-        guard
-            let request,
-            actions.consumeQuickSelection(request)
-        else {
-            return
-        }
-
-        guard !isComposingInput, inlineMatch == nil,
-              results.indices.contains(request.number - 1) else {
-            return
-        }
-
-        let result = results[request.number - 1]
-        selectedResultID = result.id
-        activate(result)
+    private var numberedResults: [MacToolsSearchResult] {
+        guard !isComposingInput, inlineMatch == nil else { return [] }
+        return Array(results.prefix(MacToolsSearchPresentation.quickSelectionLimit))
     }
 
     private func activate(_ result: MacToolsSearchResult) {
@@ -1357,6 +1377,7 @@ struct UnifiedSearchPaletteView: View {
     private func execute(_ result: MacToolsSearchResult) {
         switch result.action {
         case let .collectActionInput(item):
+            guard pluginHost.actionInputRegistry.contains(item) else { return }
             composeInput(item, message: "")
         case let .navigate(destination, target):
             if !actions.navigate(destination, target) {
@@ -1365,7 +1386,8 @@ struct UnifiedSearchPaletteView: View {
         case let .executeAction(reference):
             let generation = executionGeneration
             executionTask = Task { @MainActor in
-                guard case let .success(action) = pluginHost.actionRegistry.registeredAction(
+                guard MacToolsSearchIndexBuilder.isCurrentAction(result, pluginHost: pluginHost),
+                      case let .success(action) = pluginHost.actionRegistry.registeredAction(
                     for: reference
                 ), let mode = ActionSurfaceExecutionSupport.preferredMode(
                     for: action.definition
@@ -1396,42 +1418,25 @@ struct UnifiedSearchPaletteView: View {
                     source: .unifiedSearch,
                     mode: mode
                 )
-                if ActionSurfaceExecutionSupport.continuesAfterSurfaceDismissal(
-                    for: action.definition
-                ) {
-                    let start = await pluginHost.actionExecutor
-                        .startSurfaceIndependentTrackingCompletion(
-                            invocation,
-                            expectedDefinition: action.definition,
-                            confirmationService: confirmationService,
-                            completionObserver: model.actionCompletionObserver(for: reference)
-                        )
-                    guard generation == executionGeneration else { return }
-                    actions.setPendingExecutionCancellation(nil)
-                    executionTask = nil
-                    switch start.outcome {
-                    case .started:
-                        actions.dismissAfterSuccessfulExecution()
-                    case .cancelled:
-                        executionFeedback = FeatureL10n.string("操作已取消。")
-                        model.refresh()
-                    case let .rejected(rejection):
-                        executionFeedback = ActionSurfaceExecutionSupport.message(for: rejection)
-                        model.refresh()
-                    }
-                    return
-                }
                 let start = await pluginHost.actionExecutor
                     .startSurfaceIndependentTrackingCompletion(
                         invocation,
                         expectedDefinition: action.definition,
                         confirmationService: confirmationService,
+                        admissionCheck: {
+                            MacToolsSearchIndexBuilder.isCurrentAction(result, pluginHost: pluginHost)
+                        },
                         completionObserver: model.actionCompletionObserver(for: reference)
                     )
                 guard generation == executionGeneration else { return }
                 actions.setPendingExecutionCancellation(nil)
                 switch start.outcome {
                 case .started:
+                    if ActionSurfaceExecutionSupport.continuesAfterSurfaceDismissal(for: action.definition) {
+                        executionTask = nil
+                        actions.dismissAfterSuccessfulExecution()
+                        return
+                    }
                     guard let completion = start.completion else {
                         executionTask = nil
                         executionFeedback = FeatureL10n.string("操作未能开始。")
@@ -1460,7 +1465,7 @@ struct UnifiedSearchPaletteView: View {
                 case let .rejected(rejection):
                     executionTask = nil
                     executionFeedback = ActionSurfaceExecutionSupport.message(for: rejection)
-                    model.refresh()
+                    model.refresh(after: rejection, for: reference)
                 }
             }
             actions.setPendingExecutionCancellation {
@@ -1478,7 +1483,7 @@ struct UnifiedSearchPaletteView: View {
         case let .appHostCommand(expectedDefinition):
             switch AppHostCommandExecutor.perform(
                 expectedDefinition: expectedDefinition,
-                context: commandContext
+                context: model.commandContext
             ) {
             case .performed(.dismissPalette):
                 actions.dismissAfterSuccessfulExecution()
@@ -1496,10 +1501,7 @@ struct UnifiedSearchPaletteView: View {
         invalidateExecution()
         pendingAlert = nil
         executionFeedback = nil
-        model.updateQuery("")
-        model.refresh()
-        selectedResultID = nil
-        syncSelection()
+        searchHasMarkedText = false
     }
 
     private func invalidateExecution() {

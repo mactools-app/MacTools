@@ -30,6 +30,17 @@ struct ClipboardHistoryMutation: Sendable {
                 ? current.isInHistory : after.isInHistory
             result.lastUsedAt = before.lastUsedAt == after.lastUsedAt
                 ? current.lastUsedAt : after.lastUsedAt
+            result.applyRichTextColorMetadata(from: after)
+            if replacesContent {
+                result.applyRichTextColorMetadata(from: current)
+            }
+            if result.allowsPlainTextRichImport == nil {
+                if let eligibility = after.allowsPlainTextRichImport, result.payloadDigest == after.payloadDigest {
+                    result.setPlainTextRichImportEligibility(eligibility)
+                } else if let eligibility = current.allowsPlainTextRichImport, result.payloadDigest == current.payloadDigest {
+                    result.setPlainTextRichImportEligibility(eligibility)
+                }
+            }
             if before.imageSearchText != after.imageSearchText
                 || before.hasCompletedImageTextIndexing != after.hasCompletedImageTextIndexing {
                 if result.payloadDigest == after.payloadDigest {

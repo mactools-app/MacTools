@@ -70,7 +70,7 @@ Every enabled feature also has a setup/review entry through the host. Opening th
 | Stage Manager | 2 | — | — |
 | Storage Explorer | — | — | — |
 | System Data | — | — | — |
-| System Mute | 2 | — | Default output mute, with unavailable readback distinguished |
+| System Mute | 3 | — | Default output mute, with unavailable readback distinguished |
 | Power Actions | 4 | — | — |
 | System Soft Restart | 1 | — | — |
 | System Status | 1 | — | CPU, memory, disk space, battery |
@@ -82,11 +82,13 @@ Every enabled feature also has a setup/review entry through the host. Opening th
 | Xcode Cleanup | 1 | — | — |
 | zsh Config | — | — | — |
 
-Source inventory: 69 plugins and 136 static command declarations. Actual host availability and exposure policy remain authoritative.
+The table lists 137 static commands across 69 plugins. The host determines which commands are available in each session.
 
 ## Acceptance priorities
 
-Direct commands remain available for Window Layouts, appearance, Keep Awake presets, Night Shift, system mute, and named Apple Shortcuts. Read-only voice questions now cover seven providers. App Volume supports its discovered fixed volume presets for running apps; arbitrary volume percentages, generic window geometry, and unsupported parameter combinations require a dedicated adapter rather than invented arguments.
+Direct commands remain available for Window Layouts, appearance, Keep Awake presets, Night Shift, system mute, and named Apple Shortcuts. Read-only voice questions now cover seven providers.
+
+System Mute can set the current audio output to any percentage from 0 to 100, including fractional values. App Volume offers fixed presets for individual running apps. Other per-app percentages, custom window geometry, and unsupported parameter combinations require a dedicated adapter.
 
 The host's Applications entry opens or activates matching apps from standard application folders and running apps elsewhere. Say “Open Google Chrome,” “Switch to Safari,” or “Open TextEdit”; no hotkey assignment, App Hotkeys entry, or Launchpad installation is required. The host revalidates the selected bundle before opening and uses native activation rather than App Hotkeys' visibility toggle. Multiple matches require clarification. App-specific operations such as creating a browser tab remain separate capabilities.
 

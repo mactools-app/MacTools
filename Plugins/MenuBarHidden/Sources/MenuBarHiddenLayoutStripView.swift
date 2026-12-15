@@ -591,11 +591,7 @@ final class MenuBarHiddenItemNSView: NSView, NSDraggingSource {
     required init?(coder _: NSCoder) { fatalError() }
 
     private func configureCancellables() {
-        let tag = item.tag
-        iconCache.$images
-            .map { [weak iconCache] _ in iconCache?.image(for: tag) }
-            .removeDuplicates(by: MenuBarHiddenIconCache.CapturedImage.isVisuallyEqual)
-            .receive(on: DispatchQueue.main)
+        iconCache.imagePublisher(for: item.tag)
             .sink { [weak self] image in
                 self?.cachedImage = image
             }

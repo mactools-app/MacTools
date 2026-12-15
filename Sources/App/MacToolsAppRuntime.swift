@@ -176,7 +176,7 @@ final class MacToolsAppRuntime {
             pluginAutomaticUpdateVersionStore.markAutomaticUpdateChecked(
                 currentAppVersion: currentAppVersion
             )
-            completeBootstrap()
+            completeSynchronousBootstrap()
             return
         }
 
@@ -187,7 +187,7 @@ final class MacToolsAppRuntime {
             || pluginHost.hasPendingDynamicPluginExtractionMigration
         else {
             pluginHost.loadDynamicPluginsIfNeeded()
-            completeBootstrap()
+            completeSynchronousBootstrap()
             return
         }
 
@@ -201,17 +201,20 @@ final class MacToolsAppRuntime {
                     )
                 }
             }
-            appIntentCoordinator.actionRegistryDidBecomeReady()
-            cliDiscovery.markReady()
-            activateAppURLRouter()
+            completeBootstrap()
         }
     }
 
-    private func completeBootstrap() {
+    private func completeSynchronousBootstrap() {
         automationStartupCoordinator.actionRegistryDidBecomeReady()
+        completeBootstrap()
+    }
+
+    private func completeBootstrap() {
         appIntentCoordinator.actionRegistryDidBecomeReady()
         cliDiscovery.markReady()
         activateAppURLRouter()
+        windowRouter?.scheduleCommandPalettePrewarm()
     }
 
     private func startCLIHostIfAvailable() {

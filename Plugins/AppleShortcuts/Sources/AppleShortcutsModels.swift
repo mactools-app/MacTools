@@ -45,13 +45,15 @@ struct AppleShortcutFolder: Codable, Equatable, Hashable, Identifiable, Sendable
 }
 
 struct AppleShortcutsDiscovery: Equatable, Sendable {
-    var shortcuts: [AppleShortcutItem]
+    let shortcuts: [AppleShortcutItem]
+    let shortcutsByID: [UUID: AppleShortcutItem]
     var folders: [AppleShortcutFolder]
     var folderMemberships: [UUID: Set<UUID>]
     var failedFolderIDs: Set<UUID>
 
     static let empty = AppleShortcutsDiscovery(
         shortcuts: [],
+        shortcutsByID: [:],
         folders: [],
         folderMemberships: [:],
         failedFolderIDs: []

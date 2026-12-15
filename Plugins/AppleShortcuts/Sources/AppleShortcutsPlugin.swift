@@ -291,7 +291,7 @@ final class AppleShortcutsPlugin:
     }
 
     func item(id: UUID) -> AppleShortcutItem? {
-        controller.snapshot.discovery.shortcuts.first { $0.id == id }
+        controller.snapshot.discovery.shortcutsByID[id]
     }
 
     func folder(id: UUID) -> AppleShortcutFolder? {

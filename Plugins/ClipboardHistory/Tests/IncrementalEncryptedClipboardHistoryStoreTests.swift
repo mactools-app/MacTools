@@ -1,5 +1,7 @@
+import AppKit
 import CryptoKit
 import Foundation
+import MacToolsPluginKit
 import SQLite3
 import XCTest
 @testable import ClipboardHistoryPlugin
@@ -43,6 +45,101 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         XCTAssertEqual(loadedItem.text, secret)
         XCTAssertEqual(try loadedItem.loadPayload().plainText, secret)
         XCTAssertNotNil(loadedItem.payload)
+    }
+
+    func testRichTextColorRemainsFilterableAfterReloadWithLazyPayload() throws {
+        let fixture = try makeFixture()
+        let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+            .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data("{\\rtf1\\b #f608}".utf8)),
+            .init(typeIdentifier: ClipboardRepresentationType.plainText, data: Data("Design token coral".utf8)),
+        ])])
+        let item = ClipboardHistoryItem(
+            id: UUID(), payload: payload, capturedAt: Date(), sourceApplication: nil,
+            isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#f608", richTextColorVerificationState: .verified
+        )
+        try fixture.store.save([item])
+
+        let reopened = IncrementalEncryptedClipboardHistoryStore(databaseURL: fixture.databaseURL, keyStore: fixture.keyStore)
+        let loaded = try XCTUnwrap(reopened.load().first)
+        XCTAssertNil(loaded.payload)
+        XCTAssertTrue(ClipboardHistoryContentFilter.color.matches(loaded))
+        XCTAssertTrue(loaded.hasCheckedRichTextColor)
+        XCTAssertEqual(loaded.previewFallbackText, "Design token coral")
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: loaded.searchIndex, query: "design token coral"))
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: loaded.searchIndex, query: "#f608"))
+        let swatchHex = try XCTUnwrap(ClipboardColorValue.literal(for: loaded)?.hex)
+        XCTAssertEqual(swatchHex, "#FF660088")
+        XCTAssertTrue(ClipboardHistorySearch.matches(index: loaded.searchIndex, query: swatchHex))
+        XCTAssertEqual(try loaded.loadPayload(), payload)
+    }
+
+    @MainActor
+    func testOlderRichTextRowsResolvePlainTextEligibilityOnDemandAndPersistIt() async throws {
+        let fixture = try makeFixture()
+        let limit = ClipboardRichTextInterpretation.maximumFormattedByteCount
+        let html = "<b>#123ABC</b><!--" + String(repeating: "h", count: limit * 3 / 4) + "-->"
+        let items = [limit * 3 / 4, limit, limit].map { alternateSize in
+            let rtf = "{\\rtf1{\\*\\comment " + String(repeating: "r", count: alternateSize) + "}#123ABC}"
+            let payload = ClipboardHistoryPayload(pasteboardItems: [.init(representations: [
+                .init(typeIdentifier: ClipboardRepresentationType.html, data: Data(html.utf8)),
+                .init(typeIdentifier: ClipboardRepresentationType.rtf, data: Data(rtf.utf8)),
+            ])])
+            return ClipboardHistoryItem(id: UUID(), payload: payload, capturedAt: .now, sourceApplication: nil,
+                isPinned: false, lastUsedAt: nil, richTextColorLiteral: "#123ABC", richTextColorVerificationState: .verified)
+        }
+        try fixture.store.save(items)
+        let expectedAvailability = [true, false, false]
+        XCTAssertEqual(items.map(ClipboardPlainTextConversion.isAvailable(for:)), expectedAvailability)
+
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(fixture.databaseURL.path, &database, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        let connection = try XCTUnwrap(database)
+        defer { sqlite3_close(connection) }
+        let key = SymmetricKey(data: try XCTUnwrap(fixture.keyStore.loadKey()))
+        for (index, item) in items.enumerated() {
+            try editMetadata(for: item.id, key: key, database: connection) { metadata in
+                XCTAssertEqual(metadata.allowsRichTextImport, expectedAvailability[index])
+                XCTAssertEqual(metadata.allowsPreferredRichTextImport, true)
+                // Simulate an earlier draft that wrote the preferred-format flag under the old key.
+                metadata.allowsRichTextImport = true
+                metadata.allowsPreferredRichTextImport = nil
+                metadata.allowsPlainTextRichImport = nil
+                if index == 2 { metadata.colorVerificationState = nil }
+            }
+        }
+
+        let reopened = IncrementalEncryptedClipboardHistoryStore(databaseURL: fixture.databaseURL, keyStore: fixture.keyStore)
+        let suite = "ClipboardEligibilityTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = ClipboardHistorySettingsStore(storage: UserDefaultsPluginStorage(pluginID: "test", userDefaults: defaults))
+        let privateBoard = NSPasteboard.withUniqueName()
+        defer { privateBoard.releaseGlobally() }
+        let controller = ClipboardHistoryController(settings: settings,
+            pasteboard: GeneralClipboardPasteboard(pasteboard: privateBoard), persistence: reopened, monitoringInterval: 60)
+        controller.start()
+        defer { if controller.isLoaded { controller.stop() } }
+        for _ in 0..<100 where !controller.isLoaded { try await Task.sleep(for: .milliseconds(10)) }
+        let loaded = Dictionary(uniqueKeysWithValues: controller.items.map { ($0.id, $0) })
+        for (item, expectedAvailability) in zip(items, expectedAvailability) {
+            let restored = try XCTUnwrap(loaded[item.id])
+            XCTAssertNil(restored.payload)
+            XCTAssertTrue(restored.mayHaveImportableRichText)
+            XCTAssertNil(restored.allowsPlainTextRichImport)
+            XCTAssertFalse(ClipboardPlainTextConversion.isAvailable(for: restored))
+            await controller.resolvePlainTextRichImportEligibility(for: restored)
+            let resolved = try XCTUnwrap(controller.items.first { $0.id == restored.id })
+            XCTAssertEqual(ClipboardPlainTextConversion.isAvailable(for: resolved), expectedAvailability)
+            XCTAssertNil(resolved.payload)
+        }
+        controller.stop() // Flush the metadata writes before opening a new store.
+        let persisted = try IncrementalEncryptedClipboardHistoryStore(databaseURL: fixture.databaseURL, keyStore: fixture.keyStore).load()
+        let byID = Dictionary(uniqueKeysWithValues: persisted.map { ($0.id, $0) })
+        for (item, expectedAvailability) in zip(items, expectedAvailability) {
+            let resolved = try XCTUnwrap(byID[item.id])
+            XCTAssertEqual(resolved.allowsPlainTextRichImport, expectedAvailability)
+            XCTAssertNil(resolved.payload)
+        }
     }
 
     func testTargetedChangesPreserveUnchangedEncryptedRowsAndLazyPayloads() throws {
@@ -290,6 +387,34 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
             throw TestError.invalidMetadata
         }
         return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+    }
+
+    private func editMetadata(
+        for id: UUID,
+        key: SymmetricKey,
+        database: OpaquePointer,
+        edit: (inout IncrementalEncryptedClipboardHistoryStore.StoredMetadata) -> Void
+    ) throws {
+        let envelope = try metadata(for: id, database: database)
+        let header = Data("MTHM1".utf8)
+        let authenticatedID = Data(id.uuidString.utf8)
+        let box = try AES.GCM.SealedBox(combined: envelope.dropFirst(header.count))
+        let plaintext = try AES.GCM.open(box, using: key, authenticating: authenticatedID)
+        var metadata = try JSONDecoder().decode(IncrementalEncryptedClipboardHistoryStore.StoredMetadata.self, from: plaintext)
+        edit(&metadata)
+        let sealed = try AES.GCM.seal(JSONEncoder().encode(metadata), using: key, authenticating: authenticatedID)
+        let updated = header + (try XCTUnwrap(sealed.combined))
+        var statement: OpaquePointer?
+        let result = sqlite3_prepare_v2(database, "UPDATE items SET metadata = ? WHERE id = ?", -1, &statement, nil)
+        guard result == SQLITE_OK, let statement else { throw TestError.sqlite(result) }
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let binding = updated.withUnsafeBytes { bytes in
+            sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), transient)
+        }
+        XCTAssertEqual(binding, SQLITE_OK)
+        XCTAssertEqual(sqlite3_bind_text(statement, 2, id.uuidString, -1, transient), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE)
     }
 
 }

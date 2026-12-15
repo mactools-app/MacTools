@@ -8060,6 +8060,22 @@
         }
       }
     },
+    "panel.color.preview.hexColor": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hex Color" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "十六进制颜色" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "十六進位顏色" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "16進カラー" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "16진수 색상" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Hex-Farbe" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Couleur hexadécimale" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Color hexadecimal" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Cor hexadecimal" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Цвет в HEX" } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Hex Renk" } },
+        "ar": { "stringUnit": { "state": "translated", "value": "لون سداسي عشري" } }
+      }
+    },
     "panel.color.preview.help": {
       "localizations": {
         "ar": {

@@ -59,7 +59,35 @@
     "action.toggle.description": "@standardAction.toggle.description",
     "action.set-enabled.title": "@standardAction.set-enabled.title",
     "action.set-enabled.description": "@standardAction.set-enabled.description",
-    "action.set-enabled.parameter-summary": "@standardAction.set-enabled.description"
+    "action.set-enabled.parameter-summary": "@standardAction.set-enabled.description",
+    "action.set-output-volume.title": {
+      "ar": "ضبط مستوى صوت خرج النظام",
+      "de": "Systemausgabelautstärke einstellen",
+      "en": "Set System Output Volume",
+      "es": "Ajustar volumen de salida del sistema",
+      "fr": "Régler le volume de sortie système",
+      "ja": "システム出力の音量を設定",
+      "ko": "시스템 출력 음량 설정",
+      "pt": "Definir volume de saída do sistema",
+      "ru": "Установить громкость вывода системы",
+      "tr": "Sistem çıkış ses düzeyini ayarla",
+      "zh-Hans": "设置系统输出音量",
+      "zh-Hant": "設定系統輸出音量"
+    },
+    "action.set-output-volume.description": {
+      "ar": "اضبط مستوى صوت خرج الصوت الحالي على نسبة من 0 إلى 100.",
+      "de": "Lautstärke der aktuellen Audioausgabe auf einen Prozentwert von 0 bis 100 einstellen.",
+      "en": "Set the current audio output volume to a percentage from 0 to 100.",
+      "es": "Ajusta el volumen de la salida de audio actual a un porcentaje de 0 a 100.",
+      "fr": "Régler le volume de la sortie audio actuelle à un pourcentage de 0 à 100.",
+      "ja": "現在のオーディオ出力の音量を0〜100パーセントに設定します。",
+      "ko": "현재 오디오 출력 음량을 0~100%로 설정합니다.",
+      "pt": "Defina o volume da saída de áudio atual como uma porcentagem de 0 a 100.",
+      "ru": "Установите громкость текущего аудиовыхода в процентах от 0 до 100.",
+      "tr": "Geçerli ses çıkışının düzeyini 0 ile 100 arasında bir yüzdeye ayarlayın.",
+      "zh-Hans": "将当前音频输出的音量设为 0 到 100 之间的百分比。",
+      "zh-Hant": "將目前音訊輸出的音量設為 0 到 100 之間的百分比。"
+    }
   },
   "version": "2.2.1",
   "minHostVersion": "2.2.0",
@@ -147,7 +175,10 @@
       "audio"
     ],
     "relatedPluginIDs": [],
-    "alternativePluginIDs": []
+    "alternativePluginIDs": [],
+    "localizedSynonymRefs": [
+      "@productStrings.action.set-output-volume.title"
+    ]
   },
   "requirements": {
     "minimumMacOSVersion": "14.0",
@@ -260,6 +291,39 @@
             ],
             "automaticEligible": true,
             "externalInvocation": "allowed"
+          },
+          {
+            "id": "set-output-volume",
+            "title": "@productStrings.action.set-output-volume.title",
+            "description": "@productStrings.action.set-output-volume.description",
+            "keywords": [
+              "system volume",
+              "output volume",
+              "speakers",
+              "percent",
+              "系统音量",
+              "系統音量",
+              "设置系统音量",
+              "設定系統音量",
+              "设置系统输出音量",
+              "設定系統輸出音量"
+            ],
+            "systemImage": "speaker.wave.2",
+            "parameters": [
+              {
+                "id": "percent",
+                "kind": "double",
+                "isRequired": true,
+                "portability": "portable"
+              }
+            ],
+            "permissionIDs": [],
+            "risk": "safe",
+            "surfaces": [
+              "manual"
+            ],
+            "automaticEligible": false,
+            "externalInvocation": "unavailable"
           }
         ],
         "dynamicTemplates": []

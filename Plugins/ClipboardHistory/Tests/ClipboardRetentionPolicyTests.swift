@@ -178,6 +178,7 @@ final class ClipboardRetentionPolicyTests: XCTestCase {
             representationTypeIdentifiers: [ClipboardRepresentationType.plainText],
             payloadDigest: Data(text.utf8),
             allowsRichTextImport: false,
+            allowsPlainTextRichImport: false,
             textCharacterCount: text.count,
             textLineCount: 1,
             isSearchTextTruncated: false,

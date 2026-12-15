@@ -26,8 +26,6 @@ final class MenuBarHiddenController: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var popupPanel: MenuBarHiddenPopupPanel?
     private var isActivated = false
-    private var isSettingsVisible = false
-    private var isHiddenIconsPanelVisible = false
 
     var onStateChange: (() -> Void)?
 
@@ -153,21 +151,8 @@ final class MenuBarHiddenController: ObservableObject {
         manager.canShowHiddenIconsInPanel
     }
 
-    func setSettingsVisible(_ visible: Bool) {
-        isSettingsVisible = visible
-        manager.setSettingsVisible(visible)
-        if visible {
-            manager.refreshPermissions()
-        }
-        updateObservation()
-    }
-
-    func setHiddenIconsPanelVisible(_ visible: Bool) {
-        isHiddenIconsPanelVisible = visible
-        manager.setHiddenIconsPanelVisible(visible)
-        if visible {
-            manager.refreshPermissions()
-        }
+    func setVisible(_ surface: MenuBarHiddenIconSurface, _ visible: Bool) {
+        manager.setVisible(surface, visible)
         updateObservation()
     }
 
@@ -207,15 +192,12 @@ final class MenuBarHiddenController: ObservableObject {
         let panel = popupPanel ?? MenuBarHiddenPopupPanel(controller: self)
         popupPanel = panel
         panel.show(anchor: anchor)
-        setHiddenIconsPanelVisible(true)
+        setVisible(.popup, true)
     }
 
     func closePopup() {
         popupPanel?.orderOut(nil)
-        setHiddenIconsPanelVisible(false)
-        if popupPanel != nil {
-            updateObservation()
-        }
+        setVisible(.popup, false)
     }
 
     private func updateObservation() {
@@ -224,10 +206,9 @@ final class MenuBarHiddenController: ObservableObject {
             return
         }
 
-        let uiVisible = isSettingsVisible || isHiddenIconsPanelVisible
         observer.start()
 
-        if uiVisible {
+        if !manager.visibleSurfaces.isEmpty {
             observer.startPolling()
         } else {
             observer.stopPolling()

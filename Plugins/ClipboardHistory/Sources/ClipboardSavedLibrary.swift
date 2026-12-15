@@ -268,6 +268,7 @@ struct ClipboardSavedItem: Identifiable, Equatable, Sendable {
             searchIndex: searchIndex,
             payloadDigest: payloadDigest,
             allowsRichTextImport: contentKind == .richText,
+            allowsPlainTextRichImport: contentKind == .richText,
             textCharacterCount: templateText?.count ?? templateSearchText?.count ?? title.count,
             textLineCount: max(1, (templateText ?? templateSearchText)?.split(separator: "\n", omittingEmptySubsequences: false).count ?? 1),
             isSearchTextTruncated: false,

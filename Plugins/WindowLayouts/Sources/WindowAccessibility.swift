@@ -51,13 +51,19 @@ protocol WindowFrameReading {
     func isValid(_ window: AccessibilityWindowHandle) async -> Bool
 }
 
+enum WindowFrameWriteResult: Equatable, Sendable {
+    case success
+    case resizedDespiteUnsupported(CGSize)
+}
+
 @MainActor
 protocol WindowFrameWriting {
+    @discardableResult
     func setFrame(
         _ frame: CGRect,
         of window: AccessibilityWindowHandle,
         resize: Bool
-    ) async throws
+    ) async throws -> WindowFrameWriteResult
 
     /// Writes a frame during a continuous pointer gesture. Returning `false` means the
     /// target application was temporarily busy and the caller should coalesce and retry.
@@ -290,12 +296,13 @@ actor WindowAccessibilityWorker: ExternalWindowResolving {
         try setPoint(target.origin, on: externalElement(for: window))
     }
 
+    @discardableResult
     func setFrame(
         _ frame: CGRect,
         of window: AccessibilityWindowHandle,
         resize: Bool,
         preserveEnhancedUI: Bool = true
-    ) throws {
+    ) throws -> WindowFrameWriteResult {
         try Task.checkCancellation()
         let element = try externalElement(for: window)
         guard window.canMove else {
@@ -320,7 +327,7 @@ actor WindowAccessibilityWorker: ExternalWindowResolving {
                     return try pointAttribute(element, kAXPositionAttribute)
                 }
             )
-            return
+            return .success
         }
 
         let originalFrame = CGRect(
@@ -331,7 +338,7 @@ actor WindowAccessibilityWorker: ExternalWindowResolving {
         guard isValid(window) else { throw WindowLayoutError.windowUnavailable }
         let application = AXUIElementCreateApplication(window.identity.processIdentifier)
         AXUIElementSetMessagingTimeout(application, messagingTimeout)
-        try WindowEnhancedUIFrameGuard.perform(
+        return try WindowEnhancedUIFrameGuard.perform(
             preserveEnhancedUI: preserveEnhancedUI,
             readEnabled: {
                 var value: CFTypeRef?
@@ -359,7 +366,7 @@ actor WindowAccessibilityWorker: ExternalWindowResolving {
                 },
                 setSize: { [self] in
                     try Task.checkCancellation()
-                    try setSize($0, on: element)
+                    return try setSize($0, on: element)
                 },
                 readFrame: { [self] in
                     try Task.checkCancellation()
@@ -632,7 +639,10 @@ actor WindowAccessibilityWorker: ExternalWindowResolving {
         }
     }
 
-    private func setSize(_ size: CGSize, on element: AXUIElement) throws {
+    private func setSize(
+        _ size: CGSize,
+        on element: AXUIElement
+    ) throws -> WindowFrameWriteTransaction.SizeWrite {
         var size = size
         guard let value = AXValueCreate(.cgSize, &size) else {
             throw WindowLayoutError.frameWriteFailed
@@ -642,9 +652,14 @@ actor WindowAccessibilityWorker: ExternalWindowResolving {
             kAXSizeAttribute as CFString,
             value
         )
+        if result == .attributeUnsupported {
+            try Task.checkCancellation()
+            return .unsupported(observed: try sizeAttribute(element, kAXSizeAttribute))
+        }
         guard result == .success else {
             throw mappedError(result, fallback: .windowCannotResize)
         }
+        return .success
     }
 
     private func mappedError(_ error: AXError, fallback: WindowLayoutError) -> WindowLayoutError {
@@ -765,11 +780,12 @@ final class AccessibilityWindowFrameAdapter: WindowFrameReading, WindowFrameWrit
         return await worker.isValid(window)
     }
 
+    @discardableResult
     func setFrame(
         _ frame: CGRect,
         of window: AccessibilityWindowHandle,
         resize: Bool
-    ) async throws {
+    ) async throws -> WindowFrameWriteResult {
         if let hostWindow = window.hostWindow {
             guard isValidHostWindow(hostWindow, for: window),
                   let anchorMaximumY = WindowCoordinateSpace.anchorMaximumY(in: NSScreen.screens)
@@ -791,9 +807,9 @@ final class AccessibilityWindowFrameAdapter: WindowFrameReading, WindowFrameWrit
             } else {
                 hostWindow.setFrameOrigin(appKitFrame.origin)
             }
-            return
+            return .success
         }
-        try await worker.setFrame(
+        return try await worker.setFrame(
             frame, of: window, resize: resize,
             preserveEnhancedUI: NSWorkspace.shared.isVoiceOverEnabled || NSWorkspace.shared.isSwitchControlEnabled
         )
@@ -863,6 +879,11 @@ final class AccessibilityWindowFrameAdapter: WindowFrameReading, WindowFrameWrit
 }
 
 enum WindowFrameWriteTransaction {
+    enum SizeWrite {
+        case success
+        case unsupported(observed: CGSize)
+    }
+
     static func applyPosition(
         originalPosition: CGPoint,
         targetPosition: CGPoint,
@@ -881,40 +902,74 @@ enum WindowFrameWriteTransaction {
         }
     }
 
+    @discardableResult
     static func apply(
         originalFrame: CGRect,
         targetFrame: CGRect,
         setPosition: (CGPoint) throws -> Void,
-        setSize: (CGSize) throws -> Void,
+        setSize: (CGSize) throws -> SizeWrite,
         readFrame: (() throws -> CGRect)? = nil
-    ) throws {
+    ) throws -> WindowFrameWriteResult {
+        struct UnchangedSize: Error {}
+        var moved = false
+        var appliedSize: CGSize?
+        func setTargetSize() throws {
+            guard case let .unsupported(size) = try setSize(targetFrame.size) else { return }
+            // A settable AXSize can report unsupported after applying a grid-rounded
+            // size. Compare with the start of the transaction, including on retries.
+            guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+                throw WindowLayoutError.frameReadFailed
+            }
+            if size != originalFrame.size {
+                // A subsequent write of the same size can return success.
+                appliedSize = size
+                return
+            }
+            if approximatelyEqual(size, targetFrame.size) { return }
+
+            let moveMakesRoom = (targetFrame.width > size.width && targetFrame.minX < originalFrame.minX)
+                || (targetFrame.height > size.height && targetFrame.minY < originalFrame.minY)
+            if moved || !moveMakesRoom { throw UnchangedSize() }
+        }
+
         do {
             // Some applications accept an expanded size only after the window has moved far
             // enough to fit it. Reapply both values so either app-specific ordering settles on
             // the requested frame while keeping the transaction bounded.
-            try setSize(targetFrame.size)
+            try setTargetSize()
             try setPosition(targetFrame.origin)
-            try setSize(targetFrame.size)
+            moved = true
+            try setTargetSize()
             try setPosition(targetFrame.origin)
             if let readFrame {
                 let observedFrame = try readFrame()
-                if !approximatelyEqual(observedFrame.size, targetFrame.size) {
-                    try setSize(targetFrame.size)
+                // Moving can give an expanding window more room than the initial write had.
+                if appliedSize != nil { appliedSize = observedFrame.size }
+                if appliedSize == nil, !approximatelyEqual(observedFrame.size, targetFrame.size) {
+                    try setTargetSize()
                     try setPosition(targetFrame.origin)
                 } else if !approximatelyEqual(observedFrame.origin, targetFrame.origin) {
                     try setPosition(targetFrame.origin)
                 }
             }
+            if let appliedSize, appliedSize != originalFrame.size {
+                return .resizedDespiteUnsupported(appliedSize)
+            }
+            return .success
+        } catch is UnchangedSize {
+            if moved, originalFrame.origin != targetFrame.origin { try setPosition(originalFrame.origin) }
+            throw WindowLayoutError.windowCannotResize
         } catch {
             // Either Accessibility write may have partially mutated the window.
-            try? setSize(originalFrame.size)
+            _ = try? setSize(originalFrame.size)
             try? setPosition(originalFrame.origin)
             throw error
         }
     }
 
     private static func approximatelyEqual(_ lhs: CGSize, _ rhs: CGSize) -> Bool {
-        abs(lhs.width - rhs.width) <= 2 && abs(lhs.height - rhs.height) <= 2
+        abs(lhs.width - rhs.width) <= WindowLayoutCalculator.geometryTolerance
+            && abs(lhs.height - rhs.height) <= WindowLayoutCalculator.geometryTolerance
     }
 
     private static func approximatelyEqual(_ lhs: CGPoint, _ rhs: CGPoint) -> Bool {

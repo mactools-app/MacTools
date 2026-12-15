@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import ClipboardHistoryPlugin
 
@@ -40,6 +41,47 @@ final class ClipboardPanelUpdateTests: XCTestCase {
         model.updateItems(items, changedIDs: [items[1].id])
         await model.waitForSearchForTesting()
         XCTAssertTrue(model.visibleItems.isEmpty)
+    }
+
+    func testActiveSearchKeepsItsProgressAndPublishesFreshUnchangedMatches() async {
+        var items = makeItems(3)
+        let model = ClipboardHistoryPanelModel()
+        model.prepareForPresentation(items: items)
+        model.query = "MT88"
+        var searchTransitions: [Bool] = []
+        let transitions = model.$isSearching.dropFirst().sink { searchTransitions.append($0) }
+        defer { transitions.cancel() }
+
+        items[1].setSavedMetadata(.init(title: "Updated tripod", savedAt: .now))
+        model.updateItems(items, changedIDs: [items[1].id])
+        XCTAssertTrue(searchTransitions.isEmpty)
+        await model.waitForSearchForTesting()
+
+        XCTAssertEqual(searchTransitions, [false])
+        XCTAssertEqual(model.visibleItems, items)
+    }
+
+    func testDismissedOpeningPreservesPendingCaptureBeforeTheNextIncrementalCapture() async {
+        let items = makeItems(3)
+        let model = ClipboardHistoryPanelModel()
+        let firstItems = [items[2]]
+        model.prepareForPresentation(items: firstItems, historyRevision: 1, savedRevision: 1)
+        model.updateItems(firstItems, revision: 2)
+        model.prepareForPresentationAsynchronously(items: firstItems, historyRevision: 2, savedRevision: 1)
+        XCTAssertTrue(model.isPreparingPresentation)
+
+        model.updateItems(Array(items.suffix(2)), revision: 3,
+            knownChanges: [.init(id: items[1].id, before: nil, after: items[1])])
+        model.cancelPresentationPreparation()
+        model.updateItems(items, revision: 4,
+            knownChanges: [.init(id: items[0].id, before: nil, after: items[0])])
+
+        for _ in 0..<2 {
+            model.prepareForPresentationAsynchronously(items: items, historyRevision: 4, savedRevision: 1)
+            await model.waitForPresentationPreparationForTesting()
+            await model.waitForSearchForTesting()
+            XCTAssertEqual(model.visibleItems, items)
+        }
     }
 
     func testReusedItemOutsideFilteredPageMovesToFrontInHistoryAndSavedScopes() async {

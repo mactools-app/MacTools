@@ -73,12 +73,20 @@ actor ClipboardPasteboardReaderProcess {
         self.requestTimeout = requestTimeout
     }
 
+    static func htmlColorReader(helperURL: @escaping @Sendable () -> URL?) -> Self {
+        Self(helperURL: helperURL, helperArguments: ["--verify-html-colors"], requestTimeout: .seconds(2))
+    }
+
+    static func htmlPreviewReader(helperURL: @escaping @Sendable () -> URL?) -> Self {
+        Self(helperURL: helperURL, helperArguments: ["--render-html-preview"], requestTimeout: .seconds(2))
+    }
+
     func read(_ request: ClipboardPasteboardReaderRequest) async throws -> ClipboardPasteboardReaderResponse {
+        let operationGeneration = terminationHandle.launchGeneration()
         await acquireRequestSlot()
         defer { releaseRequestSlot() }
         try Task.checkCancellation()
         let requestData = try ClipboardPasteboardReaderWire.encode(request)
-        let operationGeneration = terminationHandle.launchGeneration()
         return try await read(
             request,
             requestData: requestData,
@@ -96,28 +104,15 @@ actor ClipboardPasteboardReaderProcess {
         guard terminationHandle.isCurrent(generation: operationGeneration) else {
             throw CancellationError()
         }
-        let activeSession = try reusableSession()
+        let activeSession = try reusableSession(operationGeneration: operationGeneration)
         let sessionID = activeSession.id
-        do {
-            try ClipboardPasteboardReaderWire.writeFrame(requestData, to: activeSession.input)
-        } catch {
-            terminateSession(id: sessionID)
-            if canRetryAfterSessionFailure, !Task.isCancelled {
-                return try await read(
-                    request,
-                    requestData: requestData,
-                    canRetryAfterSessionFailure: false,
-                    operationGeneration: operationGeneration
-                )
-            }
-            throw error
-        }
-
         let maximumPayload = min(max(request.maximumByteCount, 0), 256 * 1_024 * 1_024)
         let maximumResponseFrameByteCount = maximumPayload * 2 + 1_048_576
+        let input = activeSession.input
         let output = activeSession.output
         let responseTask = Task.detached(priority: .userInitiated) {
-            try ClipboardPasteboardReaderWire.readFrame(
+            try ClipboardPasteboardReaderWire.writeFrame(requestData, to: input)
+            return try ClipboardPasteboardReaderWire.readFrame(
                 from: output,
                 maximumByteCount: maximumResponseFrameByteCount
             )
@@ -150,10 +145,10 @@ actor ClipboardPasteboardReaderProcess {
             responseTask.cancel()
             let didTimeOut = timedOutSessionIDs.remove(sessionID) != nil
             terminateSession(id: sessionID)
+            if didTimeOut { throw TimeoutError() }
             if canRetryAfterSessionFailure,
                !Task.isCancelled,
                terminationHandle.isCurrent(generation: operationGeneration),
-               !didTimeOut,
                !(error is TimeoutError),
                !(error is CancellationError) {
                 return try await read(
@@ -194,19 +189,19 @@ actor ClipboardPasteboardReaderProcess {
         requestWaiters.removeFirst().resume()
     }
 
-    private func reusableSession() throws -> Session {
+    private func reusableSession(operationGeneration: UInt64) throws -> Session {
         if let session {
             if session.process.isRunning {
                 return session
             }
             terminateSession(id: session.id)
         }
-        let launchedSession = try launchSession()
+        let launchedSession = try launchSession(operationGeneration: operationGeneration)
         session = launchedSession
         return launchedSession
     }
 
-    private func launchSession() throws -> Session {
+    private func launchSession(operationGeneration: UInt64) throws -> Session {
         guard let helperURL = helperURL() else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -225,9 +220,8 @@ actor ClipboardPasteboardReaderProcess {
         process.standardInput = inputPipe
         process.standardOutput = outputPipe
         process.standardError = FileHandle.nullDevice
-        let launchGeneration = terminationHandle.launchGeneration()
         try process.run()
-        guard terminationHandle.install(process, generation: launchGeneration) else {
+        guard terminationHandle.install(process, generation: operationGeneration) else {
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             throw CancellationError()
         }
@@ -244,6 +238,8 @@ actor ClipboardPasteboardReaderProcess {
         session?.process.isRunning == true
     }
 
+    var waitingRequestCountForTesting: Int { requestWaiters.count }
+
     private func terminateTimedOutSession(id: UUID) {
         timedOutSessionIDs.insert(id)
         terminateSession(id: id)
@@ -253,9 +249,10 @@ actor ClipboardPasteboardReaderProcess {
         guard let activeSession = session, activeSession.id == id else { return }
         session = nil
         terminationHandle.clear(activeSession.process)
+        if activeSession.process.isRunning {
+            kill(activeSession.process.processIdentifier, SIGKILL)
+        }
         try? activeSession.input.close()
         try? activeSession.output.close()
-        guard activeSession.process.isRunning else { return }
-        kill(activeSession.process.processIdentifier, SIGKILL)
     }
 }

@@ -15,6 +15,11 @@ final class PowerStatusViewModel: ObservableObject {
     @Published private(set) var isEnergyAppsSampled: Bool = false
 
     var onSnapshotChange: (() -> Void)?
+    private let readSnapshot: () -> PowerStatusSnapshot
+
+    init(readSnapshot: @escaping () -> PowerStatusSnapshot = PowerStatusSampler.readSnapshot) {
+        self.readSnapshot = readSnapshot
+    }
 
     private nonisolated(unsafe) var timer: Timer?
     private nonisolated(unsafe) var powerSourceNotifier: CFRunLoopSource?
@@ -73,8 +78,10 @@ final class PowerStatusViewModel: ObservableObject {
                 batteryPowerW: batteryPower
             )
             guard self.sensorGeneration == generation else { return }
+            let countChanged = self.sensorSnapshot.components.count != readings.components.count
             self.sensorSnapshot = readings
             self.sensorTask = nil
+            if countChanged { self.onSnapshotChange?() }
         }
     }
 
@@ -117,6 +124,7 @@ final class PowerStatusViewModel: ObservableObject {
             startMonitoring()
         } else {
             stopMonitoring()
+            onSnapshotChange?()
         }
     }
 
@@ -205,7 +213,7 @@ final class PowerStatusViewModel: ObservableObject {
     // MARK: - Data update
 
     private func updateData() {
-        var newSnapshot = PowerStatusSampler.readSnapshot()
+        var newSnapshot = readSnapshot()
         newSnapshot.smoothedDischargePowerW = updateSmoothedDischargePower(from: newSnapshot)
         // Keep the last list visible while a new background sample is in
         // flight instead of clearing it every two seconds.

@@ -164,6 +164,13 @@ struct CommandPaletteSearchField: NSViewRepresentable {
             configureSingleLineEditing()
         }
 
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let panel = window as? MacToolsCommandPalettePanel {
+                panel.initialFirstResponder = self
+            }
+        }
+
         override var intrinsicContentSize: NSSize {
             var size = super.intrinsicContentSize
             if let font {
@@ -306,6 +313,10 @@ struct CommandPaletteSearchField: NSViewRepresentable {
                         return
                     }
 
+                    if let panel = field.window as? MacToolsCommandPalettePanel, !panel.isVisible {
+                        // The panel focuses the field when ordered. Never poll a prewarmed window.
+                        break
+                    }
                     if focusClaim(field) {
                         completedFocusRequestID = requestID
                         pendingFocusRequestID = nil
