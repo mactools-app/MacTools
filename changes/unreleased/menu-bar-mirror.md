@@ -3,4 +3,4 @@ release: plugin
 type: added
 ---
 
-Menu Bar Mirror reopens with the last icon layout for each display and refreshes it in place. Pin with one click, Command-drag to reorder and use supported popups on macOS 27.
+Menu Bar Mirror keeps icons searchable in full screen. On macOS 27, left and right clicks open supported menus and movable popovers beside the panel, leaving fixed popups at the menu bar.

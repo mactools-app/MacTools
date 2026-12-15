@@ -5,11 +5,16 @@ import SwiftUI
 struct MirrorPanelContent: View {
     @ObservedObject var model: MirrorPanelController
     @FocusState private var focused: String?
+    @State private var searchFocusID: UInt = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     private var items: [MirrorItem] { model.layout.sorted(model.snapshot?.items ?? []) }
-    private var shown: [MirrorItem] { items.filter { !model.layout.hidden.contains($0.id) } }
+    private var shown: [MirrorItem] { model.layout.visible(model.snapshot?.items ?? []) }
+    private var results: [MirrorItem] { model.layout.visible(model.snapshot?.items ?? [], matching: model.query) }
+    private var selectable: [MirrorItem] {
+        results.filter { model.snapshot?.unconfirmed.contains($0.id) != true }
+    }
     private var hidden: [MirrorItem] { items.filter { model.layout.hidden.contains($0.id) } }
     private var customSize: CGSize? { model.editing ? nil : model.panelSize }
     private func text(_ key: String, _ fallback: String) -> String {
@@ -17,34 +22,32 @@ struct MirrorPanelContent: View {
     }
 
     var body: some View {
-        let visible = shown
         Group {
             if model.editing {
                 editor
-            } else if visible.isEmpty {
-                HStack(spacing: 8) {
-                    Group {
-                        if model.snapshot == nil, model.failure == nil {
-                            ProgressView().controlSize(.small).frame(width: 130)
-                        } else {
-                            Text(model.failure ?? (items.isEmpty
-                                ? text("empty", "没有可见的菜单栏项目")
-                                : text("allHidden", "所有项目均已隐藏")))
-                                .font(PluginTypography.detail.font).padding(6)
-                        }
-                    }
-                    controls
-                }
             } else {
-                grid(visible, hiding: false)
+                palette
             }
         }
         .padding(12)
+        .padding(.top, 4)
         .frame(width: customSize?.width, height: customSize?.height)
         .fixedSize()
         .background { PluginPaletteSurface(reducesTransparency: false) }
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
             model.fitContent(size)
+        }
+        .overlay(alignment: .top) {
+            MirrorWindowDragRegion()
+                .frame(width: 72, height: 15)
+                .overlay {
+                    Capsule()
+                        .fill(Color(nsColor: .separatorColor))
+                        .frame(width: 28, height: 3)
+                        .allowsHitTesting(false)
+                }
+                .help(text("panel.drag.help", "拖动以移动窗口"))
+                .accessibilityLabel(text("panel.drag.help", "拖动以移动窗口"))
         }
         .overlay(alignment: .topLeading) {
             if let drag = model.reorder, let icon = model.snapshot?.images[drag.id] {
@@ -58,9 +61,15 @@ struct MirrorPanelContent: View {
                     .accessibilityHidden(true)
             }
         }
+        .onReceive(model.tabBackwards) { backwards in
+            focus(MirrorLayout.tabStop(in: selectable, from: focused, backwards: backwards))
+        }
+        .onChange(of: model.query) { _, value in
+            if value.isEmpty && !model.editing { focus(nil) }
+        }
         .onMoveCommand { direction in
-            guard !model.editing, !shown.isEmpty else { return }
-            let cells = shown
+            guard !model.editing, focused != nil else { return }
+            let cells = results
             guard let index = cells.firstIndex(where: { $0.id == focused }) else {
                 focused = cells.first?.id
                 return
@@ -70,7 +79,7 @@ struct MirrorPanelContent: View {
                 let step = direction == .left ? -1 : 1
                 focused = cells[(index + step + cells.count) % cells.count].id
             case .up, .down:
-                let rows = model.gridLayout(cells).rows
+                let rows = model.gridLayout(cells, fitting: gridViewport.width).rows
                 guard let row = rows.firstIndex(where: { $0.contains(index) }) else { return }
                 let step = direction == .up ? -1 : 1
                 let next = rows[(row + step + rows.count) % rows.count]
@@ -80,6 +89,71 @@ struct MirrorPanelContent: View {
             }
         }
         .onExitCommand { model.escape() }
+    }
+
+    private func focus(_ id: String?) {
+        focused = id
+        if id == nil { searchFocusID &+= 1 }
+    }
+
+    private func searchCommand(_ command: PluginPaletteSearchCommand) {
+        switch command {
+        case .moveSelection(let offset):
+            focus(offset < 0 ? selectable.last?.id : selectable.first?.id)
+        case .submit, .alternateSubmit:
+            if let item = selectable.first { model.click(item, right: false, modifiers: NSEvent.modifierFlags) }
+        case .cancel:
+            model.escape()
+        }
+    }
+
+    // Measure all visible items so typing never resizes the window.
+    private var gridViewport: CGSize {
+        if let size = model.gridSize { return size }
+        let plan = model.gridLayout(shown)
+        let minimum = model.minimumGridSize
+        return CGSize(
+            width: max(minimum.width, plan.rows.map { plan.width($0) }.max() ?? 0),
+            height: max(minimum.height, min(plan.height, model.maxHeight))
+        )
+    }
+
+    private var palette: some View {
+        let viewport = gridViewport
+        let matches = results
+        let placeholder = text("search", "搜索菜单栏项目")
+        return VStack(spacing: 8) {
+            PluginPaletteSearchToolbar(
+                text: $model.query, placeholder: placeholder, accessibilityLabel: placeholder,
+                accessibilityIdentifier: "mactools.menu-bar-mirror.search",
+                clearAccessibilityLabel: text("common.clear", "清除"),
+                focusRequestID: searchFocusID,
+                onCommand: searchCommand
+            ) { controls }
+            Group {
+                if !matches.isEmpty {
+                    grid(matches, hiding: false, viewport: viewport)
+                } else if model.snapshot == nil, model.failure == nil, !model.barHidden {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(model.failure ?? emptyMessage)
+                        .font(PluginTypography.detail.font)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .frame(width: viewport.width, height: viewport.height)
+        }
+        .frame(width: viewport.width)
+    }
+
+    private var emptyMessage: String {
+        if model.barHidden && items.isEmpty {
+            return text("revealBar", "将指针移到屏幕顶部以显示菜单栏项目")
+        }
+        if items.isEmpty { return text("empty", "没有可见的菜单栏项目") }
+        if shown.isEmpty { return text("allHidden", "所有项目均已隐藏") }
+        return text("noMatches", "没有匹配的项目")
     }
 
     private var controls: some View {
@@ -95,8 +169,7 @@ struct MirrorPanelContent: View {
             .help(title)
             more
         }
-        .frame(width: model.menuWidth, height: 32, alignment: .trailing)
-        .background { GridBounds { model.menuView = $0 } }
+        .fixedSize()
     }
 
     private var more: some View {
@@ -106,16 +179,9 @@ struct MirrorPanelContent: View {
                 Button(text("fitContent", "适应内容大小")) { model.resetSize() }
             }
             Toggle(text("preferLocalMenus", "优先使用本地菜单"), isOn: Binding(
-                get: { model.layout.preferLocalMenus ?? true },
+                get: { model.layout.preferLocalMenus == true },
                 set: { model.layout.preferLocalMenus = $0 }
             ))
-            if #available(macOS 27, *) {
-                Toggle(text("hideOriginalPopup", "隐藏原始弹窗"), isOn: Binding(
-                    get: { model.layout.hideOriginalPopup == true },
-                    set: { model.layout.hideOriginalPopup = $0 }
-                ))
-                .help(text("popupControlsHelp", "实时显示原始弹窗后方的画面。按 Esc 退出。"))
-            }
             Toggle(text("blendIcons", "融合图标背景"), isOn: Binding(
                 get: { model.layout.blendIcons == true },
                 set: { model.layout.blendIcons = $0 }
@@ -173,16 +239,14 @@ struct MirrorPanelContent: View {
         .font(PluginTypography.body.font)
     }
 
-    private func grid(_ group: [MirrorItem], hiding: Bool) -> some View {
-        let plan = model.gridLayout(group)
-        let width = plan.rows.map { plan.width($0) }.max() ?? 36
-        let viewport = model.gridSize ?? CGSize(width: model.editing ? model.editorWidth - 16 : width,
-                                                height: min(plan.height, model.maxHeight))
+    private func grid(_ group: [MirrorItem], hiding: Bool, viewport customViewport: CGSize? = nil) -> some View {
+        let plan = model.gridLayout(group, fitting: customViewport?.width)
+        let viewport = customViewport ?? CGSize(width: model.editorWidth - 16, height: min(plan.height, model.maxHeight))
         let frames = plan.frames(in: viewport)
         let preview = model.reorder?.target?.frames ?? [:]
         return ScrollViewReader { reader in
             ScrollView([.horizontal, .vertical]) {
-                VStack(spacing: MirrorLayout.Grid.gap) {
+                VStack(alignment: .leading, spacing: MirrorLayout.Grid.gap) {
                     ForEach(plan.rows, id: \.lowerBound) { range in
                         HStack(spacing: MirrorLayout.Grid.gap) {
                             ForEach(Array(zip(group[range], frames[range])), id: \.0.id) { item, frame in
@@ -190,10 +254,9 @@ struct MirrorPanelContent: View {
                                     .id(item.id)
                             }
                         }
-                        .padding(.trailing, plan.inset(range))
                     }
                 }
-                .frame(minWidth: viewport.width, minHeight: viewport.height)
+                .frame(minWidth: viewport.width, minHeight: viewport.height, alignment: .topLeading)
                 .background {
                     if !model.editing { GridBounds { model.gridContent = $0 } }
                 }
@@ -203,11 +266,6 @@ struct MirrorPanelContent: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(width: viewport.width, height: viewport.height)
-            .overlay(alignment: .topTrailing) {
-                if !model.editing {
-                    controls.padding(.top, (plan.rowHeight - 32) / 2)
-                }
-            }
             .background {
                 if !model.editing { GridBounds(register: model.registerGrid) }
             }
@@ -320,7 +378,25 @@ struct MirrorPanelContent: View {
     }
 }
 
-/// Register native coordinates for the viewport, scrolling content and toolbar.
+private struct MirrorWindowDragRegion: NSViewRepresentable {
+    final class DragView: NSView {
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .openHand)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            NSCursor.closedHand.push()
+            defer { NSCursor.pop() }
+            window.performDrag(with: event)
+        }
+    }
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
+}
+
+/// Register native coordinates for the viewport and scrolling content.
 private struct GridBounds: NSViewRepresentable {
     let register: (NSView) -> Void
     func makeNSView(context: Context) -> NSView { NSView() }
@@ -342,7 +418,7 @@ private struct SecondaryClick: NSViewRepresentable {
         override func rightMouseDown(with event: NSEvent) {}
         override func rightMouseUp(with event: NSEvent) { action?(event.modifierFlags) }
         override func mouseDown(with event: NSEvent) {}
-        override func mouseUp(with event: NSEvent) { action?(event.modifierFlags) }
+        override func mouseUp(with event: NSEvent) { action?(event.modifierFlags.subtracting(.control)) }
     }
 
     func makeNSView(context: Context) -> Target { Target() }

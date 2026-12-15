@@ -6,30 +6,22 @@ After the first capture, Mirror keeps the most recent icon grid for each connect
 
 Mirror starts a fresh scan each time it opens. Dimmed icons may show old readings. A quick click waits for Mirror to confirm the item and its position. While the panel is open, Mirror waits one second between scans and pauses during interactions such as dragging or editing. It stops scanning when closed.
 
-The panel follows the display under the pointer. Click or right-click an icon to browse its available commands beside it. **More → Prefer Local Menus** is on by default. If a third-party item has no ready menu, Mirror looks for supported commands in the app’s main menu without pressing the status item. Selecting a command such as Settings may open a window.
+The panel follows the display under the pointer. Click an icon for its main action. Right-click or Control-click to send a secondary click to the original item. On macOS 27, Mirror places movable popovers and supported command menus beside the panel. If a popup cannot move or a menu has custom controls, use the original at the menu bar. The pointer may move there when the click is delivered.
 
-Turn off **Prefer Local Menus** to open third-party popups directly when there is no ready menu. On macOS 27, Mirror places supported movable popovers near the icon. For supported fixed popups you can press buttons, toggle switches and scroll vertical lists in a live copy beside Mirror. The original window stays open. Keyboard and VoiceOver users can use the native command list. MacTools and system controls retain their native behavior.
+Turn on **More → Prefer Local Menus** to browse supported app commands when a third-party item has no ready menu. Choose **Open Original Menu** to send the click to the menu bar item. Option-click also sends the click directly with the modifier held.
 
-### Hide the original popup
+Type in the search field to filter visible items by name or app. Tab and Shift-Tab move through the matches and back to search. Use the arrow keys to navigate and Return to open the focused item or the first match from search. Escape clears the search before closing the panel. Increase Contrast and Differentiate Without Color preserve the system focus ring.
 
-On macOS 27, turn on **More → Hide Original Popup** to cover a supported popup while using the live copy. With **Prefer Local Menus** off, click an icon once. With it on, choose **Mirror Popup Controls** from the local menu when available. This command needs a previous popup position. If hiding is off, it offers a list of named controls instead.
+When the menu bar hides in full screen, you can still search and navigate the last dimmed icons captured on that display. If the panel has no preview, move the pointer to the top of the screen once. Mirror refreshes automatically when the bar is visible.
 
-The original popup stays active under a live view of the area behind it. A still image covers the area while capture starts. The copy stays open until you dismiss it or the source or capture becomes unavailable. Press Escape or click outside to dismiss. Clicking the covered area dismisses the copy without activating anything underneath.
+Activating a cached item can briefly move the pointer to the top edge to reveal the menu bar. Mirror restores the pointer unless you move it. If the original item cannot be verified, Mirror skips the click. Reveal the menu bar manually and try again.
 
-On the first opening after an app launches, its popup may appear briefly. If Mirror cannot verify the windows, start capture or fit the copy and cover separately, the original may remain visible. Images stay in memory.
-
-Turn off **Hide Original Popup** to see both windows. Use the original for typing, dragging or unsupported controls. **Open Original Menu** and Option-click still allow direct interaction with the original.
-
-Use the arrow keys to move the focus highlight and Return to activate an item. Increase Contrast and Differentiate Without Color preserve the system focus ring.
-
-Only visible items exposed by macOS can be mirrored. Reveal an auto-hidden menu bar if the panel is empty.
-
-Turn on **More → Blend Icon Backgrounds** to show icons, readings and supported Live Activities directly on the glass. Colored badges keep their color. For some active indicators, the symbol takes on the color of its background. If Mirror cannot separate the artwork safely, it keeps the original image. Turn blending off to see all items as they appear in the menu bar.
+Turn on **More → Blend Icon Backgrounds** to show icons, readings and supported Live Activities directly on the glass. Colored badges keep their color. For some active indicators, the symbol takes on the color of its background. If a capture briefly fails to separate an icon from its background, Mirror can keep the last matching icon for one refresh. If blending still fails, it shows the original image. Turn blending off to see all items as they appear in the menu bar.
 
 Hold **Command** and drag an icon to reorder it directly in Mirror. Other icons slide aside to show where the item will land. With Reduce Motion enabled, they move immediately. Press Escape or drop outside the icon area to cancel. This switches Mirror to manual order after a move and leaves the macOS menu bar unchanged.
 
 Choose **More → Edit Layout** to change the layout or sort order. Drag to reorder, click to hide or restore, then choose **Done**. A wide indicator such as System Status stays together as one item. Manual changes affect only this panel. Apps with multiple unnamed items may change their relative order after a relaunch.
 
-Drag an edge or corner to resize the panel. Icons adjust in size and wrap into rows. Scroll to reach additional rows in a small panel. Mirror remembers the size for each display. Choose **More → Fit to Content** to restore automatic sizing on the current display.
+Drag an edge or corner to resize the panel. Icons and search results start at the top left and wrap into rows. The panel keeps room for the search controls and two rows of icons. Scroll to reach additional rows. Mirror remembers the size for each display. Choose **More → Fit to Content** to restore automatic sizing on the current display.
 
-Drag empty space to move the panel. Click the pin beside **More (…)** to keep it visible. Click the filled pin to unpin it. Escape or the shortcut closes it. A pinned panel keeps its position when reopened. Per-display positions and item layout stay on this Mac.
+Drag the handle above search or empty space to move the panel. Click the pin beside **More (…)** to keep it visible. Click the filled pin to unpin it. Escape or the shortcut closes it. A pinned panel keeps its position when reopened. Per-display positions and item layout stay on this Mac.

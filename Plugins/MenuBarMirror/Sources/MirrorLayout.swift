@@ -5,9 +5,12 @@ struct MirrorItem: Identifiable, Equatable, Sendable {
     let pid: pid_t
     let name: String
     let frame: CGRect
+    var appName: String?
     var nameRank: Int?
 
-    var isActivity: Bool { id.contains("/live-activity-pill-") }
+    var isActivity: Bool {
+        id.contains("/live-activity-pill-") || (id.hasPrefix("com.apple.MenuBarAgent/") && id.contains("pill"))
+    }
 }
 
 struct MirrorLayout: Codable, Equatable {
@@ -22,20 +25,41 @@ struct MirrorLayout: Codable, Equatable {
     var hidden: Set<String> = []
     var blendIcons: Bool?
     var preferLocalMenus: Bool?
-    var hideOriginalPopup: Bool?
     var pinned = false
     var positions: [String: CGPoint] = [:]
     var pinnedDisplay: String?
     // An absent entry means fit to content, including layouts saved before resizing.
     var sizes: [String: CGSize]?
 
-    static let minimumSize = CGSize(width: 198, height: 96)
+    // The toolbar and padding leave space for three compact rows or two large ones.
+    static let minimumSize = CGSize(width: 360, height: 184)
+
+    func visible(_ items: [MirrorItem], matching query: String = "") -> [MirrorItem] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sorted(items).filter { item in
+            !hidden.contains(item.id) && (term.isEmpty || item.name.localizedStandardContains(term)
+                || item.appName?.localizedStandardContains(term) == true)
+        }
+    }
+
+    // A nil stop is the search field at either end of the displayed order.
+    static func tabStop(in items: [MirrorItem], from focused: String?, backwards: Bool) -> String? {
+        guard let index = items.firstIndex(where: { $0.id == focused }) else {
+            return backwards ? items.last?.id : items.first?.id
+        }
+        let next = index + (backwards ? -1 : 1)
+        return items.indices.contains(next) ? items[next].id : nil
+    }
 
     func size(on screen: String, available: CGSize) -> CGSize? {
         guard let size = sizes?[screen], size.width.isFinite, size.height.isFinite,
               size.width > 0, size.height > 0 else { return nil }
-        return CGSize(width: min(available.width, max(Self.minimumSize.width, size.width)),
-                      height: min(available.height, max(Self.minimumSize.height, size.height)))
+        return Self.constrainedSize(size, available: available)
+    }
+
+    static func constrainedSize(_ size: CGSize, available: CGSize) -> CGSize {
+        CGSize(width: min(available.width, max(minimumSize.width, size.width)),
+               height: min(available.height, max(minimumSize.height, size.height)))
     }
 
     mutating func remember(_ size: CGSize?, on screen: String) {
@@ -80,7 +104,7 @@ struct MirrorLayout: Codable, Equatable {
     }
 
     mutating func reorder(_ id: String, to insertion: Insertion, items: [MirrorItem]) {
-        let shown = sorted(items).filter { !hidden.contains($0.id) }.map(\.id)
+        let shown = visible(items).map(\.id)
         guard let start = shown.firstIndex(of: id), let target = shown.firstIndex(of: insertion.id) else { return }
         let slot = target + (insertion.after ? 1 : 0)
         guard slot != start, slot != start + 1 else { return }
@@ -135,29 +159,22 @@ struct MirrorLayout: Codable, Equatable {
         let widths: [CGFloat]
         let rows: [Range<Int>]
         let iconHeight: CGFloat
-        let menuWidth: CGFloat
-        let scrolls: Bool
         var rowHeight: CGFloat { iconHeight + 10 }
         var height: CGFloat { CGFloat(max(1, rows.count)) * (rowHeight + Self.gap) - Self.gap }
 
-        func inset(_ row: Range<Int>) -> CGFloat {
-            scrolls || row.lowerBound == 0 ? menuWidth : 0
-        }
-
         func width(_ row: Range<Int>) -> CGFloat {
-            widths[row].reduce(0, +) + CGFloat(row.count - 1) * Self.gap + inset(row)
+            widths[row].reduce(0, +) + CGFloat(row.count - 1) * Self.gap
         }
 
-        // Match the centered stacks. The actual buttons stay in place for
+        // Match the top-leading stacks. The actual buttons stay in place for
         // hit testing and scrolling while their artwork moves between rows.
         func frames(in viewport: CGSize, fittingHeight: CGFloat = .greatestFiniteMagnitude) -> [CGRect] {
             var result: [CGRect] = []
             let step = min(rowHeight + Self.gap, (fittingHeight + Self.gap) / CGFloat(max(1, rows.count)))
-            var y = max(0, (viewport.height - height) / 2)
+            var y: CGFloat = 0
             for row in rows {
-                let rowWidth = width(row)
-                let scale = min(1, (viewport.width - inset(row)) / (rowWidth - inset(row)))
-                var x = max(0, (viewport.width - rowWidth) / 2)
+                let scale = min(1, viewport.width / width(row))
+                var x: CGFloat = 0
                 for index in row {
                     result.append(CGRect(x: x, y: y, width: widths[index] * scale, height: step - Self.gap))
                     x += (widths[index] + Self.gap) * scale
@@ -168,36 +185,25 @@ struct MirrorLayout: Codable, Equatable {
         }
     }
 
-    // Reserve only the first row's trailing end for Pin and More. If rows can scroll
-    // under the button, keep that narrow strip clear throughout the grid.
-    func grid(widths: [CGFloat], viewport: CGSize?, limit: CGFloat,
-              menuWidth: CGFloat = 0, maxHeight: CGFloat = .greatestFiniteMagnitude) -> Grid {
+    func grid(widths: [CGFloat], viewport: CGSize?, limit: CGFloat) -> Grid {
         let width = viewport?.width ?? limit
-        let height = viewport?.height ?? maxHeight
-        func plan(_ iconHeight: CGFloat, scrolling: Bool = false) -> Grid {
-            let line = width - (scrolling ? menuWidth : 0)
-            let firstInset = scrolling ? 0 : menuWidth
-            let sizes = widths.enumerated().map { index, natural in
-                let scaled = ceil((natural - 8) * iconHeight / 28) + 8
-                return min(max(10, line - (index == 0 ? firstInset : 0)), scaled)
-            }
-            let rows = Self.rows(widths: sizes, maxWidth: style == .column ? 0 : line,
-                                 spacing: Grid.gap, firstInset: firstInset)
-            return Grid(widths: sizes, rows: rows, iconHeight: iconHeight, menuWidth: menuWidth, scrolls: scrolling)
+        func plan(_ iconHeight: CGFloat) -> Grid {
+            let sizes = widths.map { min(width, ceil(($0 - 8) * iconHeight / 28) + 8) }
+            let rows = Self.rows(widths: sizes, maxWidth: style == .column ? 0 : width, spacing: Grid.gap)
+            return Grid(widths: sizes, rows: rows, iconHeight: iconHeight)
         }
-        let heights: [CGFloat] = viewport == nil ? [28] : [36, 34, 32, 30, 28, 26, 24]
-        for size in heights {
+        guard let viewport else { return plan(28) }
+        for size in stride(from: CGFloat(36), through: 26, by: -2) {
             let candidate = plan(size)
-            if candidate.height <= height { return candidate }
+            if candidate.height <= viewport.height { return candidate }
         }
-        return plan(viewport == nil ? 28 : 24, scrolling: true)
+        return plan(24)
     }
 
-    static func rows(widths: [CGFloat], maxWidth: CGFloat, spacing: CGFloat,
-                     firstInset: CGFloat = 0) -> [Range<Int>] {
+    static func rows(widths: [CGFloat], maxWidth: CGFloat, spacing: CGFloat) -> [Range<Int>] {
         var result: [Range<Int>] = []
         var start = 0
-        var used = firstInset
+        var used: CGFloat = 0
         for (index, width) in widths.enumerated() {
             if index > start, used + spacing + width > maxWidth {
                 result.append(start..<index)

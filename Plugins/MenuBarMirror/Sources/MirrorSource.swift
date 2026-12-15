@@ -21,15 +21,6 @@ extension MirrorDisplay {
         strip = CGRect(origin: bounds.origin, size: CGSize(width: bounds.width, height: height))
     }
 
-    func backdropConfiguration(_ region: CGRect) -> SCStreamConfiguration {
-        let config = SCStreamConfiguration()
-        config.sourceRect = region.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
-        config.width = Int(region.width * scale)
-        config.height = Int(region.height * scale)
-        config.showsCursor = false
-        return config
-    }
-
     func contains(_ frame: CGRect) -> Bool {
         frame.width >= 2 && frame.width < strip.width * 0.8 && frame.height >= 6
             && frame.height <= strip.height + 3 && strip.insetBy(dx: -1, dy: -2).contains(frame)
@@ -38,9 +29,22 @@ extension MirrorDisplay {
 
 struct MirrorSnapshot: Sendable {
     var items: [MirrorItem]
-    let images: [String: MirrorIcon]
+    var images: [String: MirrorIcon]
     var blended = false
+    var barHidden = false
     var unconfirmed: Set<String> = []
+
+    // A menu animation can spoil the edge sample for one frame. Reuse only
+    // a matching live image, never a preview or an already borrowed image.
+    mutating func smoothBlendFailures(after previous: MirrorSnapshot) {
+        guard blended, previous.blended else { return }
+        for item in items where images[item.id]?.blendFailed == true {
+            guard !unconfirmed.contains(item.id), previous.confirmedTarget(item)?.name == item.name,
+                  var clean = previous.images[item.id], !clean.blendFailed else { continue }
+            clean.blendFailed = true
+            images[item.id] = clean
+        }
+    }
 
     func confirmedTarget(_ item: MirrorItem) -> MirrorItem? {
         guard !unconfirmed.contains(item.id) else { return nil }
@@ -105,8 +109,9 @@ actor MirrorSource {
            let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent")
             .first?.processIdentifier,
            let windows = application(pid).attribute(kAXWindowsAttribute) as? [AXUIElement] {
-            var result: [Candidate] = []
+            var bars: [[Candidate]] = []
             for window in windows {
+                var result: [Candidate] = []
                 guard !Task.isCancelled else { return [] }
                 AXUIElementSetMessagingTimeout(window, 0.12)
                 guard let bar = window.bounds, bar.intersects(display.strip) else { continue }
@@ -130,8 +135,24 @@ actor MirrorSource {
                     }
                     result.append(Candidate(frame: rect, element: source, owner: source.process ?? pid))
                 }
+                if !result.isEmpty { bars.append(result) }
             }
-            return result
+            guard bars.count > 1 else { return bars.first ?? [] }
+            // In a full-screen Space, MenuBarAgent can keep both the desktop
+            // and the revealed bar. Only trust differing slots that hit a live item.
+            var active: [Candidate] = []
+            for bar in bars {
+                for candidate in bar {
+                    let frame = candidate.frame, owner = candidate.owner
+                    let shared = bars.allSatisfy { group in
+                        group.contains { $0.frame == frame && $0.owner == owner }
+                    }
+                    if shared || hitMatches(frame, owner: owner, on: display, forClick: true) {
+                        active.append(candidate)
+                    }
+                }
+            }
+            return active
         }
 
         // Older systems expose their items through each app's extras menu.
@@ -154,6 +175,7 @@ actor MirrorSource {
         let pid: pid_t
         let name: String
         let frame: CGRect
+        var appName: String?
     }
 
     // AXUIElement is not Sendable. Each batch owns the elements of one
@@ -195,7 +217,8 @@ actor MirrorSource {
                 }
                 let name = [description, app?.localizedName, identifier]
                     .compactMap { $0 }.first { !$0.isEmpty } ?? owner
-                result.append(Metadata(key: "\(owner)/\(identifier)", pid: pid, name: name, frame: candidate.frame))
+                result.append(Metadata(key: "\(owner)/\(identifier)", pid: pid, name: name,
+                                       frame: candidate.frame, appName: app?.localizedName))
             }
             return result
         }
@@ -224,7 +247,8 @@ actor MirrorSource {
         for entry in sorted {
             let index = counts[entry.key, default: 0]
             counts[entry.key] = index + 1
-            items.append(MirrorItem(id: "\(entry.key)/\(index)", pid: entry.pid, name: entry.name, frame: entry.frame))
+            items.append(MirrorItem(id: "\(entry.key)/\(index)", pid: entry.pid, name: entry.name,
+                                    frame: entry.frame, appName: entry.appName))
         }
         return items
     }
@@ -249,7 +273,7 @@ actor MirrorSource {
 
     private func screenshotSelectionCovers(_ display: MirrorDisplay) -> Bool {
         // Both macOS screenshot shortcuts put a selection window over the menu bar.
-        // Check only when item hit testing fails. A hidden bar still clears the panel.
+        // Check only when item hit testing fails. Keep screenshot selection distinct from auto-hide.
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
         return windows.contains { window in
@@ -283,7 +307,7 @@ actor MirrorSource {
         // A hidden bar can retain stale AX frames. Do not mirror application content behind it.
         guard candidates.reversed().contains(where: { hitMatches($0.frame, owner: $0.owner, on: display) }) else {
             if screenshotSelectionCovers(display) { throw Failure.screenshotSelection }
-            return MirrorSnapshot(items: [], images: [:])
+            return MirrorSnapshot(items: [], images: [:], blended: blendIcons, barHidden: true)
         }
         // Screen capture and the first AX handshake with each owner are
         // independent once the visible strip has been verified.
@@ -330,15 +354,21 @@ actor MirrorSource {
         }
         let transform = CGAffineTransform(scaleX: CGFloat(image.width) / region.width,
                                           y: CGFloat(image.height) / region.height)
+        // Keep the accessibility frames unchanged for clicks, ordering and layout.
+        // Include dividers even when their owner did not answer the metadata query.
+        let narrowEdges = candidates.compactMap { $0.frame.width < $0.frame.height ? $0.frame.maxX : nil }
         let crops = await withTaskGroup(of: (String, MirrorIcon).self) { group in
             var result: [String: MirrorIcon] = [:]
             for item in items {
                 guard !Task.isCancelled else { break }
                 let local = item.frame.offsetBy(dx: -region.minX, dy: -region.minY)
-                guard let crop = image.cropping(to: local.applying(transform).integral) else { continue }
+                let adjacent = narrowEdges.contains { abs($0 - item.frame.minX) * transform.a <= 1 }
+                guard let crop = MirrorIcon.crop(local.applying(transform).integral, from: image,
+                                                 afterNarrowItem: adjacent) else { continue }
                 if blendIcons {
                     group.addTask {
-                        let icon = MirrorIcon.blended(crop, activity: item.isActivity) ?? MirrorIcon(image: crop)
+                        let icon = MirrorIcon.blended(crop, activity: item.isActivity)
+                            ?? MirrorIcon(image: crop, blendFailed: true)
                         return (item.id, icon)
                     }
                 } else {
@@ -351,17 +381,6 @@ actor MirrorSource {
         try Task.checkCancellation()
         return MirrorSnapshot(items: items.filter { crops[$0.id] != nil }, images: crops,
                               blended: blendIcons, unconfirmed: Set(waiting.map(\.id)))
-    }
-
-    func backdrop(for hint: MirrorPopupHint, item: MirrorItem, on display: MirrorDisplay) async -> CGImage? {
-        guard let filter, filteredDisplay == display,
-              validatedTarget(item, on: display) != nil, popupHint(for: item, on: display) == hint else { return nil }
-        return await captureBackdrop(hint, on: display, filter: filter)
-    }
-
-    func captureBackdrop(_ hint: MirrorPopupHint, on display: MirrorDisplay, filter: SCContentFilter) async -> CGImage? {
-        let config = display.backdropConfiguration(hint.region)
-        return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
 
     enum Failure: Error { case unavailable, screenshotSelection }
@@ -409,6 +428,70 @@ actor MirrorSource {
         }
     }
 
+    // Full screen can shift extras. Only follow a moved item when it was
+    // the owner's sole item in both snapshots, with an unchanged identity.
+    static func revealedTarget(_ requested: MirrorItem, wasOnlyItem: Bool, in live: [MirrorItem]) -> MirrorItem? {
+        if let same = target(requested, in: live) { return same }
+        guard wasOnlyItem else { return nil }
+        let owned = live.filter { $0.pid == requested.pid }
+        guard owned.count == 1, let item = owned.first, item.id == requested.id,
+              item.name == requested.name else { return nil }
+        return item
+    }
+
+    // Auto-hide responds to a short approach to the edge. Never change the
+    // user's menu bar preference or press an item to reveal the strip.
+    func revealForClick(_ item: MirrorItem, on display: MirrorDisplay, wasOnlyItem: Bool = false) async -> MirrorItem? {
+        func permitted() -> Bool {
+            !Task.isCancelled && AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
+                && CGDisplayBounds(display.id) == display.bounds
+                && !CGEventSource.buttonState(.combinedSessionState, button: .left)
+                && !CGEventSource.buttonState(.combinedSessionState, button: .right)
+        }
+        func resolve() -> MirrorItem? {
+            guard let live = Self.revealedTarget(item, wasOnlyItem: wasOnlyItem, in: discover(display)),
+                  hitMatches(live.frame, owner: live.pid, on: display, forClick: true) else { return nil }
+            return live
+        }
+        guard permitted(), !screenshotSelectionCovers(display) else { return nil }
+        if candidates(display).contains(where: { hitMatches($0.frame, owner: $0.owner, on: display) }) {
+            return resolve()
+        }
+        guard let origin = CGEvent(source: nil)?.location else { return nil }
+
+        var last = origin
+        func stillAtEdge() -> Bool {
+            guard let cursor = CGEvent(source: nil)?.location else { return false }
+            return hypot(cursor.x - last.x, cursor.y - last.y) < 2
+        }
+        defer {
+            // Respect pointer movement during the transition.
+            if last != origin, stillAtEdge(), CGDisplayBounds(display.id) == display.bounds {
+                // A synthetic move here can hide the bar before the verified
+                // action reaches its owner. Restore the cursor without a move event.
+                CGWarpMouseCursorPosition(origin)
+            }
+        }
+        for offset: CGFloat in [12, 4, 1, 0, 0, 0] {
+            let edge = CGPoint(x: display.bounds.minX + display.bounds.width * 0.75, y: display.bounds.minY + offset)
+            guard permitted(), stillAtEdge(),
+                  let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                                     mouseCursorPosition: edge, mouseButton: .left) else { return nil }
+            move.setIntegerValueField(.mouseEventDeltaY, value: -4)
+            move.post(tap: .cghidEventTap)
+            last = edge
+            try? await Task.sleep(for: .milliseconds(45))
+        }
+        let deadline = ContinuousClock.now + .milliseconds(600)
+        while .now < deadline, permitted(), stillAtEdge() {
+            if let live = resolve(), permitted(), stillAtEdge(), !screenshotSelectionCovers(display) {
+                return live
+            }
+            try? await Task.sleep(for: .milliseconds(55))
+        }
+        return nil
+    }
+
     func validatedTarget(_ item: MirrorItem, on display: MirrorDisplay) -> MirrorItem? {
         guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), !Task.isCancelled,
               CGDisplayBounds(display.id) == display.bounds,
@@ -426,37 +509,63 @@ actor MirrorSource {
         // Only a definite lack of support permits a second, coordinate-based attempt.
         let route = live.pressRoute(on: display.id, right: right, preferPress: preferPress)
         guard route != .mainActor else { return (false, nil) }
-        if route == .external {
+        func directHit() -> AXUIElement? {
             var hit: AXUIElement?
-            if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
-               let hit, hit.process == live.pid, hit.attribute(kAXRoleAttribute) as? String == kAXMenuBarItemRole,
-               let frame = hit.bounds, frame.contains(point), live.frame.insetBy(dx: -2, dy: -2).contains(frame),
-               hit.canPress {
-                guard !Task.isCancelled, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess() else { return (false, nil) }
-                let watch = anchor == nil ? nil : popupWatch(for: live, hit: hit)
-                guard !Task.isCancelled else { return (false, nil) }
-                AXUIElementSetMessagingTimeout(hit, 0.6)
-                switch AXUIElementPerformAction(hit, kAXPressAction as CFString) {
-                case .success:
-                    guard let watch, let anchor else { return (true, nil) }
-                    let popup = await positionPopup(watch, hit: hit, item: live, display: display, anchor: anchor)
-                    return (true, popup)
-                case .actionUnsupported, .notImplemented: break
-                default: return (false, nil)
-                }
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
+                  let hit, hit.process == live.pid, hit.attribute(kAXRoleAttribute) as? String == kAXMenuBarItemRole,
+                  let frame = hit.bounds, frame.contains(point), live.frame.insetBy(dx: -2, dy: -2).contains(frame)
+            else { return nil }
+            return hit
+        }
+        let hit = (route == .external || (right && anchor != nil && !live.isOwned)) ? directHit() : nil
+        let watch = anchor == nil ? nil : hit.flatMap { popupWatch(for: live, hit: $0, secondary: right) }
+        if route == .external, let hit, hit.canPress {
+            guard !Task.isCancelled, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess() else { return (false, nil) }
+            AXUIElementSetMessagingTimeout(hit, 0.6)
+            switch AXUIElementPerformAction(hit, kAXPressAction as CFString) {
+            case .success:
+                guard let watch, let anchor else { return (true, nil) }
+                let popup = await positionPopup(watch, hit: hit, item: live, display: display, anchor: anchor)
+                return (true, popup)
+            case .actionUnsupported, .notImplemented: break
+            default: return (false, nil)
             }
         }
+        // Collecting a window baseline can take time. Recheck the actual hit before posting.
+        if watch != nil, !hitMatches(live.frame, owner: live.pid, on: display, forClick: true) {
+            return (false, nil)
+        }
         guard !Task.isCancelled, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess() else { return (false, nil) }
+        let previousCursor = CGEvent(source: nil)?.location
+        guard Self.postClick(at: point, right: right, modifiers: modifiers) else { return (false, nil) }
+        if let watch, let hit, let anchor {
+            let popup = await positionPopup(watch, hit: hit, item: live, display: display, anchor: anchor)
+            if popup != nil { Self.restoreCursor(previousCursor, from: point, on: display) }
+            return (true, popup)
+        }
+        return (true, nil)
+    }
+
+    static func postClick(at point: CGPoint, right: Bool, modifiers: CGEventFlags) -> Bool {
         let button: CGMouseButton = right ? .right : .left
         guard let down = CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseDown : .leftMouseDown,
                                  mouseCursorPosition: point, mouseButton: button),
               let up = CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseUp : .leftMouseUp,
-                               mouseCursorPosition: point, mouseButton: button) else { return (false, nil) }
+                               mouseCursorPosition: point, mouseButton: button) else { return false }
         for event in [down, up] {
             event.flags = modifiers.intersection([.maskAlternate, .maskControl, .maskShift, .maskCommand])
             event.setIntegerValueField(.mouseEventClickState, value: 1)
             event.post(tap: .cghidEventTap)
         }
-        return (true, nil)
+        return true
+    }
+
+    // Keep the pointer at a native fallback. Only return it when the controls
+    // are beside Mirror and the user hasn't moved it since the posted click.
+    static func restoreCursor(_ previous: CGPoint?, from point: CGPoint, on display: MirrorDisplay) {
+        guard let previous, let cursor = CGEvent(source: nil)?.location,
+              hypot(cursor.x - point.x, cursor.y - point.y) < 2, !Task.isCancelled,
+              CGDisplayBounds(display.id) == display.bounds else { return }
+        CGWarpMouseCursorPosition(previous)
     }
 }
