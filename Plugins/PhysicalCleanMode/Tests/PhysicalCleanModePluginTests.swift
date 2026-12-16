@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 import MacToolsPluginKit
 @testable import PhysicalCleanModePlugin
@@ -95,5 +96,42 @@ final class PhysicalCleanModePluginTests: XCTestCase {
         }
 
         XCTAssertTrue(plugin.actionAvailability(for: reference).isAvailable)
+    }
+
+    func testEventMaskAndSubtypeFilterTargetHardwareMediaKeys() {
+        let systemDefinedBit = CGEventMask(1) << UInt64(PhysicalCleanModeSession.systemDefinedEventTypeRawValue)
+        XCTAssertNotEqual(PhysicalCleanModeSession.interceptedEventMask & systemDefinedBit, 0)
+        XCTAssertTrue(
+            PhysicalCleanModeSession.shouldSwallowSystemDefinedSubtype(
+                PhysicalCleanModeSession.auxControlButtonsSubtype
+            )
+        )
+        XCTAssertFalse(PhysicalCleanModeSession.shouldSwallowSystemDefinedSubtype(0))
+    }
+
+    func testMakeEventTapPrefersHIDAndFallsBackToSession() {
+        var hidFirstAttempts: [CGEventTapLocation] = []
+        let hidTap = PhysicalCleanModeSession.makeEventTap { location -> String? in
+            hidFirstAttempts.append(location)
+            return location == .cghidEventTap ? "hid" : "session"
+        }
+        XCTAssertEqual(hidTap, "hid")
+        XCTAssertEqual(hidFirstAttempts, [.cghidEventTap])
+
+        var fallbackAttempts: [CGEventTapLocation] = []
+        let sessionTap = PhysicalCleanModeSession.makeEventTap { location -> String? in
+            fallbackAttempts.append(location)
+            return location == .cgSessionEventTap ? "session" : nil
+        }
+        XCTAssertEqual(sessionTap, "session")
+        XCTAssertEqual(fallbackAttempts, [.cghidEventTap, .cgSessionEventTap])
+
+        var exhaustedAttempts: [CGEventTapLocation] = []
+        let unavailableTap: String? = PhysicalCleanModeSession.makeEventTap { location in
+            exhaustedAttempts.append(location)
+            return nil
+        }
+        XCTAssertNil(unavailableTap)
+        XCTAssertEqual(exhaustedAttempts, [.cghidEventTap, .cgSessionEventTap])
     }
 }
