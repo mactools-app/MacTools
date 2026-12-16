@@ -47,7 +47,10 @@ final class MirrorOwnedPress: NSObject {
                 try? await Task.sleep(for: .milliseconds(10))
             }
         } else {
-            guard hit.attribute(kAXRoleAttribute) as? String == kAXMenuBarItemRole, hit.canPress,
+            var actions: CFArray?
+            guard hit.attribute(kAXRoleAttribute) as? String == kAXMenuBarItemRole,
+                  AXUIElementCopyActionNames(hit, &actions) == .success,
+                  (actions as? [String])?.contains(kAXPressAction) == true,
                   AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success else { return (false, nil) }
         }
         guard let popover = opened, popover.isShown, popover.behavior == .applicationDefined,
@@ -62,11 +65,11 @@ final class MirrorOwnedPress: NSObject {
 extension MirrorItem {
     var isOwned: Bool { pid == ProcessInfo.processInfo.processIdentifier }
 
-    enum PressRoute { case mainActor, external, mouse }
+    enum PressRoute { case mainActor, mouse }
 
     func pressRoute(on display: CGDirectDisplayID, right: Bool, preferPress: Bool) -> PressRoute {
         // A secondary display may only expose a proxy for the primary status item.
         if isOwned, display == CGMainDisplayID(), right || preferPress { return .mainActor }
-        return !isOwned && preferPress && !right ? .external : .mouse
+        return .mouse
     }
 }

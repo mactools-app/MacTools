@@ -45,7 +45,6 @@ struct MirrorLayout: Codable, Equatable {
     var order: [String] = []
     var hidden: Set<String> = []
     var blendIcons: Bool?
-    var preferLocalMenus: Bool?
     var pinned = false
     var positions: [String: CGPoint] = [:]
     var pinnedDisplay: String?

@@ -25,6 +25,13 @@ extension MirrorDisplay {
         frame.width >= 2 && frame.width < strip.width * 0.8 && frame.height >= 6
             && frame.height <= strip.height + 3 && strip.insetBy(dx: -1, dy: -2).contains(frame)
     }
+
+    // macOS can return the menu bar of the active display for a status item
+    // on any other display, including the primary one.
+    func matchesMenuBarProxy(_ frame: CGRect, from other: MirrorDisplay) -> Bool {
+        other.id != id && frame.origin == other.bounds.origin && frame.width == other.bounds.width
+            && frame.height >= 6 && frame.height <= other.strip.height + 3
+    }
 }
 
 struct MirrorSnapshot: Sendable {
@@ -115,7 +122,6 @@ actor MirrorSource {
         let owner: pid_t
     }
 
-    var menuSession: MenuSession?
     private var filter: SCContentFilter?
     private var filteredDisplay: MirrorDisplay?
 
@@ -295,7 +301,11 @@ actor MirrorSource {
                         }
                     }
                 }
-                let name = [description, app?.localizedName, identifier]
+                // An inactive display may expose the application instead of its
+                // status item. Keep the resolved item's label across display changes.
+                let statusDescription = role == kAXApplicationRole
+                    ? identity?.value.attribute(kAXDescriptionAttribute) as? String : nil
+                let name = [statusDescription, description, app?.localizedName, identifier]
                     .compactMap { $0 }.first { !$0.isEmpty } ?? owner
                 result.append(Metadata(key: "\(owner)/\(identifier)", pid: pid, name: name,
                                        frame: candidate.frame, appName: app?.localizedName, element: identity,
@@ -540,10 +550,14 @@ actor MirrorSource {
             : hit.attribute(kAXRoleAttribute) as? String
         switch role {
         case kAXMenuBarRole:
-            // On another display the remote extra can hit its owner's main-screen menu bar.
-            // The item itself must still be visible in the live MenuBarAgent window.
-            let main = CGDisplayBounds(CGMainDisplayID())
-            guard display.id != CGMainDisplayID(), frame.origin == main.origin, frame.width == main.width,
+            // Check the remote bar and the exact local slot independently.
+            let remoteBar = await MainActor.run {
+                NSScreen.screens.contains { screen in
+                    guard let other = MirrorDisplay(screen) else { return false }
+                    return display.matchesMenuBarProxy(frame, from: other)
+                }
+            }
+            guard remoteBar,
                   let agent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first,
                   let windows = application(agent.processIdentifier).attribute(kAXWindowsAttribute) as? [AXUIElement]
             else { return nil }
@@ -684,38 +698,19 @@ actor MirrorSource {
         }
     }
 
-    func click(_ item: MirrorItem, on display: MirrorDisplay, right: Bool, modifiers: CGEventFlags,
-               preferPress: Bool) async -> Bool {
+    func click(_ item: MirrorItem, on display: MirrorDisplay, right: Bool, modifiers: CGEventFlags) async -> Bool {
         guard let (live, original) = await validatedHit(item, on: display) else { return false }
         let point = CGPoint(x: live.frame.midX, y: live.frame.midY)
-        // For a custom popover, ask the owning item to open it without moving the pointer.
-        // Only a definite lack of support permits a second, coordinate-based attempt.
-        let route = live.pressRoute(on: display.id, right: right, preferPress: preferPress)
-        guard route != .mainActor else { return false }
-        var hit: AXUIElement?
+        // Both buttons go straight to the owning app. AXPress can perform a
+        // different action or time out while the native menu is tracking.
         if !live.isOwned, original.value.process == live.pid {
             guard let role = original.value.attribute(kAXRoleAttribute) as? String else { return false }
             if role == kAXMenuBarItemRole {
-                guard live.element == original else { return false }
-                hit = original.value
+                guard live.element == original,
+                      original.value.attribute(kAXEnabledAttribute) as? Bool != false else { return false }
             }
         }
-        if let hit, hit.attribute(kAXEnabledAttribute) as? Bool == false { return false }
-        if route == .external, let hit {
-            guard let supported = hit.pressSupported else { return false }
-            if supported {
-                guard Self.canDeliver(on: display), await MirrorElement.at(point) == original,
-                      !Task.isCancelled else { return false }
-                AXUIElementSetMessagingTimeout(hit, 0.6)
-                switch AXUIElementPerformAction(hit, kAXPressAction as CFString) {
-                case .success: return true
-                case .actionUnsupported, .notImplemented: break
-                default: return false
-                }
-            }
-        }
-        // Recheck the target after any Accessibility calls. The app owns its
-        // right-click menu from the moment the click is posted.
+        // Recheck the target after any Accessibility calls.
         guard let (_, finalHit) = await validatedHit(live, on: display), finalHit == original else { return false }
         return await Self.postVerifiedClick(at: point, hit: finalHit, on: display, right: right, modifiers: modifiers)
     }

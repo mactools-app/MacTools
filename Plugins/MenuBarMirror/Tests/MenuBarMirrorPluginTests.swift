@@ -383,28 +383,29 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         XCTAssertEqual(mask.colorAt(x: 12, y: 1)?.alphaComponent, 0)
     }
 
-    func testStatusPressKeepsOwnedPopoversOnMainActorAndExternalRightClicksNative() {
+    func testOnlyMacToolsPopoversUseLocalPresentation() {
         let host = item("Local", pid: ProcessInfo.processInfo.processIdentifier)
         XCTAssertEqual(host.pressRoute(on: CGMainDisplayID(), right: false, preferPress: true), .mainActor)
         XCTAssertEqual(host.pressRoute(on: CGMainDisplayID(), right: true, preferPress: true), .mainActor)
         XCTAssertEqual(host.pressRoute(on: CGMainDisplayID(), right: true, preferPress: false), .mainActor)
         XCTAssertEqual(host.pressRoute(on: CGMainDisplayID(), right: false, preferPress: false), .mouse)
         let remote = item("Remote", pid: 1)
-        XCTAssertEqual(remote.pressRoute(on: CGMainDisplayID(), right: false, preferPress: true), .external)
+        XCTAssertEqual(remote.pressRoute(on: CGMainDisplayID(), right: false, preferPress: true), .mouse)
         XCTAssertEqual(remote.pressRoute(on: CGMainDisplayID(), right: true, preferPress: true), .mouse)
         XCTAssertEqual(remote.pressRoute(on: CGMainDisplayID(), right: true, preferPress: false), .mouse)
     }
 
-    func testAppMenuFallbackExcludesUnrelatedSystemAndDocumentCommands() {
-        let settings = MirrorAppCommand(title: "Einstellungen…", identifier: nil, key: ",", modifiers: 0)
-        XCTAssertTrue(settings.isSupported(inAppMenu: true))
-        XCTAssertFalse(settings.isSupported(inAppMenu: false))
-        let global = MirrorAppCommand(title: "Hide Others", identifier: "hideOtherApplications:", key: "H", modifiers: 2)
-        let document = MirrorAppCommand(title: "Close All", identifier: "closeAll:", key: "W", modifiers: 2)
-        XCTAssertFalse(global.isSupported(inAppMenu: true))
-        XCTAssertFalse(document.isSupported(inAppMenu: false))
-        let action = MirrorAppCommand(title: "Change Theme", identifier: "menuAction:", key: "A", modifiers: 4)
-        XCTAssertTrue(action.isSupported(inAppMenu: false))
+    func testMenuBarProxyCanBelongToEitherDisplayButMustMatchTheOtherBar() {
+        let primary = MirrorDisplay(id: 4, bounds: CGRect(x: 0, y: 0, width: 2560, height: 1067),
+                                    strip: CGRect(x: 0, y: 0, width: 2560, height: 31), scale: 2)
+        let secondary = MirrorDisplay(id: 1, bounds: CGRect(x: -1512, y: 85, width: 1512, height: 982),
+                                      strip: CGRect(x: -1512, y: 85, width: 1512, height: 32), scale: 2)
+        let proxy = CGRect(x: -1512, y: 85, width: 1512, height: 33)
+        XCTAssertTrue(primary.matchesMenuBarProxy(proxy, from: secondary))
+        XCTAssertTrue(secondary.matchesMenuBarProxy(primary.strip, from: primary))
+        XCTAssertFalse(primary.matchesMenuBarProxy(primary.strip, from: primary))
+        XCTAssertFalse(primary.matchesMenuBarProxy(proxy.offsetBy(dx: 0, dy: 40), from: secondary))
+        XCTAssertFalse(primary.matchesMenuBarProxy(secondary.bounds, from: secondary))
     }
 
     func testParallelRepliesKeepUnnamedItemsInMenuBarOrder() {

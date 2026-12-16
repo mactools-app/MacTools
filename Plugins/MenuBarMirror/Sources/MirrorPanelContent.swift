@@ -185,10 +185,6 @@ struct MirrorPanelContent: View {
             if model.panelSize != nil {
                 Button(text("fitContent", "适应内容大小")) { model.resetSize() }
             }
-            Toggle(text("preferLocalMenus", "优先使用本地菜单"), isOn: Binding(
-                get: { model.layout.preferLocalMenus == true },
-                set: { model.layout.preferLocalMenus = $0 }
-            ))
             Toggle(text("blendIcons", "融合图标背景"), isOn: Binding(
                 get: { model.layout.blendIcons == true },
                 set: { model.layout.blendIcons = $0 }

@@ -43,11 +43,11 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
     private var earlyClick: (item: MirrorItem, right: Bool, modifiers: NSEvent.ModifierFlags,
                              deadline: ContinuousClock.Instant)?
     private(set) var isPreview = false
+    private var missedRefresh = false
     @Published private(set) var barHidden = false
     private var refreshTask: Task<Void, Never>?
     private var clickTask: Task<Void, Never>?
     private var interactionID: UUID?
-    private var menuPresenter: MirrorMenuPresenter?
     private weak var ownedPopover: NSPopover?
     private var presentingPopover = false
     private let buttons = NSMapTable<NSString, NSView>.strongToWeakObjects()
@@ -161,7 +161,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
         PluginPanelPresentation.present(window)
         dismissal.start(for: window, isSuspended: { [weak self] in
             self?.layout.pinned == true || self?.resizing == true || self?.dragStart != nil
-                || self?.menuPresenter != nil || self?.presentingPopover == true
+                || self?.presentingPopover == true
                 || self?.ownedPopover?.isShown == true
         }) { [weak self] in
             self?.close()
@@ -223,6 +223,13 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
                 snapshot = nil
                 measured = MirrorWidths()
             }
+            // A moving status item can invalidate one capture. Leave the last
+            // verified grid alone for that frame so the entire panel doesn't
+            // flash. Clicks still require a fresh hit test before delivery.
+            if next == nil, snapshot != nil, !isPreview, !missedRefresh {
+                missedRefresh = true
+                return
+            }
             let wasPreview = isPreview
             isPreview = snapshot != nil
             if isPreview && !wasPreview { snapshot = snapshot?.preview() }
@@ -230,13 +237,13 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
             let message = hidden || snapshot != nil ? nil
                 : localization.string("capture.failed", defaultValue: "无法读取菜单栏，正在重试…")
             if failure != message { failure = message }
-            // A failed capture consumes any queued intent. A known hidden bar
-            // can instead be revealed and verified immediately.
+            // A known hidden bar can be revealed and verified immediately.
             if hidden, let intent, .now < intent.deadline {
                 click(intent.item, right: intent.right, modifiers: intent.modifiers)
             }
             return
         }
+        missedRefresh = false
         if barHidden { barHidden = false }
         let previous = isPreview ? nil : snapshot
         isPreview = false
@@ -353,7 +360,6 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
             panelSize = layout.size(on: key(screen), available: available)
         }
         if target != display {
-            menuPresenter?.cancel()
             clickTask?.cancel()
             interactionID = nil
             clickTask = nil
@@ -542,7 +548,6 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
         let wasOnlyItem = snapshot?.items.filter { $0.pid == item.pid }.count == 1
         let initialQuery = query
         let flags = CGEventFlags(rawValue: UInt64(modifiers.rawValue))
-        // A local menu describes the primary action, never a secondary click.
         let route = item.pressRoute(on: display.id, right: right,
                                     preferPress: modifiers.intersection([.option, .shift, .command]).isEmpty)
         let interaction = UUID()
@@ -579,41 +584,9 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
                 else if popover == nil && !self.layout.pinned { self.close() }
                 return
             }
-            var preferPress = route == .external
-            if preferPress, let menu = await source.menu(for: item, on: display,
-                                                          preferLocal: self.layout.preferLocalMenus == true) {
-                guard !Task.isCancelled, !self.editing, self.display == display,
-                      let view = self.buttons.object(forKey: item.id as NSString),
-                      let window = view.window, window === self.panel, window.isVisible else {
-                    await source.discardMenu(menu.id)
-                    return
-                }
-                let presenter = MirrorMenuPresenter()
-                self.menuPresenter = presenter
-                let original = self.localization.string("originalMenu", defaultValue: "打开原始菜单")
-                let choice = presenter.present(menu, from: view, originalTitle: original)
-                if self.menuPresenter === presenter { self.menuPresenter = nil }
-                if case let .command(key) = choice, !Task.isCancelled {
-                    let performed = await source.performMenuCommand(key, in: menu.id)
-                    guard !Task.isCancelled else { return }
-                    if !performed { NSSound.beep() }
-                    else if !self.layout.pinned { self.close() }
-                    return
-                }
-                await source.discardMenu(menu.id)
-                guard case .original = choice, !Task.isCancelled else { return }
-                guard let verified = await source.targetAfterMenu(item, on: display),
-                      !Task.isCancelled, self.query == initialQuery else {
-                    if !Task.isCancelled { NSSound.beep() }
-                    return
-                }
-                item = verified
-                preferPress = false
-            }
             guard !Task.isCancelled, !self.editing, self.display == display, self.query == initialQuery,
                   self.panel?.isVisible == true else { return }
-            let posted = await source.click(item, on: display, right: right, modifiers: flags,
-                                            preferPress: preferPress)
+            let posted = await source.click(item, on: display, right: right, modifiers: flags)
             guard !Task.isCancelled else { return }
             if !posted { NSSound.beep() }
             else if !self.layout.pinned { self.close() }
@@ -631,6 +604,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
     // Closing during the initial read simply returns the same grid to the cache.
     private func restorePreview(on target: MirrorDisplay) -> CGSize? {
         earlyClick = nil
+        missedRefresh = false
         barHidden = false
         guard let preview = previews.removeValue(forKey: target.id),
               preview.matches(target, blend: layout.blendIcons == true) else {
@@ -663,8 +637,6 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
         savePreview()
         barHidden = false
         isPreview = false
-        menuPresenter?.cancel()
-        menuPresenter = nil
         cancelReorder()
         gridView = nil
         gridContent = nil
