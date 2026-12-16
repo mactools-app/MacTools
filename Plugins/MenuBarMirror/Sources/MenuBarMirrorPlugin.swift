@@ -18,7 +18,7 @@ private struct MirrorProvider: PluginProvider {
 
 @MainActor
 final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginActionPermissionProviding,
-    PluginActionShortcutSettingsProviding, DisplayTopologyRefreshing, AccessibilityPermissionRefreshing {
+    PluginActionShortcutSettingsProviding, PluginSettingsPresenting, DisplayTopologyRefreshing, AccessibilityPermissionRefreshing {
     private enum ID {
         static let plugin = "menu-bar-mirror"
         static let toggle = "toggle-panel"
@@ -31,6 +31,7 @@ final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginAc
     private let granted: (String) -> Bool
     private var active = false
     var onStateChange: (() -> Void)?
+    var requestSettingsPresentation: (() -> Void)?
     var requestPermissionGuidance: ((String) -> Void)?
     var shortcutBindingResolver: ((String) -> ShortcutBinding?)?
 
@@ -58,18 +59,30 @@ final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginAc
     private var openTitle: String { localization.string("open", defaultValue: "打开") }
     private var actionKey: ActionKey { ActionKey(providerID: ID.plugin, actionID: ID.toggle) }
 
+    private var missingPermission: String? {
+        [ID.accessibility, ID.recording].first { !granted($0) }
+    }
+
+    private func permissionMessage(_ id: String) -> String {
+        id == ID.accessibility
+            ? localization.string("needsAccessibility", defaultValue: "请在设置中允许辅助功能访问。")
+            : localization.string("needsRecording", defaultValue: "请在设置中允许屏幕录制。")
+    }
+
     var panelItems: [PluginPanelItem] {
-        let state = PluginPanelRowState(subtitle: metadata.defaultDescription, isOn: false, isEnabled: true,
+        let message = missingPermission.map(permissionMessage)
+        let title = message == nil ? openTitle : localization.string("setup", defaultValue: "设置…")
+        let state = PluginPanelRowState(subtitle: message ?? metadata.defaultDescription, isOn: false, isEnabled: true,
                                         isAvailable: true, detail: nil, errorMessage: nil)
         let action: (PluginPanelAction) -> Void = { [weak self] value in
-            if case .invokeAction("execute") = value { _ = self?.toggle() }
+            if case .invokeAction("execute") = value { _ = self?.toggle(showSettings: true) }
         }
         return [
             .row(id: "control", initialPlacement: .featurePanel,
                  descriptor: PluginPanelRowDescriptor(controlStyle: .button,
-                     menuActionBehavior: .dismissBeforeHandling, buttonTitle: openTitle),
+                     menuActionBehavior: .dismissBeforeHandling, buttonTitle: title),
                  state: state, action: action),
-            .iconWidget(id: "quick-control", title: metadata.title, systemImage: metadata.iconName,
+            .iconWidget(id: "quick-control", title: message ?? metadata.title, systemImage: metadata.iconName,
                         control: .button, state: state, menuActionBehavior: .dismissBeforeHandling, action: action),
         ]
     }
@@ -100,21 +113,34 @@ final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginAc
                           capabilities: [.foregroundInteractive, .opensInterface])]
     }
 
+    func actionAvailability(for reference: ActionReference) -> ActionAvailability {
+        guard reference.key == actionKey, reference.schemaVersion == 1 else {
+            return .unavailable(PluginKitLocalization.actionInvalidParameters)
+        }
+        if let missingPermission { return .unavailable(permissionMessage(missingPermission)) }
+        return .available
+    }
+
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
         guard invocation.reference.key == actionKey, invocation.reference.schemaVersion == 1 else {
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
         }
         return ActionExecutionHandle { [weak self] in
-            guard let self, self.toggle() else { return .failed(message: PluginKitLocalization.actionUnavailable) }
+            guard let self else { return .failed(message: PluginKitLocalization.actionUnavailable) }
+            guard self.toggle() else {
+                return .failed(message: self.missingPermission.map(self.permissionMessage)
+                    ?? PluginKitLocalization.actionUnavailable)
+            }
             return .succeeded()
         }
     }
 
-    private func toggle() -> Bool {
+    private func toggle(showSettings: Bool = false) -> Bool {
         guard active else { return false }
-        if let missing = [ID.accessibility, ID.recording].first(where: { !granted($0) }) {
+        if let missing = missingPermission {
             panel.invalidate()
             requestPermissionGuidance?(missing)
+            if showSettings { requestSettingsPresentation?() }
             return false
         }
         return panel.toggle()

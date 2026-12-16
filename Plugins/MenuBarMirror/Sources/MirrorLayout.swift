@@ -7,6 +7,27 @@ struct MirrorItem: Identifiable, Equatable, Sendable {
     let frame: CGRect
     var appName: String?
     var nameRank: Int?
+    // Identifiers used for sorting can be positional. Never use a duplicate
+    // ordinal alone to authorize input, even when its frame has not changed.
+    var requiresLiveElement = false
+    var element: MirrorElement?
+    // Only an anonymous, sole extra needs this extra check across previews.
+    // A hash can veto a cached match, never establish one by itself.
+    var anonymousHint: UInt?
+
+    static func matchesSlot(_ slot: CGRect, control: CGRect) -> Bool {
+        control.contains(CGPoint(x: slot.midX, y: slot.midY)) && slot.insetBy(dx: -2, dy: -2).contains(control)
+    }
+
+    func matchesIdentity(of other: MirrorItem) -> Bool {
+        guard id == other.id, pid == other.pid else { return false }
+        if let element, let current = other.element { return element == current }
+        guard !requiresLiveElement, !other.requiresLiveElement else { return false }
+        if anonymousHint != nil || other.anonymousHint != nil {
+            return anonymousHint == other.anonymousHint && name == other.name
+        }
+        return true
+    }
 
     var isActivity: Bool {
         id.contains("/live-activity-pill-") || (id.hasPrefix("com.apple.MenuBarAgent/") && id.contains("pill"))
@@ -101,6 +122,33 @@ struct MirrorLayout: Codable, Equatable {
             return DropTarget(insertion: insertion, gap: frames[index],
                               frames: Dictionary(zip(projected.map(\.id), frames), uniquingKeysWith: { first, _ in first }))
         }
+    }
+
+    // A strip occupying an entire row can have exactly the same projected
+    // rectangle at several indices. Use the stationary cells from mouse-down
+    // to tell which side of which neighbor the pointer actually reached.
+    static func dropTarget(for id: String, among targets: [DropTarget], at point: CGPoint,
+                           visible: CGRect, previous: Insertion?) -> DropTarget? {
+        guard let start = targets.firstIndex(where: { $0.insertion.id == id }) else { return nil }
+        let candidates = targets.indices.filter { targets[$0].gap.intersects(visible) }
+        guard let nearest = candidates.min(by: {
+            targets[$0].distance(to: point) < targets[$1].distance(to: point)
+        }) else { return nil }
+        let original = targets[start].frames
+        if original[id]?.contains(point) == true { return targets[start] }
+        for index in targets.indices where index != start {
+            guard let cell = original[targets[index].insertion.id], cell.contains(point) else { continue }
+            let slot = index - (index > start ? 1 : 0) + (point.x >= cell.midX ? 1 : 0)
+            if candidates.contains(slot), candidates.contains(where: {
+                $0 != slot && targets[$0].gap.intersects(targets[slot].gap)
+            }) { return targets[slot] }
+        }
+        let tied = candidates.filter { targets[$0].gap == targets[nearest].gap }
+        if tied.count > 1 {
+            if let held = tied.first(where: { targets[$0].insertion == previous }) { return targets[held] }
+            if tied.contains(start) { return targets[start] }
+        }
+        return targets[nearest]
     }
 
     mutating func reorder(_ id: String, to insertion: Insertion, items: [MirrorItem]) {
@@ -232,5 +280,34 @@ struct MirrorLayout: Codable, Equatable {
         }
         return CGPoint(x: coordinate(desired.x, area.minX, area.maxX - size.width),
                        y: coordinate(desired.y, area.minY, area.maxY - size.height))
+    }
+}
+
+// Absorb small digit changes. A narrower reading must persist for two
+// consecutive captures before it can rewrap the panel.
+struct MirrorWidths {
+    var values: [String: CGFloat] = [:]
+    private var narrower: [String: CGFloat] = [:]
+
+    mutating func interrupt() { narrower.removeAll() }
+
+    mutating func update(_ items: [MirrorItem], after previous: [MirrorItem],
+                         unconfirmed: Set<String>, fit: Bool = false) {
+        let old = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
+        let live = Set(items.map(\.id))
+        values = values.filter { live.contains($0.key) }
+        var pending: [String: CGFloat] = [:]
+        for item in items where !unconfirmed.contains(item.id) && item.frame.height > 0 {
+            let width = max(36, ceil(item.frame.width * 28 / item.frame.height) + 8)
+            if !fit, let current = values[item.id], let prior = old[item.id], prior.matchesIdentity(of: item) {
+                if abs(width - current) <= 4 { continue }
+                if width < current, narrower[item.id] != width {
+                    pending[item.id] = width
+                    continue
+                }
+            }
+            values[item.id] = width
+        }
+        narrower = pending
     }
 }

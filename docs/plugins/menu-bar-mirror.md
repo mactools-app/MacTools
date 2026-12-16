@@ -1,14 +1,14 @@
 # Menu Bar Mirror
 
-Open **Menu Bar Mirror** from the feature panel or search for it in the Command Palette. Assign its toggle action a global shortcut in plugin settings. Accessibility identifies the items and lets you use their commands. Screen Recording lets the panel display their current appearance. If macOS asks for a restart after granting access, relaunch MacTools.
+Open **Menu Bar Mirror** from the feature panel or search for it in the Command Palette. Assign its toggle action a global shortcut in plugin settings. Accessibility identifies the items and lets you use their commands. Screen Recording lets the panel display their current appearance. If a permission is missing, choose **Set Up…** in the feature panel to open Mirror’s permission cards. If macOS asks for a restart after granting access, relaunch MacTools.
 
 After the first capture, Mirror keeps the most recent icon grid for each connected display in memory until MacTools quits. It never writes these previews to disk. Disconnecting or reconfiguring a display, changing icon blending, disabling Mirror or losing permission can clear a preview.
 
-Mirror starts a fresh scan each time it opens. Dimmed icons may show old readings. A quick click waits for Mirror to confirm the item and its position. While the panel is open, Mirror waits one second between scans and pauses during interactions such as dragging or editing. It stops scanning when closed.
+Mirror starts a fresh scan each time it opens. Dimmed icons may show old readings. A quick click waits for Mirror to confirm the item and its position. If an app has several indistinguishable items, reveal the menu bar and click again when the icons refresh. A temporary capture failure keeps the last verified icons dimmed while Mirror retries. While the panel is open, Mirror waits one second between scans and pauses during interactions such as dragging or editing. It stops scanning when closed.
 
-The panel follows the display under the pointer. Click an icon for its main action. Right-click or Control-click to send a secondary click to the original item. On macOS 27, Mirror places movable popovers and supported command menus beside the panel. If a popup cannot move or a menu has custom controls, use the original at the menu bar. The pointer may move there when the click is delivered.
+The panel follows the display under the pointer. On macOS 27, MacTools popovers and supported left-click menus open beside Mirror. Right-click or Control-click another app’s icon to open its original menu at the menu bar. Third-party popovers and system controls keep their native positions. The pointer may move to the menu bar when the click is delivered.
 
-Turn on **More → Prefer Local Menus** to browse supported app commands when a third-party item has no ready menu. Choose **Open Original Menu** to send the click to the menu bar item. Option-click also sends the click directly with the modifier held.
+Turn on **More → Prefer Local Menus** to browse supported app commands when a third-party item has no ready menu. Choose **Open Original Menu** to send the click to the menu bar item. If a checkmark changes or a command becomes unavailable while you’re choosing it, reopen the menu to see the current options. Option-click also sends the click directly with the modifier held.
 
 Type in the search field to filter visible items by name or app. Tab and Shift-Tab move through the matches and back to search. Use the arrow keys to navigate and Return to open the focused item or the first match from search. Escape clears the search before closing the panel. Increase Contrast and Differentiate Without Color preserve the system focus ring.
 

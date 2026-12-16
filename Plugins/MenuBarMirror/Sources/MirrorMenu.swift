@@ -45,6 +45,7 @@ extension MirrorSource {
         let id = UUID()
         let item: MirrorItem
         let display: MirrorDisplay
+        let parent: AXUIElement
         let root: AXUIElement
         var commands: [UUID: [Step]] = [:]
         var isApplicationMenu = false
@@ -52,7 +53,7 @@ extension MirrorSource {
 
     // macOS may report the entire app menu bar for an extra on a secondary display.
     // Only use that app's separate extras tree when the mapping is unambiguous.
-    func menuRoot(_ item: MirrorItem) -> AXUIElement? {
+    private func enabledStatusItem(_ item: MirrorItem) -> AXUIElement? {
         guard !item.isOwned else { return nil }
         let app = AXUIElementCreateApplication(item.pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
@@ -62,28 +63,30 @@ extension MirrorSource {
                   element.attribute(kAXRoleAttribute) as? String == kAXMenuBarItemRole else { return false }
             if extras.count == 1 { return true }
             guard let frame = element.bounds else { return false }
-            return frame.contains(CGPoint(x: item.frame.midX, y: item.frame.midY))
-                && item.frame.insetBy(dx: -2, dy: -2).contains(frame)
+            return MirrorItem.matchesSlot(item.frame, control: frame)
         }
-        guard candidates.count == 1 else { return nil }
-        return candidates[0].menuChild
+        guard candidates.count == 1, let parent = candidates.first,
+              item.element == MirrorElement(value: parent),
+              parent.attribute(kAXEnabledAttribute) as? Bool == true else { return nil }
+        return parent
     }
 
-    func menu(for item: MirrorItem, on display: MirrorDisplay, preferLocal: Bool) -> MirrorMenu? {
+    func menu(for item: MirrorItem, on display: MirrorDisplay, preferLocal: Bool) async -> MirrorMenu? {
         guard !item.isOwned else { return nil }
         let owner = NSRunningApplication(processIdentifier: item.pid)
         let useAppMenu = preferLocal && owner?.bundleIdentifier?.hasPrefix("com.apple.") != true
-        guard validatedTarget(item, on: display) != nil else { return nil }
-        if let root = menuRoot(item) {
+        guard let item = await validatedTarget(item, on: display),
+              let parent = enabledStatusItem(item) else { return nil }
+        if let root = parent.menuChild {
             guard root.process == item.pid else { return nil }
-            var session = MenuSession(item: item, display: display, root: root)
+            var session = MenuSession(item: item, display: display, parent: parent, root: root)
             guard let entries = commandEntries(in: &session) else { return nil }
             menuSession = session
             return MirrorMenu(id: session.id, entries: entries)
         }
         guard useAppMenu, !Task.isCancelled, let name = owner?.localizedName, !name.isEmpty,
               let bar = applicationMenuBar(item.pid) else { return nil }
-        var session = MenuSession(item: item, display: display, root: bar, isApplicationMenu: true)
+        var session = MenuSession(item: item, display: display, parent: parent, root: bar, isApplicationMenu: true)
         let entries = appEntries(named: name, session: &session)
         guard !entries.isEmpty, !Task.isCancelled else { return nil }
         menuSession = session
@@ -99,27 +102,6 @@ extension MirrorSource {
                                         deadline: deadline),
               !session.commands.isEmpty, ContinuousClock.now < deadline else { return nil }
         return entries
-    }
-
-    // Only a persistent menu can still execute commands after AXCancel.
-    func localSecondaryMenu(_ root: AXUIElement, frame: CGRect, window: MirrorPopupWindow,
-                            item: MirrorItem, display: MirrorDisplay) async -> Presentation? {
-        guard let attached = menuRoot(item), CFEqual(root, attached), root.process == item.pid else { return nil }
-        var session = MenuSession(item: item, display: display, root: root)
-        guard let entries = commandEntries(in: &session) else { return nil }
-        guard !Task.isCancelled, AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(),
-              CGDisplayBounds(display.id) == display.bounds, root.bounds == frame,
-              visibleWindows(pid: item.pid)?.contains(window) == true,
-              AXUIElementPerformAction(root, kAXCancelAction as CFString) == .success else { return nil }
-        for _ in 0..<12 {
-            guard !Task.isCancelled else { return nil }
-            if !isPopupVisible(window.id) {
-                menuSession = session
-                return .menu(MirrorMenu(id: session.id, entries: entries))
-            }
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        return nil
     }
 
     private func applicationMenuBar(_ pid: pid_t) -> AXUIElement? {
@@ -184,7 +166,7 @@ extension MirrorSource {
                              remaining: inout Int, deadline: ContinuousClock.Instant) -> [MirrorMenu.Entry]? {
         var entries: [MirrorMenu.Entry] = []
         let attributes = [kAXRoleAttribute, kAXTitleAttribute, kAXEnabledAttribute,
-                          kAXMenuItemMarkCharAttribute, kAXChildrenAttribute, "AXHidden"] as CFArray
+                          kAXMenuItemMarkCharAttribute, kAXChildrenAttribute, "AXHidden", kAXIdentifierAttribute] as CFArray
         for (index, element) in menu.children.enumerated() {
             guard remaining > 0, !Task.isCancelled, ContinuousClock.now < deadline,
                   element.process == session.item.pid else { return nil }
@@ -192,7 +174,7 @@ extension MirrorSource {
             AXUIElementSetMessagingTimeout(element, 0.08)
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(element, attributes, [], &values) == .success,
-                  let fields = values as? [Any], fields.count == 6,
+                  let fields = values as? [Any], fields.count == 7,
                   fields[0] as? String == kAXMenuItemRole else { return nil }
             if fields[5] as? Bool == true { continue }
             let title = fields[1] as? String ?? ""
@@ -209,7 +191,8 @@ extension MirrorSource {
                 }
                 continue
             }
-            let steps = path + [MenuSession.Step(index: index, title: title, element: element)]
+            let steps = path + [MenuSession.Step(index: index, title: title, element: element,
+                                                 identifier: fields[6] as? String, mark: fields[3] as? String)]
             var children: [MirrorMenu.Entry] = []
             var command: UUID?
             if enabled, let submenu {
@@ -235,24 +218,20 @@ extension MirrorSource {
         if menuSession?.id == id { menuSession = nil }
     }
 
-    func performMenuCommand(_ command: UUID, in id: UUID) async -> Bool {
-        guard let session = menuSession, session.id == id else { return false }
-        // A local menu can outlive the temporary reveal. Recheck before
-        // executing its command and never retry a press with an uncertain result.
-        if validatedTarget(session.item, on: session.display) == nil,
-           await revealForClick(session.item, on: session.display) == nil {
-            discardMenu(id)
-            return false
-        }
-        return perform(command, in: id)
+    func targetAfterMenu(_ item: MirrorItem, on display: MirrorDisplay) async -> MirrorItem? {
+        if let current = await validatedTarget(item, on: display) { return current }
+        guard !Task.isCancelled else { return nil }
+        return await revealForClick(item, on: display)
     }
 
-    func perform(_ command: UUID, in id: UUID) -> Bool {
+    func performMenuCommand(_ command: UUID, in id: UUID) async -> Bool {
         guard let session = menuSession, session.id == id else { return false }
-        menuSession = nil
+        defer { discardMenu(id) }
         guard let steps = session.commands[command], let leaf = steps.last,
-              validatedTarget(session.item, on: session.display) != nil,
-              var parent = session.isApplicationMenu ? applicationMenuBar(session.item.pid) : menuRoot(session.item),
+              let current = await targetAfterMenu(session.item, on: session.display),
+              menuSession?.id == id, !Task.isCancelled,
+              let status = enabledStatusItem(current), CFEqual(status, session.parent),
+              var parent = session.isApplicationMenu ? applicationMenuBar(current.pid) : status.menuChild,
               CFEqual(parent, session.root) else { return false }
         // A live app can rebuild or reorder its menu while the local menu tracks.
         // Never select by title or row number alone, or retry an uncertain press.
@@ -264,7 +243,7 @@ extension MirrorSource {
                   live.attribute(kAXTitleAttribute) as? String == step.title,
                   live.attribute(kAXEnabledAttribute) as? Bool == true,
                   live.attribute("AXHidden") as? Bool != true else { return false }
-            if session.isApplicationMenu, depth == steps.count - 1 {
+            if depth == steps.count - 1 {
                 guard live.attribute(kAXRoleAttribute) as? String == kAXMenuItemRole,
                       live.attribute(kAXIdentifierAttribute) as? String == step.identifier,
                       live.attribute(kAXMenuItemMarkCharAttribute) as? String == step.mark else { return false }
@@ -274,7 +253,8 @@ extension MirrorSource {
                 parent = next
             }
         }
-        guard leaf.element.children.isEmpty, leaf.element.canPress, !Task.isCancelled,
+        guard leaf.element.children.isEmpty, leaf.element.canPress,
+              status.attribute(kAXEnabledAttribute) as? Bool == true, !Task.isCancelled,
               AXIsProcessTrusted(), CGPreflightScreenCaptureAccess() else { return false }
         AXUIElementSetMessagingTimeout(leaf.element, 0.6)
         return AXUIElementPerformAction(leaf.element, kAXPressAction as CFString) == .success
@@ -282,11 +262,16 @@ extension MirrorSource {
 }
 
 extension AXUIElement {
-    var canPress: Bool {
+    var pressSupported: Bool? {
         var names: CFArray?
-        return AXUIElementCopyActionNames(self, &names) == .success
-            && (names as? [String])?.contains(kAXPressAction) == true
+        switch AXUIElementCopyActionNames(self, &names) {
+        case .success: return (names as? [String])?.contains(kAXPressAction)
+        case .notImplemented, .actionUnsupported: return false
+        default: return nil
+        }
     }
+
+    var canPress: Bool { pressSupported == true }
 
     var menuChild: AXUIElement? {
         children.first { $0.attribute(kAXRoleAttribute) as? String == kAXMenuRole }
@@ -303,14 +288,12 @@ final class MirrorMenuPresenter: NSObject {
     private let menu = NSMenu()
     private var choice: Choice?
 
-    func present(_ model: MirrorMenu, from view: NSView, originalTitle: String?) -> Choice? {
+    func present(_ model: MirrorMenu, from view: NSView, originalTitle: String) -> Choice? {
         if let title = model.applicationTitle { menu.addItem(.sectionHeader(title: title)) }
         populate(menu, entries: model.entries)
-        if let originalTitle {
-            if !model.entries.isEmpty { menu.addItem(.separator()) }
-            let original = menu.addItem(withTitle: originalTitle, action: #selector(selectOriginal), keyEquivalent: "")
-            original.target = self
-        }
+        if !model.entries.isEmpty { menu.addItem(.separator()) }
+        let original = menu.addItem(withTitle: originalTitle, action: #selector(selectOriginal), keyEquivalent: "")
+        original.target = self
         let edge = view.isFlipped ? view.bounds.maxY + 3 : view.bounds.minY - 3
         menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.minX, y: edge), in: view)
         return choice

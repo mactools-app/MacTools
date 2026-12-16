@@ -69,6 +69,62 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         XCTAssertEqual(layout.sorted(items).filter { !layout.hidden.contains($0.id) }.map(\.id), ["A", "C", "D"])
     }
 
+    func testWideDragCanReturnHomeOrReachEachNeighborDespiteOverlappingGaps() throws {
+        let items = ["A", "B", "Wide", "C"].map { item($0) }
+        let viewport = CGSize(width: 410, height: 164)
+        let visible = CGRect(origin: .zero, size: viewport)
+        var layout = MirrorLayout()
+        let targets = MirrorLayout.targets(for: "Wide", in: items, viewport: viewport) { group in
+            layout.grid(widths: group.map { $0.id == "Wide" ? 390 : 36 }, viewport: viewport, limit: viewport.width)
+        }
+        let cells = targets[2].frames
+        func move(over id: String, fraction: CGFloat, expected: [String]) throws {
+            let cell = try XCTUnwrap(cells[id])
+            let point = CGPoint(x: cell.minX + fraction * cell.width, y: cell.midY)
+            let target = try XCTUnwrap(MirrorLayout.dropTarget(for: "Wide", among: targets, at: point,
+                                                               visible: visible, previous: targets[1].insertion))
+            layout = MirrorLayout()
+            layout.reorder("Wide", to: target.insertion, items: items)
+            XCTAssertEqual(layout.sorted(items).map(\.id), expected)
+        }
+        try move(over: "Wide", fraction: 0.5, expected: ["A", "B", "Wide", "C"])
+        XCTAssertEqual(layout.sort, .original)
+        try move(over: "A", fraction: 0.2, expected: ["Wide", "A", "B", "C"])
+        try move(over: "B", fraction: 0.2, expected: ["A", "Wide", "B", "C"])
+        try move(over: "C", fraction: 0.8, expected: ["A", "B", "C", "Wide"])
+
+        let mixed = items + [item("Strip")]
+        let widths: [String: CGFloat] = ["Wide": 350, "C": 65, "Strip": 390]
+        let overlapping = MirrorLayout.targets(for: "Wide", in: mixed, viewport: viewport) { group in
+            layout.grid(widths: group.map { widths[$0.id] ?? 36 }, viewport: viewport, limit: viewport.width)
+        }
+        let neighbor = try XCTUnwrap(overlapping[2].frames["B"])
+        let point = CGPoint(x: neighbor.minX + 2, y: neighbor.midY)
+        let drop = MirrorLayout.dropTarget(for: "Wide", among: overlapping, at: point, visible: visible, previous: nil)
+        XCTAssertEqual(drop?.insertion, .init(id: "B", after: false))
+    }
+
+    func testReadoutWidthIgnoresJitterAndShrinksAfterStableCapturesOrFit() {
+        var widths = MirrorWidths()
+        var old: [MirrorItem] = []
+        func update(_ width: CGFloat, fit: Bool = false) -> CGFloat? {
+            let next = [MirrorItem(id: "a", pid: 7, name: "Stats",
+                                   frame: CGRect(x: 0, y: 0, width: width, height: 28))]
+            widths.update(next, after: old, unconfirmed: [], fit: fit)
+            old = next
+            return widths.values["a"]
+        }
+        let wide = update(409)
+        XCTAssertEqual(update(407), wide)
+        XCTAssertEqual(update(30), wide)
+        widths.interrupt()
+        XCTAssertEqual(update(30), wide)
+        let narrow = update(30)
+        XCTAssertNotEqual(narrow, wide)
+        XCTAssertEqual(update(409), wide)
+        XCTAssertEqual(update(30, fit: true), narrow)
+    }
+
     func testSearchAndTabFollowVisibleOrderAndReturnToSearch() {
         var layout = MirrorLayout()
         layout.sort = .manual
@@ -327,7 +383,7 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         XCTAssertEqual(mask.colorAt(x: 12, y: 1)?.alphaComponent, 0)
     }
 
-    func testStatusPressNeverInvokesAnInProcessTargetFromTheWorker() {
+    func testStatusPressKeepsOwnedPopoversOnMainActorAndExternalRightClicksNative() {
         let host = item("Local", pid: ProcessInfo.processInfo.processIdentifier)
         XCTAssertEqual(host.pressRoute(on: CGMainDisplayID(), right: false, preferPress: true), .mainActor)
         XCTAssertEqual(host.pressRoute(on: CGMainDisplayID(), right: true, preferPress: true), .mainActor)
@@ -336,6 +392,7 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         let remote = item("Remote", pid: 1)
         XCTAssertEqual(remote.pressRoute(on: CGMainDisplayID(), right: false, preferPress: true), .external)
         XCTAssertEqual(remote.pressRoute(on: CGMainDisplayID(), right: true, preferPress: true), .mouse)
+        XCTAssertEqual(remote.pressRoute(on: CGMainDisplayID(), right: true, preferPress: false), .mouse)
     }
 
     func testAppMenuFallbackExcludesUnrelatedSystemAndDocumentCommands() {
@@ -350,44 +407,6 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         XCTAssertTrue(action.isSupported(inAppMenu: false))
     }
 
-    func testOnlyNewAnchoredTransientSurfacesQualifyForMovement() {
-        let button = CGRect(x: 180, y: 3, width: 26, height: 24)
-        let strip = CGRect(x: 0, y: 0, width: 1400, height: 30)
-        let popup = MirrorPopupWindow(id: 4, layer: CGWindowLevelForKey(.popUpMenuWindow),
-                                      frame: CGRect(x: 180, y: 32, width: 280, height: 350))
-        let shadow = MirrorPopupWindow(id: 5, layer: popup.layer, frame: popup.frame.insetBy(dx: -75, dy: -75))
-        XCTAssertTrue(shadow.containsMenu(popup.frame, previous: [2], item: button, strip: strip))
-        XCTAssertFalse(shadow.containsMenu(popup.frame, previous: [5], item: button, strip: strip))
-        XCTAssertFalse(shadow.containsMenu(popup.frame, previous: [], item: button.offsetBy(dx: 350, dy: 0), strip: strip))
-        XCTAssertFalse(shadow.containsMenu(popup.frame.offsetBy(dx: 0, dy: 50), previous: [], item: button, strip: strip))
-        XCTAssertTrue(popup.isCandidate(previous: [2], item: button, strip: strip))
-        XCTAssertFalse(popup.isCandidate(previous: [4], item: button, strip: strip))
-        XCTAssertFalse(popup.isCandidate(previous: [], item: button.offsetBy(dx: 350, dy: 0), strip: strip))
-        XCTAssertTrue(popup.accepts(role: "AXWindow", subrole: "AXSystemDialog", attached: false))
-        XCTAssertFalse(popup.accepts(role: "AXWindow", subrole: "AXStandardWindow", attached: false))
-        let attached = MirrorPopupWindow(id: 5, layer: CGWindowLevelForKey(.statusWindow), frame: popup.frame)
-        XCTAssertTrue(attached.accepts(role: "AXPopover", subrole: nil, attached: true))
-        XCTAssertFalse(attached.accepts(role: "AXPopover", subrole: nil, attached: false))
-        XCTAssertFalse(attached.accepts(role: "AXWindow", subrole: "AXSystemDialog", attached: false))
-    }
-
-    func testSystemPopoverKeepsControlsVisibleOnAnOffsetDisplay() throws {
-        let area = CGRect(x: -1500, y: 120, width: 1480, height: 908)
-        let anchor = MirrorAnchor(button: CGRect(x: -820, y: 577, width: 40, height: 38),
-                                  panel: CGRect(x: -980, y: 480, width: 460, height: 220), area: area)
-        let window = CGRect(x: -520, y: 115, width: 522, height: 1000)
-        let controls = CGRect(x: -478, y: 129, width: 280, height: 535)
-        let point = try XCTUnwrap(anchor.origin(window: window, controls: controls))
-        let moved = controls.offsetBy(dx: point.x - window.minX, dy: point.y - window.minY)
-        XCTAssertTrue(area.contains(moved))
-        XCTAssertFalse(moved.intersects(anchor.panel))
-        XCTAssertNil(anchor.origin(window: window, controls: window))
-        XCTAssertNil(anchor.origin(window: window, controls: .null))
-        // When a full-size panel leaves no space, keep the owner's original placement.
-        let full = MirrorAnchor(button: anchor.button, panel: area, area: area)
-        XCTAssertNil(full.origin(window: window, controls: controls))
-    }
-
     func testParallelRepliesKeepUnnamedItemsInMenuBarOrder() {
         func reading(_ x: CGFloat, name: String) -> MirrorSource.Metadata {
             .init(key: "example.app/", pid: 7, name: name, frame: item(name, x: x).frame)
@@ -398,7 +417,58 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         let refreshed = MirrorSource.ordered([right, reading(30, name: "70%")])
         XCTAssertEqual(refreshed.map(\.id), before.map(\.id))
         XCTAssertEqual(Set(refreshed.map(\.id)).count, 2)
-        XCTAssertEqual(MirrorSource.target(before[0], in: refreshed)?.name, "70%")
+        // The layout ID survives a change in readings, but a cached ordinal
+        // cannot distinguish a changing reading from two extras swapping.
+        XCTAssertNil(MirrorSource.target(before[0], in: refreshed))
+        XCTAssertNil(MirrorSource.target(MirrorSource.ordered([left])[0], in: MirrorSource.ordered([right])))
+        let control = MirrorElement(value: AXUIElementCreateApplication(getpid()))
+        func stable(_ name: String) -> MirrorItem {
+            MirrorSource.ordered([.init(key: "example.app/cpu", pid: 7, name: name,
+                                        frame: left.frame, element: control)])[0]
+        }
+        let only = MirrorSnapshot(items: [stable("60%")], images: [:]).preview().items[0]
+        let changed = [stable("70%")]
+        XCTAssertEqual(MirrorSource.target(only, in: changed)?.name, "70%")
+    }
+
+    func testDuplicateSlotsNeedTheSameLiveElementAndNeverReplayFromCache() {
+        let a = MirrorElement(value: AXUIElementCreateApplication(getpid()))
+        let b = MirrorElement(value: AXUIElementCreateSystemWide())
+        func pair(_ left: MirrorElement, _ right: MirrorElement) -> [MirrorItem] {
+            MirrorSource.ordered([
+                .init(key: "app/extra", pid: 7, name: "Left", frame: item("A").frame, element: left),
+                .init(key: "app/extra", pid: 7, name: "Right", frame: item("B", x: 45).frame, element: right)
+            ])
+        }
+        let singleton = MirrorSource.ordered([
+            .init(key: "app/", pid: 7, name: "First", frame: item("A").frame, element: a, ownerExtraCount: 2)
+        ])
+        let singlePreview = MirrorSnapshot(items: singleton, images: [:]).preview()
+        XCTAssertNil(MirrorSource.target(singlePreview.items[0], in: singleton))
+        let shared = pair(a, a)
+        XCTAssertNil(MirrorSource.target(shared[0], in: shared))
+        XCTAssertNil(MirrorSource.target(shared[0], in: pair(a, b)))
+        let items = pair(a, b)
+        let preview = MirrorSnapshot(items: items, images: [:]).preview()
+        XCTAssertNil(preview.items[0].element)
+        XCTAssertNotNil(MirrorSource.target(items[0], in: pair(a, b)))
+        XCTAssertNil(MirrorSource.target(items[0], in: pair(b, a)))
+        XCTAssertNil(MirrorSource.target(preview.items[0], in: pair(b, a)))
+        XCTAssertNil(MirrorSource.revealedTarget(preview.items[0], wasOnlyItem: false, in: pair(b, a)))
+    }
+
+    func testCoordinateClickRequiresTheFinalHitAndPostsOnlyOnce() {
+        let expected = MirrorElement(value: AXUIElementCreateApplication(getpid()))
+        let replacement = MirrorElement(value: AXUIElementCreateSystemWide())
+        var posts = 0
+        for hit in [nil, replacement, expected] {
+            let delivered = MirrorSource.deliver(expected: expected, lookup: { hit }) {
+                posts += 1
+                return true
+            }
+            XCTAssertEqual(delivered, hit == expected)
+        }
+        XCTAssertEqual(posts, 1)
     }
 
     func testChangingReadingsKeepNameOrderAndLiveLabelsUntilMembershipChanges() {
@@ -474,15 +544,31 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         plugin.activate(context: context)
         var requested: [String] = []
         plugin.requestPermissionGuidance = { requested.append($0) }
+        var presentations = 0
+        plugin.requestSettingsPresentation = { presentations += 1 }
         guard case .row(let row) = try XCTUnwrap(plugin.panelItems.first).content else {
             return XCTFail("Expected a panel button")
         }
-        row.action(.invokeAction(controlID: "execute"))
-        grants.insert("accessibility")
         let action = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+        let first = plugin.actionAvailability(for: action)
+        XCTAssertFalse(first.isAvailable)
+        XCTAssertEqual(row.state.subtitle, first.reason)
+        row.action(.invokeAction(controlID: "execute"))
+        XCTAssertEqual(presentations, 1)
+        grants.insert("accessibility")
+        let second = plugin.actionAvailability(for: action)
+        XCTAssertFalse(second.isAvailable)
+        XCTAssertNotEqual(first.reason, second.reason)
         XCTAssertTrue(plugin.actionShortcutSettingsConfiguration.actionIDs.contains(action.key.actionID))
         let invocation = ActionInvocation(reference: action, source: .globalShortcut, mode: .foreground)
         _ = try await plugin.beginAction(invocation).result()
+        grants.insert("screen-recording")
+        plugin.refresh()
+        XCTAssertTrue(plugin.actionAvailability(for: action).isAvailable)
+        grants.remove("accessibility")
+        plugin.refresh()
+        XCTAssertEqual(first, plugin.actionAvailability(for: action))
+        XCTAssertEqual(presentations, 1)
         plugin.deactivate(reason: .disabled)
         row.action(.invokeAction(controlID: "execute"))
         XCTAssertEqual(requested, ["accessibility", "screen-recording"])

@@ -4,6 +4,7 @@ import SwiftUI
 
 struct MirrorPanelContent: View {
     @ObservedObject var model: MirrorPanelController
+    @ObservedObject private var runtimeLocale = PluginRuntimeLocalization.source
     @FocusState private var focused: String?
     @State private var searchFocusID: UInt = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -22,6 +23,7 @@ struct MirrorPanelContent: View {
     }
 
     var body: some View {
+        let locale = runtimeLocale.locale
         Group {
             if model.editing {
                 editor
@@ -29,6 +31,9 @@ struct MirrorPanelContent: View {
                 palette
             }
         }
+        .environment(\.locale, locale)
+        .environment(\.layoutDirection, locale.language.characterDirection == .rightToLeft ? .rightToLeft : .leftToRight)
+        .onChange(of: runtimeLocale.revision) { _, _ in model.refreshTitle() }
         .padding(12)
         .padding(.top, 4)
         .frame(width: customSize?.width, height: customSize?.height)
@@ -61,6 +66,8 @@ struct MirrorPanelContent: View {
                     .accessibilityHidden(true)
             }
         }
+        // The drag image is positioned in physical panel coordinates.
+        .environment(\.layoutDirection, .leftToRight)
         .onReceive(model.tabBackwards) { backwards in
             focus(MirrorLayout.tabStop(in: selectable, from: focused, backwards: backwards))
         }
@@ -281,6 +288,8 @@ struct MirrorPanelContent: View {
                 if let id { reader.scrollTo(id) }
             }
         }
+        // Menu bar order and arrow keys are physical in every language.
+        .environment(\.layoutDirection, .leftToRight)
         .padding(model.editing ? 8 : 0)
         .background(.primary.opacity(model.editing ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 10))
         .contentShape(Rectangle())
