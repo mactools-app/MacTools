@@ -50,12 +50,17 @@ struct SelectedTextCapturePipeline {
         strategies: [any SelectedTextCapturing],
         context: SelectedTextCaptureContext
     ) async -> SelectedTextCaptureResult {
+        var context = context
         var permissionRequiredResult: SelectedTextCaptureResult?
         let permissionRequiredMessage = TranslatorPanelError.permissionRequired.message(localization: localization)
 
         for strategy in strategies {
             let result = await strategy.capture(context: context)
+            guard result.allowsFallback, !Task.isCancelled else { return result }
             guard let success = successfulResult(from: result) else {
+                if strategy.strategyID == .accessibility {
+                    context.fallbackFocus = result.fallbackFocus
+                }
                 if permissionRequiredResult == nil,
                    result.failureReason == permissionRequiredMessage {
                     permissionRequiredResult = result
@@ -83,7 +88,6 @@ struct SelectedTextCapturePipeline {
         return SelectedTextCaptureResult(
             text: trimmedText,
             strategyID: result.strategyID,
-            isEditable: result.isEditable,
             sourceApplicationBundleID: result.sourceApplicationBundleID,
             failureReason: nil
         )

@@ -73,7 +73,6 @@ struct BrowserAppleScriptSelectedTextCapture: SelectedTextCapturing {
         return SelectedTextCaptureResult(
             text: selectedText,
             strategyID: strategyID,
-            isEditable: false,
             sourceApplicationBundleID: bundleID,
             failureReason: selectedText == nil
                 ? localization.string("capture.error.missingSelection", defaultValue: "未找到选中文本")
@@ -134,7 +133,6 @@ struct BrowserAppleScriptSelectedTextCapture: SelectedTextCapturing {
         SelectedTextCaptureResult(
             text: nil,
             strategyID: strategyID,
-            isEditable: false,
             sourceApplicationBundleID: context.frontmostApplicationBundleID,
             failureReason: reason
         )

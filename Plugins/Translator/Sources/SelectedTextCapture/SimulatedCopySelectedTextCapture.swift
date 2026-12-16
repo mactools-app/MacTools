@@ -13,6 +13,9 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
     }
 
     func capture(context: SelectedTextCaptureContext) async -> SelectedTextCaptureResult {
+        guard !Task.isCancelled, context.isStillFrontmost, context.fallbackFocus != nil else {
+            return .missing(localization: localization)
+        }
         guard AccessibilityCheck.isTrusted() else {
             return failure(
                 context: context,
@@ -24,9 +27,15 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         // Injecting Command-C immediately would combine physical and synthetic modifiers (for example,
         // Command-Option-C) and fail to copy, so wait until the modifiers are released.
         await waitForModifierKeysToClear()
+        guard !Task.isCancelled, context.isStillFrontmost else { return .missing(localization: localization) }
 
         let pasteboard = NSPasteboard.general
+        let changeCount = pasteboard.changeCount
         let snapshot = PasteboardSnapshot.capture(from: pasteboard)
+        guard await AccessibilitySelectedTextCapture.hasKeyboardFocus(context),
+              pasteboard.changeCount == changeCount else {
+            return .missing(localization: localization)
+        }
 
         pasteboard.clearContents()
         let clearedChangeCount = pasteboard.changeCount
@@ -62,7 +71,6 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         return SelectedTextCaptureResult(
             text: text,
             strategyID: strategyID,
-            isEditable: false,
             sourceApplicationBundleID: context.frontmostApplicationBundleID,
             failureReason: nil
         )
@@ -83,7 +91,7 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         let trackedModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
         let deadline = Date().addingTimeInterval(0.3)
 
-        while Date() < deadline {
+        while !Task.isCancelled, Date() < deadline {
             let current = CGEventSource.flagsState(.combinedSessionState)
             if current.intersection(trackedModifiers).isEmpty {
                 return
@@ -119,7 +127,6 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         SelectedTextCaptureResult(
             text: nil,
             strategyID: strategyID,
-            isEditable: false,
             sourceApplicationBundleID: context.frontmostApplicationBundleID,
             failureReason: reason
         )
