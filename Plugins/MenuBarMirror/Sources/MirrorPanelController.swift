@@ -88,7 +88,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
     }
     @Published var hovered: String?
     @Published private(set) var snapshot: MirrorSnapshot?
-    @Published private(set) var failure: String?
+    @Published private(set) var isRetrying = false
     @Published private(set) var available = CGSize(width: 600, height: 500)
     private var measured = MirrorWidths()
     var widths: [String: CGFloat] { measured.values }
@@ -176,7 +176,9 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
         refreshTask = Task.detached(priority: .userInitiated) { [weak self, source] in
             var style: Bool? = blend
             var previous = initialItems
+            var firstUncachedRead = initialItems.isEmpty
             while !Task.isCancelled {
+                var delay: Duration = .seconds(1)
                 if let style {
                     do {
                         let next = try await source.snapshot(for: target, blendIcons: style, previous: previous)
@@ -185,10 +187,16 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
                     } catch is CancellationError {
                         return
                     } catch {
+                        // An item can move between discovery and capture. Give it
+                        // one quick retry on first open, using the usual checks below.
+                        if firstUncachedRead, case MirrorSource.Failure.unstable = error {
+                            delay = .milliseconds(100)
+                        }
                         await self?.show(nil, on: target)
                     }
+                    firstUncachedRead = false
                 }
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                do { try await Task.sleep(for: delay) } catch { return }
                 guard let self else { return }
                 style = await self.nextRefreshStyle(on: target)
             }
@@ -223,10 +231,9 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
                 snapshot = nil
                 measured = MirrorWidths()
             }
-            // A moving status item can invalidate one capture. Leave the last
-            // verified grid alone for that frame so the entire panel doesn't
-            // flash. Clicks still require a fresh hit test before delivery.
-            if next == nil, snapshot != nil, !isPreview, !missedRefresh {
+            // A single miss keeps the initial spinner or the last verified
+            // grid in place. Clicks still require a fresh hit test.
+            if next == nil, !isPreview, !missedRefresh {
                 missedRefresh = true
                 return
             }
@@ -234,9 +241,8 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
             isPreview = snapshot != nil
             if isPreview && !wasPreview { snapshot = snapshot?.preview() }
             if barHidden != hidden { barHidden = hidden }
-            let message = hidden || snapshot != nil ? nil
-                : localization.string("capture.failed", defaultValue: "无法读取菜单栏，正在重试…")
-            if failure != message { failure = message }
+            let retrying = !hidden && snapshot == nil
+            if isRetrying != retrying { isRetrying = retrying }
             // A known hidden bar can be revealed and verified immediately.
             if hidden, let intent, .now < intent.deadline {
                 click(intent.item, right: intent.right, modifiers: intent.modifiers)
@@ -251,7 +257,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
         layout.stabilizeNames(&next.items, after: snapshot?.items ?? [])
         measured.update(next.items, after: snapshot?.items ?? [], unconfirmed: next.unconfirmed)
         snapshot = next
-        if failure != nil { failure = nil }
+        if isRetrying { isRetrying = false }
         if let intent, .now < intent.deadline, let live = next.confirmedTarget(intent.item),
            !layout.visible([live], matching: query).isEmpty {
             click(live, right: intent.right, modifiers: intent.modifiers)
@@ -605,6 +611,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
     private func restorePreview(on target: MirrorDisplay) -> CGSize? {
         earlyClick = nil
         missedRefresh = false
+        if isRetrying { isRetrying = false }
         barHidden = false
         guard let preview = previews.removeValue(forKey: target.id),
               preview.matches(target, blend: layout.blendIcons == true) else {
@@ -662,7 +669,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
         anchor = nil
         snapshot = nil
         measured = MirrorWidths()
-        failure = nil
+        isRetrying = false
         editing = false
         query = ""
     }

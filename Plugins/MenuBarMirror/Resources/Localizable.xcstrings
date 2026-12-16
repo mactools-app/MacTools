@@ -1701,73 +1701,73 @@
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "تعذرت قراءة شريط القوائم. جارٍ إعادة المحاولة…"
+            "value": "جارٍ إعادة المحاولة…"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Menüleiste nicht lesbar. Neuer Versuch…"
+            "value": "Neuer Versuch…"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Can’t read the menu bar. Retrying…"
+            "value": "Retrying…"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se puede leer la barra. Reintentando…"
+            "value": "Reintentando…"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Barre inaccessible. Nouvel essai…"
+            "value": "Nouvel essai…"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "メニューバーを読み取れません。再試行中…"
+            "value": "再試行中…"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "메뉴 막대를 읽을 수 없습니다. 다시 시도 중…"
+            "value": "다시 시도 중…"
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Não foi possível ler a barra. Tentando novamente…"
+            "value": "Tentando novamente…"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось прочитать строку меню. Повторяем…"
+            "value": "Повторная попытка…"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Menü çubuğu okunamıyor. Yeniden deneniyor…"
+            "value": "Yeniden deneniyor…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法读取菜单栏，正在重试…"
+            "value": "正在重试…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法讀取選單列，正在重試…"
+            "value": "正在重試…"
           }
         }
       }
@@ -2929,73 +2929,73 @@
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "حرّك المؤشر إلى أعلى الشاشة لإظهار عناصر شريط القوائم"
+            "value": "حرّك المؤشر إلى أعلى الشاشة."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bewege den Zeiger zum oberen Bildschirmrand, um die Menüleiste einzublenden."
+            "value": "Bewege den Zeiger zum oberen Bildschirmrand."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Move the pointer to the top of the screen to reveal menu bar items."
+            "value": "Move the pointer to the top of the screen."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mueve el puntero a la parte superior de la pantalla para mostrar la barra de menús."
+            "value": "Mueve el puntero al borde superior de la pantalla."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Placez le pointeur en haut de l’écran pour afficher la barre des menus."
+            "value": "Placez le pointeur en haut de l’écran."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ポインタを画面上部に移動してメニューバーを表示してください。"
+            "value": "ポインタを画面の上端に移動してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "포인터를 화면 상단으로 이동하여 메뉴 막대를 표시하세요."
+            "value": "포인터를 화면 상단으로 이동하세요."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mova o cursor para o topo da tela para mostrar a barra de menus."
+            "value": "Mova o cursor para o topo da tela."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Переместите указатель к верхнему краю экрана, чтобы показать строку меню."
+            "value": "Переместите указатель к верхнему краю экрана."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Menü çubuğunu göstermek için imleci ekranın üstüne götürün."
+            "value": "İmleci ekranın üst kenarına götürün."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将指针移到屏幕顶部以显示菜单栏项目"
+            "value": "将指针移到屏幕顶部"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "將指標移到螢幕頂端以顯示選單列項目"
+            "value": "將指標移到螢幕頂端"
           }
         }
       }

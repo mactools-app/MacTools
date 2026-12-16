@@ -140,10 +140,17 @@ struct MirrorPanelContent: View {
             Group {
                 if !matches.isEmpty {
                     grid(matches, hiding: false, viewport: viewport)
-                } else if model.snapshot == nil, model.failure == nil, !model.barHidden {
-                    ProgressView().controlSize(.small)
+                } else if model.snapshot == nil, !model.barHidden {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        if model.isRetrying {
+                            Text(text("capture.failed", "正在重试…"))
+                                .font(PluginTypography.detail.font)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 } else {
-                    Text(model.failure ?? emptyMessage)
+                    Text(emptyMessage)
                         .font(PluginTypography.detail.font)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -156,7 +163,7 @@ struct MirrorPanelContent: View {
 
     private var emptyMessage: String {
         if model.barHidden && items.isEmpty {
-            return text("revealBar", "将指针移到屏幕顶部以显示菜单栏项目")
+            return text("revealBar", "将指针移到屏幕顶部")
         }
         if items.isEmpty { return text("empty", "没有可见的菜单栏项目") }
         if shown.isEmpty { return text("allHidden", "所有项目均已隐藏") }
@@ -181,7 +188,8 @@ struct MirrorPanelContent: View {
 
     private var more: some View {
         Menu {
-            Button(text("edit", "编辑布局")) { model.editing = true }.disabled(model.isPreview)
+            Button(text("edit", "编辑布局")) { model.editing = true }
+                .disabled(model.snapshot == nil || model.isPreview)
             if model.panelSize != nil {
                 Button(text("fitContent", "适应内容大小")) { model.resetSize() }
             }

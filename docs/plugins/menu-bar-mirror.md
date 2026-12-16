@@ -4,7 +4,9 @@ Open **Menu Bar Mirror** from the feature panel or search for it in the Command 
 
 After the first capture, Mirror keeps the most recent icon grid for each connected display in memory until MacTools quits. It never writes these previews to disk. Disconnecting or reconfiguring a display, changing icon blending, disabling Mirror or losing permission can clear a preview.
 
-Mirror starts a fresh scan each time it opens. A quick click waits for Mirror to confirm the item and its position. If an app has several indistinguishable items, reveal the menu bar and click again when the icons refresh. Mirror keeps the last verified icons steady through one missed refresh. If the next scan also fails or the menu bar hides, the icons dim to indicate that readings may be stale. Mirror waits one second between scans, pauses during interactions such as dragging or editing, and stops scanning when closed.
+Mirror starts a fresh scan each time it opens. If an item moves during the first capture and there is no preview, Mirror makes one quick retry. A quick click waits for Mirror to confirm the item and its position. If an app has several indistinguishable items, reveal the menu bar and click again when the icons refresh.
+
+Mirror keeps the last verified icons steady through one missed refresh. If the next scan also fails or the menu bar hides, the icons dim to indicate that readings may be stale. Regular scans run one second apart, pause during interactions such as dragging or editing, and stop when closed.
 
 The panel follows the display under the pointer. On macOS 27, MacTools popovers can open beside Mirror. For system controls and other apps, click, right-click or Control-click an icon to use its original menu or popover directly. The pointer may move to the menu bar. Modifier keys are passed through to the item.
 
