@@ -82,7 +82,7 @@ final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginAc
                  descriptor: PluginPanelRowDescriptor(controlStyle: .button,
                      menuActionBehavior: .dismissBeforeHandling, buttonTitle: title),
                  state: state, action: action),
-            .iconWidget(id: "quick-control", title: message ?? metadata.title, systemImage: metadata.iconName,
+            .iconWidget(id: "quick-control", title: metadata.title, systemImage: metadata.iconName,
                         control: .button, state: state, menuActionBehavior: .dismissBeforeHandling, action: action),
         ]
     }

@@ -20,15 +20,14 @@ final class MirrorOwnedPress: NSObject {
         opened = notification.object as? NSPopover
     }
 
-    func perform(_ item: MirrorItem, on display: MirrorDisplay, from anchor: NSView,
+    func perform(_ item: MirrorItem, source: MirrorSource, on display: MirrorDisplay, from anchor: NSView,
                  right: Bool, modifiers: CGEventFlags) async -> (Bool, NSPopover?) {
         let point = CGPoint(x: item.frame.midX, y: item.frame.midY)
-        var hit: AXUIElement?
-        guard item.isOwned, !Task.isCancelled, CGDisplayBounds(display.id) == display.bounds,
-              AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(),
-              AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
-              let hit, hit.process == item.pid, hit.attribute(kAXEnabledAttribute) as? Bool != false,
-              item.element == MirrorElement(value: hit),
+        // MirrorSource just verified this exact local element at the click point.
+        guard item.isOwned, MirrorSource.canDeliver(on: display),
+              let reference = item.element, reference.value.process == getpid() else { return (false, nil) }
+        let hit = reference.value
+        guard hit.attribute(kAXEnabledAttribute) as? Bool != false,
               let frame = hit.bounds, frame.contains(point),
               item.frame.insetBy(dx: -2, dy: -2).contains(frame),
               anchor.window?.isVisible == true, !anchor.visibleRect.isEmpty else { return (false, nil) }
@@ -40,7 +39,7 @@ final class MirrorOwnedPress: NSObject {
         if right {
             // AXPress would invoke the primary action, even for a right-click.
             secondaryPoint = point
-            guard MirrorSource.postVerifiedClick(at: point, hit: MirrorElement(value: hit), on: display,
+            guard await source.postVerifiedClick(at: point, hit: reference, on: display,
                                                  right: true, modifiers: modifiers) else { return (false, nil) }
             let deadline = ContinuousClock.now + .milliseconds(250)
             while opened == nil, !Task.isCancelled, ContinuousClock.now < deadline {

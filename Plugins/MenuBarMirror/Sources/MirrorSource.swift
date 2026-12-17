@@ -2,6 +2,26 @@ import AppKit
 import ApplicationServices
 import ScreenCaptureKit
 
+struct MirrorWindow: Sendable {
+    let frame: CGRect
+    let layer: CGWindowLevel
+    let owner: pid_t
+
+    // Core Graphics returns windows front to back in the same coordinates as AX.
+    static func onScreen() -> [Self] {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        return windows.compactMap { info in
+            guard let owner = info[kCGWindowOwnerPID as String] as? pid_t,
+                  let layer = info[kCGWindowLayer as String] as? CGWindowLevel,
+                  let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  (info[kCGWindowAlpha as String] as? CGFloat) != 0 else { return nil }
+            return Self(frame: frame, layer: layer, owner: owner)
+        }
+    }
+}
+
 struct MirrorDisplay: Equatable, Sendable {
     let id: CGDirectDisplayID
     let bounds: CGRect
@@ -19,6 +39,25 @@ extension MirrorDisplay {
         let reserved = screen.frame.maxY - screen.visibleFrame.maxY
         let height = max(NSStatusBar.system.thickness, screen.safeAreaInsets.top, reserved)
         strip = CGRect(origin: bounds.origin, size: CGSize(width: bounds.width, height: height))
+    }
+
+    // Revealing an auto-hidden bar doesn't change visibleFrame. Measure the
+    // full-width bar again at scan and click time, including after a reveal.
+    func resolvingBar(in windows: [MirrorWindow]) -> Self {
+        let bar = windows.first {
+            $0.layer == CGWindowLevelForKey(.mainMenuWindow) && $0.frame.origin == bounds.origin
+                && $0.frame.width == bounds.width && (16...64).contains($0.frame.height)
+        }
+        // Without a visible window, allow a large non-notched bar to reappear.
+        // Geometry alone never authorizes capture or input.
+        var region = strip
+        region.size.height = max(strip.height, bar?.frame.height ?? 32)
+        return Self(id: id, bounds: bounds, strip: region, scale: scale)
+    }
+
+    func includesMenuWindow(layer: some BinaryInteger, frame: CGRect) -> Bool {
+        (layer == CGWindowLevelForKey(.mainMenuWindow) || layer == CGWindowLevelForKey(.statusWindow))
+            && frame.intersects(strip) && strip.insetBy(dx: -1, dy: -2).contains(frame)
     }
 
     func contains(_ frame: CGRect) -> Bool {
@@ -105,10 +144,9 @@ struct MirrorElement: @unchecked Sendable, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.value, rhs.value) }
 
-    @MainActor static func at(_ point: CGPoint) -> Self? {
+    fileprivate static func at(_ point: CGPoint, in root: AXUIElement) -> Self? {
         var hit: AXUIElement?
-        let system = AXUIElementCreateSystemWide()
-        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+        guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success,
               let hit else { return nil }
         return Self(value: hit)
     }
@@ -124,6 +162,22 @@ actor MirrorSource {
 
     private var filter: SCContentFilter?
     private var filteredDisplay: MirrorDisplay?
+
+    // A local hit can invoke AppKit inline. Limit the main-actor lookup to
+    // our own application. Composited bars and foreign windows require a
+    // system hit on this actor; setting its timeout would affect all of MacTools.
+    private func withHit<T: Sendable>(at point: CGPoint, windows: [MirrorWindow],
+                                      _ use: @Sendable (MirrorElement?) -> T) async -> T {
+        guard !Task.isCancelled, let front = windows.first(where: { $0.frame.contains(point) }) else {
+            return use(nil)
+        }
+        if front.owner == getpid() {
+            return await MainActor.run {
+                use(MirrorElement.at(point, in: AXUIElementCreateApplication(getpid())))
+            }
+        }
+        return use(MirrorElement.at(point, in: AXUIElementCreateSystemWide()))
+    }
 
     func application(_ pid: pid_t) -> AXUIElement {
         let element = AXUIElementCreateApplication(pid)
@@ -176,6 +230,7 @@ actor MirrorSource {
             guard bars.count > 1 else { return bars.first ?? [] }
             // In a full-screen Space, MenuBarAgent can keep both the desktop
             // and the revealed bar. Only trust differing slots that hit a live item.
+            let visibleWindows = MirrorWindow.onScreen()
             var active: [Candidate] = []
             for bar in bars {
                 for candidate in bar {
@@ -185,7 +240,8 @@ actor MirrorSource {
                     }
                     if shared {
                         active.append(candidate)
-                    } else if await matchingHit(frame, owner: owner, on: display, forClick: true) != nil {
+                    } else if await matchingHit(frame, owner: owner, on: display,
+                                                forClick: true, windows: visibleWindows) != nil {
                         active.append(candidate)
                     }
                 }
@@ -421,6 +477,7 @@ actor MirrorSource {
         try Task.checkCancellation()
         guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(),
               CGDisplayBounds(display.id) == display.bounds else { throw Failure.unavailable }
+        let display = display.resolvingBar(in: MirrorWindow.onScreen())
         if filteredDisplay != display || filter == nil {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             try Task.checkCancellation()
@@ -436,10 +493,7 @@ actor MirrorSource {
             } else {
                 // Before includeMenuBar, select only menu/status windows in the strip.
                 let windows = content.windows.filter {
-                    ($0.windowLayer == CGWindowLevelForKey(.mainMenuWindow)
-                        || $0.windowLayer == CGWindowLevelForKey(.statusWindow))
-                        && $0.frame.intersects(display.strip)
-                        && display.strip.insetBy(dx: -1, dy: -2).contains($0.frame)
+                    display.includesMenuWindow(layer: $0.windowLayer, frame: $0.frame)
                 }
                 guard !windows.isEmpty else { throw Failure.unavailable }
                 filter = SCContentFilter(display: target, including: windows)
@@ -532,10 +586,14 @@ actor MirrorSource {
         live.first { $0.matchesIdentity(of: requested) && $0.frame == requested.frame }
     }
 
-    private func matchingHit(_ bounds: CGRect, owner: pid_t, on display: MirrorDisplay,
-                             forClick: Bool = false) async -> MirrorElement? {
+    private func matchingHit(_ bounds: CGRect, owner: pid_t, on display: MirrorDisplay, forClick: Bool = false,
+                             windows: [MirrorWindow] = MirrorWindow.onScreen()) async -> MirrorElement? {
         let point = CGPoint(x: bounds.midX, y: bounds.midY)
-        guard !Task.isCancelled, let reference = await MirrorElement.at(point),
+        // Full-screen apps can cover every stale AX frame. Avoid a remote
+        // hit test per candidate when no menu window covers this slot.
+        guard !Task.isCancelled, windows.contains(where: {
+            $0.frame.contains(point) && display.includesMenuWindow(layer: $0.layer, frame: $0.frame)
+        }), let reference = await withHit(at: point, windows: windows, { $0 }),
               let pid = reference.value.process, !Task.isCancelled else { return nil }
         let hit = reference.value
         let rect: CGRect?
@@ -570,7 +628,7 @@ actor MirrorSource {
             let remoteBar = await MainActor.run {
                 NSScreen.screens.contains { screen in
                     guard let other = MirrorDisplay(screen) else { return false }
-                    return display.matchesMenuBarProxy(frame, from: other)
+                    return display.matchesMenuBarProxy(frame, from: other.resolvingBar(in: windows))
                 }
             }
             guard remoteBar,
@@ -598,9 +656,12 @@ actor MirrorSource {
     }
 
     private func barVisible(_ candidates: [Candidate], on display: MirrorDisplay) async -> Bool {
+        let windows = MirrorWindow.onScreen()
         for candidate in candidates.reversed() {
             if Task.isCancelled { return false }
-            if await matchingHit(candidate.frame, owner: candidate.owner, on: display) != nil { return true }
+            if await matchingHit(candidate.frame, owner: candidate.owner, on: display, windows: windows) != nil {
+                return true
+            }
         }
         return false
     }
@@ -626,12 +687,14 @@ actor MirrorSource {
                 && !CGEventSource.buttonState(.combinedSessionState, button: .right)
         }
         func resolve() async -> MirrorItem? {
+            let display = display.resolvingBar(in: MirrorWindow.onScreen())
             guard let live = Self.revealedTarget(item, wasOnlyItem: wasOnlyItem, in: await discover(display)),
                   await matchingHit(live.frame, owner: live.pid, on: display, forClick: true) != nil else { return nil }
             return live
         }
         guard permitted(), !screenshotSelectionCovers(display) else { return nil }
-        if await barVisible(candidates(display), on: display) {
+        let current = display.resolvingBar(in: MirrorWindow.onScreen())
+        if await barVisible(candidates(current), on: current) {
             return await resolve()
         }
         guard let origin = CGEvent(source: nil)?.location else { return nil }
@@ -674,6 +737,7 @@ actor MirrorSource {
     }
 
     private func validatedHit(_ item: MirrorItem, on display: MirrorDisplay) async -> (MirrorItem, MirrorElement)? {
+        let display = display.resolvingBar(in: MirrorWindow.onScreen())
         guard Self.canDeliver(on: display),
               let live = Self.target(item, in: await discover(display)),
               let hit = await matchingHit(live.frame, owner: live.pid, on: display, forClick: true),
@@ -689,8 +753,10 @@ actor MirrorSource {
         return (live, hit)
     }
 
-    func validatedTarget(_ item: MirrorItem, on display: MirrorDisplay) async -> MirrorItem? {
-        await validatedHit(item, on: display)?.0
+    func validatedOwnedTarget(_ item: MirrorItem, on display: MirrorDisplay) async -> MirrorItem? {
+        guard item.isOwned, let (live, hit) = await validatedHit(item, on: display),
+              hit.value.process == getpid(), hit == live.element else { return nil }
+        return live
     }
 
     static func canDeliver(on display: MirrorDisplay) -> Bool {
@@ -700,17 +766,18 @@ actor MirrorSource {
 
     // A missing or replaced hit is never permission to send a coordinate click.
     // Keep the last comparison and the actual delivery on the same executor.
-    static func deliver(expected: MirrorElement, lookup: () -> MirrorElement?, post: () -> Bool) -> Bool {
-        guard !Task.isCancelled, lookup() == expected, !Task.isCancelled else { return false }
+    static func deliver(expected: MirrorElement, actual: MirrorElement?, post: () -> Bool) -> Bool {
+        guard !Task.isCancelled, actual == expected else { return false }
         return post()
     }
 
-    @MainActor
-    static func postVerifiedClick(at point: CGPoint, hit: MirrorElement, on display: MirrorDisplay,
-                                  right: Bool, modifiers: CGEventFlags) -> Bool {
-        guard canDeliver(on: display) else { return false }
-        return deliver(expected: hit, lookup: { MirrorElement.at(point) }) {
-            postClick(at: point, right: right, modifiers: modifiers)
+    func postVerifiedClick(at point: CGPoint, hit: MirrorElement, on display: MirrorDisplay,
+                           right: Bool, modifiers: CGEventFlags) async -> Bool {
+        guard Self.canDeliver(on: display) else { return false }
+        return await withHit(at: point, windows: MirrorWindow.onScreen()) { actual in
+            Self.deliver(expected: hit, actual: actual) {
+                Self.canDeliver(on: display) && Self.postClick(at: point, right: right, modifiers: modifiers)
+            }
         }
     }
 
@@ -728,7 +795,7 @@ actor MirrorSource {
         }
         // Recheck the target after any Accessibility calls.
         guard let (_, finalHit) = await validatedHit(live, on: display), finalHit == original else { return false }
-        return await Self.postVerifiedClick(at: point, hit: finalHit, on: display, right: right, modifiers: modifiers)
+        return await postVerifiedClick(at: point, hit: finalHit, on: display, right: right, modifiers: modifiers)
     }
 
     private static func postClick(at point: CGPoint, right: Bool, modifiers: CGEventFlags) -> Bool {

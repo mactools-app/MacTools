@@ -571,12 +571,12 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
                 item = verified
             }
             if route == .mainActor {
-                guard let item = await source.validatedTarget(item, on: display),
+                guard let item = await source.validatedOwnedTarget(item, on: display),
                       !Task.isCancelled, !self.editing, self.display == display, self.query == initialQuery,
                       let view = self.buttons.object(forKey: item.id as NSString),
                       let window = view.window, window === self.panel, window.isVisible else { return }
                 self.presentingPopover = true
-                let (handled, popover) = await MirrorOwnedPress().perform(item, on: display, from: view,
+                let (handled, popover) = await MirrorOwnedPress().perform(item, source: source, on: display, from: view,
                                                                         right: right, modifiers: flags)
                 guard !Task.isCancelled else { return }
                 self.presentingPopover = false

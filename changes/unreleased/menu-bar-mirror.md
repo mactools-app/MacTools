@@ -3,4 +3,4 @@ release: plugin
 type: added
 ---
 
-Menu Bar Mirror keeps system icons visible during screen recording, stays bright through a missed refresh, and verifies each click. Search works in full screen, and MacTools popovers can open beside Mirror on macOS 27.
+Menu Bar Mirror puts menu bar controls in a searchable floating panel. Pin or resize the panel and Command-drag icons to rearrange them without changing the system menu bar.

@@ -395,6 +395,33 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         XCTAssertEqual(remote.pressRoute(on: CGMainDisplayID(), right: true, preferPress: false), .mouse)
     }
 
+    func testAutoHiddenExternalBarUsesRevealedHeightForItemsProxiesAndCapture() {
+        let bounds = CGRect(x: -1920, y: 85, width: 1920, height: 1080)
+        let hidden = MirrorDisplay(id: 2, bounds: bounds,
+                                   strip: CGRect(x: -1920, y: 85, width: 1920, height: 22), scale: 2)
+        let primary = MirrorDisplay(id: 1, bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                                    strip: CGRect(x: 0, y: 0, width: 1920, height: 34), scale: 2)
+        let menu = CGWindowLevelForKey(.mainMenuWindow)
+        let status = CGWindowLevelForKey(.statusWindow)
+        let unrelated = [MirrorWindow(frame: primary.strip, layer: menu, owner: 1),
+                         MirrorWindow(frame: bounds, layer: menu, owner: 1)]
+        let fallback = hidden.resolvingBar(in: unrelated)
+        for height: CGFloat in [30, 31, 32] {
+            let bar = CGRect(origin: bounds.origin, size: CGSize(width: bounds.width, height: height))
+            let item = CGRect(x: -90, y: bounds.minY, width: 40, height: height)
+            let live = hidden.resolvingBar(in: unrelated + [MirrorWindow(frame: bar, layer: menu, owner: 1)])
+            XCTAssertEqual(live.strip, bar)
+            XCTAssertTrue(fallback.contains(item))
+            XCTAssertTrue(live.contains(item))
+            XCTAssertTrue(primary.matchesMenuBarProxy(bar, from: live))
+            XCTAssertTrue(live.includesMenuWindow(layer: menu, frame: bar))
+            XCTAssertTrue(live.includesMenuWindow(layer: status, frame: item))
+            XCTAssertFalse(live.includesMenuWindow(layer: CGWindowLevelForKey(.normalWindow), frame: item))
+            XCTAssertFalse(live.includesMenuWindow(layer: status, frame: item.offsetBy(dx: 0, dy: height)))
+        }
+        XCTAssertFalse(fallback.contains(CGRect(x: -90, y: bounds.minY, width: 40, height: 50)))
+    }
+
     func testMenuBarProxyCanBelongToEitherDisplayButMustMatchTheOtherBar() {
         let primary = MirrorDisplay(id: 4, bounds: CGRect(x: 0, y: 0, width: 2560, height: 1067),
                                     strip: CGRect(x: 0, y: 0, width: 2560, height: 31), scale: 2)
@@ -463,7 +490,7 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         let replacement = MirrorElement(value: AXUIElementCreateSystemWide())
         var posts = 0
         for hit in [nil, replacement, expected] {
-            let delivered = MirrorSource.deliver(expected: expected, lookup: { hit }) {
+            let delivered = MirrorSource.deliver(expected: expected, actual: hit) {
                 posts += 1
                 return true
             }
@@ -569,6 +596,10 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         let first = plugin.actionAvailability(for: action)
         XCTAssertFalse(first.isAvailable)
         XCTAssertEqual(row.state.subtitle, first.reason)
+        let widget = try XCTUnwrap(plugin.panelItems.first { $0.kind == .widget })
+        XCTAssertEqual(widget.title, plugin.metadata.title)
+        guard case .widget(let control) = widget.content else { return XCTFail("Expected a widget") }
+        XCTAssertEqual(control.state.subtitle, first.reason)
         row.action(.invokeAction(controlID: "execute"))
         XCTAssertEqual(presentations, 1)
         grants.insert("accessibility")
