@@ -850,6 +850,23 @@ final class PhysicalCleanModeSession: NSObject, NSWindowDelegate {
 
     nonisolated static let systemDefinedEventTypeRawValue = UInt32(NSEvent.EventType.systemDefined.rawValue)
     nonisolated static let auxControlButtonsSubtype = Int16(NX_SUBTYPE_AUX_CONTROL_BUTTONS)
+    // Only block media, audio, brightness, and keyboard-backlight keys; let
+    // NX_POWER_KEY, NX_KEYTYPE_EJECT, and unknown aux-control keys pass through.
+    nonisolated static let swallowedAuxControlKeyCodes: Set<Int32> = [
+        NX_KEYTYPE_SOUND_UP,
+        NX_KEYTYPE_SOUND_DOWN,
+        NX_KEYTYPE_MUTE,
+        NX_KEYTYPE_BRIGHTNESS_UP,
+        NX_KEYTYPE_BRIGHTNESS_DOWN,
+        NX_KEYTYPE_PLAY,
+        NX_KEYTYPE_NEXT,
+        NX_KEYTYPE_PREVIOUS,
+        NX_KEYTYPE_FAST,
+        NX_KEYTYPE_REWIND,
+        NX_KEYTYPE_ILLUMINATION_UP,
+        NX_KEYTYPE_ILLUMINATION_DOWN,
+        NX_KEYTYPE_ILLUMINATION_TOGGLE
+    ]
     nonisolated static let preferredTapLocations: [CGEventTapLocation] = [
         .cghidEventTap,
         .cgSessionEventTap
@@ -867,8 +884,13 @@ final class PhysicalCleanModeSession: NSObject, NSWindowDelegate {
         return nil
     }
 
-    nonisolated static func shouldSwallowSystemDefinedSubtype(_ subtypeRawValue: Int16) -> Bool {
-        subtypeRawValue == auxControlButtonsSubtype
+    nonisolated static func shouldSwallowSystemDefinedEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .systemDefined,
+              event.subtype.rawValue == auxControlButtonsSubtype else {
+            return false
+        }
+        let keyCode = Int32((event.data1 >> 16) & 0xFFFF)
+        return swallowedAuxControlKeyCodes.contains(keyCode)
     }
 
     nonisolated static let interceptedEventMask: CGEventMask = {
@@ -915,7 +937,7 @@ final class PhysicalCleanModeSession: NSObject, NSWindowDelegate {
             return Unmanaged.passUnretained(event)
         case _ where type.rawValue == systemDefinedEventTypeRawValue:
             if let nsEvent = NSEvent(cgEvent: event),
-               shouldSwallowSystemDefinedSubtype(nsEvent.subtype.rawValue) {
+               shouldSwallowSystemDefinedEvent(nsEvent) {
                 return nil
             }
             return Unmanaged.passUnretained(event)
