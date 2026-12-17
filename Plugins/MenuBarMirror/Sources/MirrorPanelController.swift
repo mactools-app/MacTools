@@ -40,10 +40,10 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
     private let dismissal = PluginPanelDismissalMonitor()
     private var panel: MirrorPanel?
     private var previews: [CGDirectDisplayID: MirrorPreview] = [:]
-    private var earlyClick: (item: MirrorItem, right: Bool, modifiers: NSEvent.ModifierFlags,
-                             deadline: ContinuousClock.Instant)?
     private(set) var isPreview = false
     private var missedRefresh = false
+    private var previousMisses: Set<String> = []
+    @Published private(set) var dimmed: Set<String> = []
     @Published private(set) var barHidden = false
     private var refreshTask: Task<Void, Never>?
     private var clickTask: Task<Void, Never>?
@@ -82,7 +82,6 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
     @Published var query = "" {
         didSet {
             cancelReorder()
-            earlyClick = nil
             hovered = nil
         }
     }
@@ -219,10 +218,16 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
         return true
     }
 
+    // A missed owner and a missed capture both count toward the same item's
+    // streak. A known hidden bar makes all readings stale immediately.
+    private func updateDimming(missing: Set<String>, hidden: Bool = false) {
+        let stale = hidden ? missing : missing.intersection(previousMisses)
+        previousMisses = missing
+        if dimmed != stale { dimmed = stale }
+    }
+
     private func show(_ next: MirrorSnapshot?, on target: MirrorDisplay) {
         guard !Task.isCancelled, display == target, checkPermissions(), clickTask == nil, dragStart == nil else { return }
-        let intent = earlyClick
-        earlyClick = nil
         let blend = layout.blendIcons == true
         guard var next, !next.barHidden, next.blended == blend else {
             measured.interrupt()
@@ -233,7 +238,8 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
             }
             // A single miss keeps the initial spinner or the last verified
             // grid in place. Clicks still require a fresh hit test.
-            if next == nil, !isPreview, !missedRefresh {
+            updateDimming(missing: Set(snapshot?.items.map(\.id) ?? []), hidden: hidden)
+            if next == nil, !missedRefresh {
                 missedRefresh = true
                 return
             }
@@ -243,13 +249,10 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
             if barHidden != hidden { barHidden = hidden }
             let retrying = !hidden && snapshot == nil
             if isRetrying != retrying { isRetrying = retrying }
-            // A known hidden bar can be revealed and verified immediately.
-            if hidden, let intent, .now < intent.deadline {
-                click(intent.item, right: intent.right, modifiers: intent.modifiers)
-            }
             return
         }
         missedRefresh = false
+        updateDimming(missing: next.unconfirmed)
         if barHidden { barHidden = false }
         let previous = isPreview ? nil : snapshot
         isPreview = false
@@ -258,10 +261,6 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
         measured.update(next.items, after: snapshot?.items ?? [], unconfirmed: next.unconfirmed)
         snapshot = next
         if isRetrying { isRetrying = false }
-        if let intent, .now < intent.deadline, let live = next.confirmedTarget(intent.item),
-           !layout.visible([live], matching: query).isEmpty {
-            click(live, right: intent.right, modifiers: intent.modifiers)
-        }
     }
 
     func fitContent(_ size: CGSize) {
@@ -436,9 +435,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
         if event.type == .keyDown, event.keyCode == 48, dragStart == nil,
            event.modifierFlags.intersection([.control, .command, .option]).isEmpty,
            (panel.firstResponder as? NSTextView)?.hasMarkedText() != true,
-           let snapshot, layout.visible(snapshot.items, matching: query).contains(where: {
-               !snapshot.unconfirmed.contains($0.id)
-           }) {
+           let snapshot, !layout.visible(snapshot.items, matching: query).isEmpty {
             tabBackwards.send(event.modifierFlags.contains(.shift))
             return true
         }
@@ -470,7 +467,10 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
                 return true
             }
             guard event.modifierFlags.contains(.command) else { return false }
-            guard !isPreview, !snapshot.unconfirmed.contains(item.id) else { return true }
+            guard !isPreview, !snapshot.unconfirmed.contains(item.id) else {
+                dragStart = (item, point, [])
+                return true
+            }
             let targets = MirrorLayout.targets(for: item.id, in: shown, viewport: area.size) {
                 gridLayout($0, fitting: area.width)
             }
@@ -485,7 +485,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
             return true
         }
 
-        guard let gridView, gridView.window === panel else { return true }
+        guard !start.targets.isEmpty, let gridView, gridView.window === panel else { return true }
         let drag = dragLocation(start.item.id, point: point, in: panel, grid: gridView)
         if released {
             if let insertion = drag.target?.insertion { layout.reorder(start.item.id, to: insertion, items: snapshot.items) }
@@ -539,19 +539,14 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
     func click(_ item: MirrorItem, right: Bool, modifiers: NSEvent.ModifierFlags) {
         guard !editing, let display, clickTask == nil, panel?.isVisible == true,
               !layout.hidden.contains(item.id) else { return }
-        guard let item = snapshot?.confirmedTarget(item) else {
-            earlyClick = nil
+        // A displayed item can request verification even after a missed scan.
+        // Both press routes rediscover the live target and hit-test before delivery.
+        guard let snapshot, let item = MirrorSource.target(item, in: snapshot.items) else {
             if item.requiresLiveElement { NSSound.beep() }
             return
         }
-        // Never send input using cached geometry, even to a local menu.
-        // A quick click can follow the first live scan, never a later retry.
-        if isPreview && !barHidden {
-            earlyClick = (item, right, modifiers, .now + .milliseconds(500))
-            return
-        }
         let needsReveal = barHidden || !NSMenu.menuBarVisible()
-        let wasOnlyItem = snapshot?.items.filter { $0.pid == item.pid }.count == 1
+        let wasOnlyItem = snapshot.items.filter { $0.pid == item.pid }.count == 1
         let initialQuery = query
         let flags = CGEventFlags(rawValue: UInt64(modifiers.rawValue))
         let route = item.pressRoute(on: display.id, right: right,
@@ -577,7 +572,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
             }
             if route == .mainActor {
                 guard let item = await source.validatedTarget(item, on: display),
-                      !Task.isCancelled, !self.editing, self.display == display,
+                      !Task.isCancelled, !self.editing, self.display == display, self.query == initialQuery,
                       let view = self.buttons.object(forKey: item.id as NSString),
                       let window = view.window, window === self.panel, window.isVisible else { return }
                 self.presentingPopover = true
@@ -609,8 +604,8 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
     // While open, the live snapshot takes the place of the stored preview.
     // Closing during the initial read simply returns the same grid to the cache.
     private func restorePreview(on target: MirrorDisplay) -> CGSize? {
-        earlyClick = nil
         missedRefresh = false
+        updateDimming(missing: [])
         if isRetrying { isRetrying = false }
         barHidden = false
         guard let preview = previews.removeValue(forKey: target.id),
@@ -640,8 +635,8 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
     }
 
     func close() {
-        earlyClick = nil
         savePreview()
+        updateDimming(missing: [])
         barHidden = false
         isPreview = false
         cancelReorder()

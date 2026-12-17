@@ -229,6 +229,18 @@ actor MirrorSource {
         var ownerExtraCount: Int?
     }
 
+    // MenuBarAgent includes status-only indicators such as the screen recording
+    // dot. A successful read can explicitly report no role and no identifier.
+    static func isSystemIndicator(owner: String, identifier: Any, role: Any) -> Bool {
+        func hasNoValue(_ field: Any) -> Bool {
+            guard CFGetTypeID(field as CFTypeRef) == AXValueGetTypeID() else { return false }
+            let value = field as! AXValue
+            var error = AXError.success
+            return AXValueGetType(value) == .axError && AXValueGetValue(value, .axError, &error) && error == .noValue
+        }
+        return owner == "com.apple.MenuBarAgent" && hasNoValue(role) && hasNoValue(identifier)
+    }
+
     // AXUIElement is not Sendable. Each batch owns the elements of one
     // process for a single scan. Only its one reader touches those handles.
     private struct OwnerBatch: Sendable {
@@ -276,9 +288,13 @@ actor MirrorSource {
                 }
                 // If an app is hung, retry it next refresh. A partial set
                 // could give another one of its unnamed items the wrong ID.
-                guard error != .cannotComplete else { return [] }
-                guard error == .success, let fields = values as? [Any], fields.count == 3,
-                      let role = fields[2] as? String else { return [] }
+                guard error == .success, let fields = values as? [Any], fields.count == 3 else { return [] }
+                guard let role = fields[2] as? String else {
+                    if MirrorSource.isSystemIndicator(owner: owner, identifier: fields[0], role: fields[2]) {
+                        continue
+                    }
+                    return []
+                }
                 let identifier = fields[0] as? String ?? ""
                 let description = fields[1] as? String
                 var identity: MirrorElement? = candidate.element

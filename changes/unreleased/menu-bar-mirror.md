@@ -3,4 +3,4 @@ release: plugin
 type: added
 ---
 
-Menu Bar Mirror retries quickly on first open and keeps icons steady and searchable in full screen. On macOS 27, MacTools popovers can open beside Mirror, and one click opens native menus on either display.
+Menu Bar Mirror keeps system icons visible during screen recording, stays bright through a missed refresh, and verifies each click. Search works in full screen, and MacTools popovers can open beside Mirror on macOS 27.

@@ -13,9 +13,6 @@ struct MirrorPanelContent: View {
     private var items: [MirrorItem] { model.layout.sorted(model.snapshot?.items ?? []) }
     private var shown: [MirrorItem] { model.layout.visible(model.snapshot?.items ?? []) }
     private var results: [MirrorItem] { model.layout.visible(model.snapshot?.items ?? [], matching: model.query) }
-    private var selectable: [MirrorItem] {
-        results.filter { model.snapshot?.unconfirmed.contains($0.id) != true }
-    }
     private var hidden: [MirrorItem] { items.filter { model.layout.hidden.contains($0.id) } }
     private var customSize: CGSize? { model.editing ? nil : model.panelSize }
     private func text(_ key: String, _ fallback: String) -> String {
@@ -69,7 +66,7 @@ struct MirrorPanelContent: View {
         // The drag image is positioned in physical panel coordinates.
         .environment(\.layoutDirection, .leftToRight)
         .onReceive(model.tabBackwards) { backwards in
-            focus(MirrorLayout.tabStop(in: selectable, from: focused, backwards: backwards))
+            focus(MirrorLayout.tabStop(in: results, from: focused, backwards: backwards))
         }
         .onChange(of: model.query) { _, value in
             if value.isEmpty && !model.editing { focus(nil) }
@@ -106,9 +103,9 @@ struct MirrorPanelContent: View {
     private func searchCommand(_ command: PluginPaletteSearchCommand) {
         switch command {
         case .moveSelection(let offset):
-            focus(offset < 0 ? selectable.last?.id : selectable.first?.id)
+            focus(offset < 0 ? results.last?.id : results.first?.id)
         case .submit, .alternateSubmit:
-            if let item = selectable.first { model.click(item, right: false, modifiers: NSEvent.modifierFlags) }
+            if let item = results.first { model.click(item, right: false, modifiers: NSEvent.modifierFlags) }
         case .cancel:
             model.escape()
         }
@@ -333,14 +330,13 @@ struct MirrorPanelContent: View {
                 : Color.primary.opacity(model.hovered == item.id ? 0.14 : 0)
             let dragging = model.reorder != nil
             let lifted = model.reorder?.id == item.id
-            let waiting = model.snapshot?.unconfirmed.contains(item.id) == true
             let iconHeight = max(1, destination.height - 10)
             let offset = CGSize(width: destination.midX - frame.midX, height: destination.midY - frame.midY)
             let glyph = artwork(icon)
                 .frame(width: max(1, destination.width - 8), height: iconHeight)
                 .clipShape(RoundedRectangle(cornerRadius: isPill ? iconHeight / 2 : 5))
                 .frame(width: destination.width, height: destination.height)
-                .opacity(lifted ? 0 : model.isPreview || waiting ? 0.68 : 1)
+                .opacity(lifted ? 0 : model.dimmed.contains(item.id) ? 0.68 : 1)
                 .background(lifted ? Color.primary.opacity(0.08) : dragging ? .clear : highlight,
                             in: RoundedRectangle(cornerRadius: 8))
                 .offset(offset)
@@ -378,7 +374,6 @@ struct MirrorPanelContent: View {
                     }
                 }
                 .help(item.name).accessibilityLabel(item.name)
-                .disabled(waiting)
                 .focusable()
                 .focused($focused, equals: item.id)
                 .focusEffectDisabled(contrast != .increased && !differentiateWithoutColor)

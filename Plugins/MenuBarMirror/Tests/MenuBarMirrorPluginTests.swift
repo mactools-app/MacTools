@@ -500,7 +500,19 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         XCTAssertFalse(preview.matches(display, blend: true))
     }
 
-    func testTemporarilyUnavailableOwnerKeepsOnlyMatchingSlotsWithoutAcceptingClicks() {
+    func testOnlyExplicitlyMissingSystemIndicatorFieldsCanBeSkipped() throws {
+        var missing = AXError.noValue
+        var timeout = AXError.cannotComplete
+        let absent = try XCTUnwrap(AXValueCreate(.axError, &missing))
+        let busy = try XCTUnwrap(AXValueCreate(.axError, &timeout))
+        let agent = "com.apple.MenuBarAgent"
+        XCTAssertTrue(MirrorSource.isSystemIndicator(owner: agent, identifier: absent, role: absent))
+        XCTAssertFalse(MirrorSource.isSystemIndicator(owner: agent, identifier: "clock", role: absent))
+        XCTAssertFalse(MirrorSource.isSystemIndicator(owner: agent, identifier: absent, role: busy))
+        XCTAssertFalse(MirrorSource.isSystemIndicator(owner: "other.app", identifier: absent, role: absent))
+    }
+
+    func testTemporarilyUnavailableOwnerKeepsOnlyMatchingSlotsForRevalidation() throws {
         let original = item("Music")
         let previous = [original, item("Removed", x: 45), item("Other", pid: 23, x: 90)]
         let waiting = MirrorSource.waitingItems(previous: previous, resolved: [],
@@ -508,8 +520,11 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         XCTAssertEqual(waiting, [original])
         let pending = MirrorSnapshot(items: waiting, images: [:], unconfirmed: [original.id])
         XCTAssertNil(pending.confirmedTarget(original))
+        let request = try XCTUnwrap(MirrorSource.target(original, in: pending.items))
+        XCTAssertNil(MirrorSource.target(request, in: []))
+        XCTAssertNil(MirrorSource.target(request, in: [item("Music", pid: 23)]))
         let refreshed = MirrorSnapshot(items: [original], images: [:])
-        XCTAssertEqual(refreshed.confirmedTarget(original), original)
+        XCTAssertEqual(refreshed.confirmedTarget(request), original)
         XCTAssertTrue(MirrorSource.waitingItems(previous: previous, resolved: [], unanswered: [:]).isEmpty)
     }
 
