@@ -319,7 +319,7 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
         XCTAssertEqual(session.selectedID, other.id)
     }
 
-    func testUnavailableMetadataDoesNotTransferSelectionToReplacement() {
+    func testUnavailableMetadataDoesNotTransferSelectionToReplacement() throws {
         let first = catalogRow("first", owner: 42, number: 7, elementPID: 201)
         var replacement = catalogRow("replacement", owner: 42, number: 7, elementPID: 202)
         replacement.metadataUnavailable = true
@@ -341,6 +341,38 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
         session.reconcile(publication.entries)
         XCTAssertEqual(session.selectedID, other.id)
         XCTAssertEqual(publication.entries.first(where: { $0.windowNumber == 7 })?.id, replacement.id)
+        XCTAssertNil(publication.retainedAXElement(for: replacement))
+
+        // Only the replacement's handle may identify the fallback on another Space.
+        let moved = WindowSwitcherWindowRecord(windowNumber: 7, processIdentifier: 42, title: "Window 7",
+            isOnScreen: false, bounds: records[0].bounds, hasSpace: true, isOnActiveSpace: false)
+        publication.update(snapshots: [42: [catalogRow("app", owner: 42)], 43: [other]],
+            records: [moved, records[1]], recordsAreFresh: true)
+        let fallback = try XCTUnwrap(publication.entries.first { $0.id == replacement.id })
+        XCTAssertNil(fallback.windowElement)
+        XCTAssertEqual(publication.retainedAXElement(for: fallback), replacement.windowElement)
+    }
+
+    func testReturningAXWindowWithIncompleteMetadataClearsPendingConfirmation() throws {
+        var window = catalogRow("original", owner: 42, number: 7, elementPID: 201)
+        let records = [visibleRecord(7, owner: 42)]
+        let capture = ContinuousClock.now
+        let omitted: [pid_t: WindowSwitcherPublishedWindows.CompleteWindowList] = [
+            42: .init(startedAt: capture + .milliseconds(10), windowNumbers: [], windowServerNumbersAtEmptyRead: [7])
+        ]
+        var publication = WindowSwitcherPublishedWindows()
+        publication.update(snapshots: [42: [window]], records: records, recordsAreFresh: true)
+        publication.update(snapshots: [42: [catalogRow("app", owner: 42)]], records: records,
+            recordsAreFresh: true, completeWindowLists: omitted, recordsStartedAt: capture)
+        XCTAssertTrue(try XCTUnwrap(publication.entries.first).isAwaitingWindowConfirmation)
+
+        window.metadataUnavailable = true
+        publication.update(snapshots: [42: [window]], records: records,
+            recordsAreFresh: true, completeWindowLists: omitted, recordsStartedAt: capture)
+        let returned = try XCTUnwrap(publication.entries.first { $0.id == window.id })
+        XCTAssertEqual(returned.windowElement, window.windowElement)
+        XCTAssertFalse(returned.isAwaitingWindowConfirmation)
+        XCTAssertNil(publication.retainedAXElement(for: returned))
     }
 
     func testReplacementCannotInheritSelectionAfterOtherSpaceConfirmation() throws {

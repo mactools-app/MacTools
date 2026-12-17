@@ -100,15 +100,22 @@ struct WindowSwitcherPublishedWindows {
             // WindowServer immediately reuses its number. Fallback-to-AX discovery
             // retains its public ID across legitimate Space transitions. A retained
             // row keeps its last AX handle even after its new Space is confirmed.
-            let previousAX = Dictionary(entries.filter { $0.processIdentifier == pid && $0.windowElement != nil && $0.windowNumber != nil }
+            var previousAX = Dictionary(entries.filter { $0.processIdentifier == pid && $0.windowElement != nil && $0.windowNumber != nil }
                 .map { ($0.windowNumber!, $0) }, uniquingKeysWith: { first, _ in first })
+            // An AX handle establishes presence even when its metadata is
+            // incomplete. Only a successful read can confirm a future fallback.
+            var presentAXNumbers = Set<CGWindowID>()
+            var verifiedAXNumbers = Set<CGWindowID>()
             for entry in raw {
-                guard let number = entry.windowNumber, let element = entry.windowElement,
-                      let oldElement = priorRetained[number]?.previousAX ?? previousAX[number]?.windowElement,
+                guard let number = entry.windowNumber, let element = entry.windowElement else { continue }
+                presentAXNumbers.insert(number)
+                if !entry.metadataUnavailable { verifiedAXNumbers.insert(number) }
+                guard let oldElement = priorRetained[number]?.previousAX ?? previousAX[number]?.windowElement,
                       !CFEqual(oldElement, element) else { continue }
                 knownWindowIDs[pid]?.removeValue(forKey: number)
                 confirmedAXWindowNumbers[pid]?.remove(number)
                 priorRetained.removeValue(forKey: number)
+                previousAX.removeValue(forKey: number)
             }
             let previousAliases = axAliases[pid] ?? [:]
             let normalized = raw.map { entry in
@@ -120,13 +127,12 @@ struct WindowSwitcherPublishedWindows {
                 }
                 return entry
             }
-            let liveAXNumbers = Set(raw.filter { $0.windowElement != nil && !$0.metadataUnavailable }.compactMap(\.windowNumber))
-            confirmedAXWindowNumbers[pid, default: []].formUnion(liveAXNumbers)
+            confirmedAXWindowNumbers[pid, default: []].formUnion(verifiedAXNumbers)
             var retained: [CGWindowID: RetainedWindow] = [:]
             var unconfirmed = Set<CGWindowID>()
             for record in processRecords {
                 let number = record.windowNumber
-                guard !liveAXNumbers.contains(number) else { continue }
+                guard !presentAXNumbers.contains(number) else { continue }
                 let priorAX = previousAX[number]?.windowElement
                 var window = priorRetained[number] ?? priorAX.map { RetainedWindow(awaitingConfirmationSince: nil, previousAX: $0) }
                 if completeList?.windowNumbers.contains(number) == true {
@@ -175,8 +181,10 @@ struct WindowSwitcherPublishedWindows {
                 // the same window a different public identity.
                 if let number = entry.windowNumber {
                     knownWindowIDs[pid, default: [:]][number] = entry.id
-                    entry.isAwaitingWindowConfirmation = unconfirmed.contains(number)
-                    publishedRetained[number] = retained[number]
+                    if entry.windowElement == nil {
+                        entry.isAwaitingWindowConfirmation = unconfirmed.contains(number)
+                        publishedRetained[number] = retained[number]
+                    }
                 }
                 if let workerID = entry.workerWindowID { nextAliases[workerID] = entry.id }
                 if entry.windowElement == nil && entry.isWindowEntry && !recordsAreFresh {
