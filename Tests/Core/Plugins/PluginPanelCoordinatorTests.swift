@@ -17,11 +17,28 @@ final class PluginPanelCoordinatorTests: XCTestCase {
     }
 
     private func widget(_ id: String, grid: PluginPanelWidgetGrid = .standard,
+                        width: Int = 2,
                         make: @escaping (PluginPanelWidgetContext) -> AnyView) -> PluginPanelItem {
         .widget(id: id, initialPlacement: .dashboard,
-                descriptor: PluginPanelWidgetDescriptor(span: PluginPanelWidgetSpan(width: 2, height: 8, grid: grid)!),
+                descriptor: PluginPanelWidgetDescriptor(span: PluginPanelWidgetSpan(width: width, height: 8, grid: grid)!),
                 state: PluginPanelWidgetState(subtitle: id, isActive: false, isEnabled: true, isAvailable: true, errorMessage: nil),
                 content: make)
+    }
+
+    func testFullWidthWidgetOptInReachesTheWidgetSnapshot() throws {
+        let coordinator = PluginPanelCoordinator()
+        let definitions = [widget("overview", width: 4) { _ in AnyView(EmptyView()) }]
+        let key = PluginPanelItemKey(pluginID: "example", itemID: "overview")
+        func snapshotFillsBand() throws -> Bool {
+            let item = try XCTUnwrap(coordinator.item(for: key))
+            return try XCTUnwrap(coordinator.widgetSnapshot(item)).fillsAvailableBand
+        }
+        try coordinator.update(pluginID: "example", metadata: metadata(), definitions: definitions,
+                               allowedKinds: [.widget], fullWidthWidgetItemIDs: ["overview"])
+        XCTAssertTrue(try snapshotFillsBand())
+        try coordinator.update(pluginID: "example", metadata: metadata(), definitions: definitions,
+                               allowedKinds: [.widget])
+        XCTAssertFalse(try snapshotFillsBand())
     }
 
     func testCompactSwitchRequiresOptInAndPreservesPreferenceDuringFallback() throws {

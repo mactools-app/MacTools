@@ -30,6 +30,15 @@ public protocol PluginPanelCompactSwitchProviding: AnyObject {
     var compactSwitchItemIDs: Set<String> { get }
 }
 
+/// Opt-in for full-width widget cards that fill the panel's available width when
+/// the panel has more than one column. Only items whose span covers the whole
+/// grid should be listed. Narrow panels keep the original grid dimensions, and
+/// the widget content must adapt to the width it is actually given.
+@MainActor
+public protocol PluginPanelFullWidthWidgetProviding: AnyObject {
+    var fullWidthWidgetItemIDs: Set<String> { get }
+}
+
 /// Optional capability for a plugin settings page with its own contextual search field.
 /// The Settings host invokes this when the user presses Command-F on that page.
 @MainActor

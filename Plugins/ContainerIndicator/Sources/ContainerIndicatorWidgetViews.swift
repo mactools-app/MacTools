@@ -9,6 +9,17 @@ enum ContainerIndicatorWidgetLayout {
     /// resizes the span from the intrinsic height the card reports afterwards,
     /// so the list can grow and shrink with the container/machine count.
     static let cardContentHeight: CGFloat = 180
+
+    /// Multi-column panels hand the card the whole panel band, which is wider
+    /// than the 304-point narrow grid. Below this width the sections stay
+    /// stacked so every row keeps room for its lifecycle controls.
+    static let twoColumnMinimumWidth: CGFloat = 520
+    static let columnSpacing: CGFloat = 12
+
+    static func usesTwoColumns(forContentWidth width: CGFloat?) -> Bool {
+        guard let width, width.isFinite else { return false }
+        return width >= twoColumnMinimumWidth
+    }
 }
 
 private struct ContainerIndicatorContentHeightPreferenceKey: PreferenceKey {
@@ -35,58 +46,79 @@ struct ContainerIndicatorWidgetCard: View {
     @State private var pendingDeletion: ContainerIndicatorController.DeletionTarget?
 
     var body: some View {
-        PluginObservedContent(controller) { state in
-            VStack(alignment: .leading, spacing: 8) {
-                header(state)
-                // The card displays pending deletion outcomes independently
-                // from the latest operation or check failure.
-                if let message = state.deletionOutcomeMessage {
-                    errorMessage(message)
-                }
-                if let message = state.lastErrorMessage {
-                    errorMessage(message)
-                }
-                if state.isCommandAvailable {
-                    containersSection(state)
-                    machinesSection(state)
-                }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .background {
-                GeometryReader { geometry in
-                    Color.clear.preference(
-                        key: ContainerIndicatorContentHeightPreferenceKey.self,
-                        value: geometry.size.height
-                    )
-                }
-            }
-            .onPreferenceChange(ContainerIndicatorContentHeightPreferenceKey.self) { height in
-                reportContentHeight(height)
-            }
-            .background(PluginComponentCardBackground())
-            .alert(
-                Text(deleteConfirmationTitle),
-                isPresented: deleteConfirmationPresented,
-                actions: {
-                    Button(role: .destructive) {
-                        performDelete()
-                    } label: {
-                        Text(localization.string("panel.action.delete", defaultValue: "删除"))
+        GeometryReader { containerGeometry in
+            PluginObservedContent(controller) { state in
+                VStack(alignment: .leading, spacing: 8) {
+                    header(state)
+                    // The card displays pending deletion outcomes independently
+                    // from the latest operation or check failure.
+                    if let message = state.deletionOutcomeMessage {
+                        errorMessage(message)
                     }
-                    Button(role: .cancel) {
-                    } label: {
-                        Text(localization.string("panel.action.cancel", defaultValue: "取消"))
+                    if let message = state.lastErrorMessage {
+                        errorMessage(message)
                     }
-                },
-                message: {
-                    Text(localization.string(
-                        "panel.delete.message",
-                        defaultValue: "此操作无法撤销。确定要删除吗？"
-                    ))
+                    if state.isCommandAvailable {
+                        // A wide card from a multi-column panel gives containers and
+                        // machines their own column; the narrow grid stays stacked.
+                        if ContainerIndicatorWidgetLayout.usesTwoColumns(
+                            forContentWidth: containerGeometry.size.width
+                        ) {
+                            HStack(
+                                alignment: .top,
+                                spacing: ContainerIndicatorWidgetLayout.columnSpacing
+                            ) {
+                                containersSection(state)
+                                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+                                machinesSection(state)
+                                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+                            }
+                        } else {
+                            containersSection(state)
+                            machinesSection(state)
+                        }
+                    }
                 }
-            )
+                .padding(10)
+                .frame(width: containerGeometry.size.width, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    // The outer reader owns the layout width; this inner one
+                    // only measures the intrinsic content height.
+                    GeometryReader { contentGeometry in
+                        Color.clear
+                            .preference(
+                                key: ContainerIndicatorContentHeightPreferenceKey.self,
+                                value: contentGeometry.size.height
+                            )
+                    }
+                }
+                .onPreferenceChange(ContainerIndicatorContentHeightPreferenceKey.self) { height in
+                    reportContentHeight(height)
+                }
+                .background(PluginComponentCardBackground())
+                .alert(
+                    Text(deleteConfirmationTitle),
+                    isPresented: deleteConfirmationPresented,
+                    actions: {
+                        Button(role: .destructive) {
+                            performDelete()
+                        } label: {
+                            Text(localization.string("panel.action.delete", defaultValue: "删除"))
+                        }
+                        Button(role: .cancel) {
+                        } label: {
+                            Text(localization.string("panel.action.cancel", defaultValue: "取消"))
+                        }
+                    },
+                    message: {
+                        Text(localization.string(
+                            "panel.delete.message",
+                            defaultValue: "此操作无法撤销。确定要删除吗？"
+                        ))
+                    }
+                )
+            }
         }
     }
 

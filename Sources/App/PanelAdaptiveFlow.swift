@@ -2,7 +2,10 @@ import AppKit
 import MacToolsPluginKit
 
 /// Flexible host controls share available width; plugin widgets keep their declared sizes.
-/// The resulting rectangles are used by the live view, editor, and drop geometry.
+/// Full-width widgets that opt into `PluginPanelFullWidthWidgetProviding` are the
+/// exception: a multi-column panel hands them the whole band, while a single-column
+/// panel keeps the declared size. The resulting rectangles are used by the live view,
+/// editor, and drop geometry.
 enum PanelAdaptiveFlow {
     struct Item {
         let id: String
@@ -32,9 +35,15 @@ enum PanelAdaptiveFlow {
                     isCompact: item.usesCompactPresentation, span: nil)
             case .widget:
                 guard let item = components[id] else { return nil }
+                let isFullSpan = item.span.width == item.span.grid.rawValue
+                // A plugin may opt a full-width card into filling the band in a
+                // multi-column panel. Single-column panels keep the narrow grid.
+                let fillsBand = item.fillsAvailableBand && isFullSpan
+                    && MenuBarPanelWidth.columns(forSurfaceWidth: width) > 1
                 return Item(id: id, kind: kind,
-                    size: CGSize(width: ComponentPanelLayout.itemWidth(for: item.span), height: ComponentPanelLayout.itemHeight(for: item.span)),
-                    ownsBand: MenuBarPanelWidth.columns(forSurfaceWidth: width) == 1 && item.span.width == item.span.grid.rawValue,
+                    size: CGSize(width: fillsBand ? width : ComponentPanelLayout.itemWidth(for: item.span),
+                                 height: ComponentPanelLayout.itemHeight(for: item.span)),
+                    ownsBand: fillsBand || (MenuBarPanelWidth.columns(forSurfaceWidth: width) == 1 && isFullSpan),
                     isCompact: false, span: item.span)
             }
         }
@@ -126,8 +135,12 @@ enum PanelAdaptiveFlow {
                 result.featureFrames[item.id] = frame
                 if !item.ownsBand && frame.width < width - 0.001 { result.flowFeatureIDs.insert(item.id) }
             } else if let span = item.span {
+                // A band-filling card reports its stretched width; every other
+                // widget keeps the width its span declares.
+                let isStretched = item.size.width > ComponentPanelLayout.itemWidth(for: span) + 0.001
                 result.components.append(ComponentGridPlacement(id: item.id, row: 0, column: 0,
-                    span: span, yOffset: frame.minY, xOffset: frame.minX))
+                    span: span, yOffset: frame.minY, xOffset: frame.minX,
+                    size: isStretched ? item.size : nil))
             }
         }
         result.height = state.height
