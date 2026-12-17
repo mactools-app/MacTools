@@ -19,12 +19,15 @@ private enum MenuBarIconSettingsMetrics {
 
 private enum MenuBarIconAction: CaseIterable, Hashable {
     case upload
+    case symbols
     case gallery
 
     var title: String {
         switch self {
         case .upload:
             return AppL10n.settings("menuBarIcon.upload", defaultValue: "上传")
+        case .symbols:
+            return AppL10n.settings("menuBarIcon.symbols.title", defaultValue: "SF Symbols")
         case .gallery:
             return AppL10n.settings("menuBarIcon.gallery.title", defaultValue: "在线图库")
         }
@@ -34,6 +37,8 @@ private enum MenuBarIconAction: CaseIterable, Hashable {
         switch self {
         case .upload:
             return "square.and.arrow.up"
+        case .symbols:
+            return "square.grid.2x2"
         case .gallery:
             return "sparkles"
         }
@@ -44,19 +49,97 @@ private struct MenuBarIconActionLabel: View {
     let action: MenuBarIconAction
 
     var body: some View {
-        ZStack {
-            ForEach(MenuBarIconAction.allCases, id: \.self) { candidate in
-                Label(
-                    candidate.title,
-                    systemImage: PluginSystemImage.resolvedName(candidate.systemImage)
+        Label(
+            action.title,
+            systemImage: PluginSystemImage.resolvedName(action.systemImage)
+        )
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+private struct MenuBarIconActionRowLayout: Layout {
+    let spacing: CGFloat
+
+    init(spacing: CGFloat = PluginSettingsTheme.Spacing.controlCluster) {
+        self.spacing = max(spacing, 0)
+    }
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let rows = makeRows(for: proposal.width ?? .infinity, sizes: sizes)
+        let width = rows.map { rowWidth($0) }.max() ?? 0
+        let height = rows.reduce(CGFloat.zero) { partial, row in
+            partial + (row.map { $0.size.height }.max() ?? 0)
+        } + spacing * CGFloat(max(rows.count - 1, 0))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let rows = makeRows(for: bounds.width, sizes: sizes)
+        var y = bounds.minY
+
+        for row in rows {
+            let currentRowWidth = rowWidth(row)
+            let currentRowHeight = row.map { $0.size.height }.max() ?? 0
+            var x = max(bounds.minX, bounds.maxX - currentRowWidth)
+
+            for item in row {
+                let itemY = y + (currentRowHeight - item.size.height) / 2
+                subviews[item.index].place(
+                    at: CGPoint(x: x, y: itemY),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(item.size)
                 )
-                    .lineLimit(1)
-                    .opacity(candidate == action ? 1 : 0)
+                x += item.size.width + spacing
+            }
+
+            y += currentRowHeight + spacing
+        }
+    }
+
+    private struct RowItem {
+        let index: Int
+        let size: CGSize
+    }
+
+    private func makeRows(for maxWidth: CGFloat, sizes: [CGSize]) -> [[RowItem]] {
+        var rows: [[RowItem]] = []
+        var currentRow: [RowItem] = []
+        var currentWidth: CGFloat = 0
+
+        for (index, size) in sizes.enumerated() {
+            let itemWidth = currentRow.isEmpty ? size.width : spacing + size.width
+            if !currentRow.isEmpty, currentWidth + itemWidth > maxWidth {
+                rows.append(currentRow)
+                currentRow = [RowItem(index: index, size: size)]
+                currentWidth = size.width
+            } else {
+                currentRow.append(RowItem(index: index, size: size))
+                currentWidth += itemWidth
             }
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(action.title)
+
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+
+        return rows
+    }
+
+    private func rowWidth(_ row: [RowItem]) -> CGFloat {
+        row.reduce(CGFloat.zero) { $0 + $1.size.width }
+            + spacing * CGFloat(max(row.count - 1, 0))
     }
 }
 
@@ -172,7 +255,7 @@ private struct MenuBarIconEditorControls: View {
             contentOnlyRow {
                 Text(AppL10n.settings(
                     "menuBarIcon.sourceDescription",
-                    defaultValue: "支持透明背景的图标和轻量动画，也可从在线图库选择。"
+                    defaultValue: "支持透明背景的图标和轻量动画，也可搜索 SF Symbols 或从在线图库选择。"
                 ))
                     .font(PluginSettingsTheme.Typography.rowDescription)
                     .foregroundStyle(.secondary)
@@ -224,15 +307,15 @@ private struct MenuBarIconEditorControls: View {
     }
 
     private var actionButtons: some View {
-        HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
-            Spacer(minLength: PluginSettingsTheme.Spacing.rowContentControl)
-
+        MenuBarIconActionRowLayout(spacing: PluginSettingsTheme.Spacing.controlCluster) {
             Button {
                 selectMedia()
             } label: {
                 MenuBarIconActionLabel(action: .upload)
             }
             .buttonStyle(.borderedProminent)
+
+            MenuBarIconSymbolPicker(iconSettings: iconSettings)
 
             MenuBarIconGalleryPicker(iconSettings: iconSettings, gallery: gallery)
         }
@@ -270,6 +353,216 @@ private struct MenuBarIconEditorControls: View {
         } else {
             iconSettings.importIcon(from: url)
         }
+    }
+}
+
+private struct MenuBarIconSymbolPicker: View {
+    @ObservedObject var iconSettings: MenuBarIconSettings
+    private let catalog: MenuBarIconSymbolCatalog = .shared
+    @State private var searchQuery = ""
+    @State private var isPickerPresented = false
+    @FocusState private var isSearchFocused: Bool
+
+    private var filteredSymbols: [String] {
+        let results = catalog.search(searchQuery)
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty,
+           let selected = iconSettings.selectedSymbolName,
+           catalog.isAvailable(selected),
+           !results.contains(selected) {
+            return [selected] + results
+        }
+        return results
+    }
+
+    var body: some View {
+        Button {
+            isPickerPresented.toggle()
+        } label: {
+            MenuBarIconActionLabel(action: .symbols)
+        }
+        .buttonStyle(.bordered)
+        .popover(isPresented: $isPickerPresented, arrowEdge: .bottom) {
+            pickerContent
+        }
+        .onChange(of: isPickerPresented) { _, presented in
+            if !presented {
+                searchQuery = ""
+            }
+        }
+    }
+
+    private var pickerContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(AppL10n.settings("menuBarIcon.symbols.title", defaultValue: "SF Symbols"))
+                .font(PluginSettingsTheme.Typography.emphasizedRowTitle)
+
+            searchField
+
+            content
+        }
+        .padding(14)
+        .frame(width: MenuBarIconSettingsMetrics.galleryPopoverWidth)
+        .onAppear {
+            isSearchFocused = true
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
+            Image(systemName: "magnifyingglass")
+                .font(PluginSettingsTheme.Typography.rowDescription)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            TextField(
+                AppL10n.settings(
+                    "menuBarIcon.symbols.searchPrompt",
+                    defaultValue: "搜索 SF Symbols 或输入完整名称"
+                ),
+                text: $searchQuery
+            )
+            .textFieldStyle(.plain)
+            .font(PluginSettingsTheme.Typography.rowTitle)
+            .focused($isSearchFocused)
+
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(PluginSettingsTheme.Typography.rowDescription)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(AppL10n.settings(
+                    "menuBarIcon.symbols.clearSearch",
+                    defaultValue: "清除搜索"
+                ))
+                .accessibilityLabel(AppL10n.settings(
+                    "menuBarIcon.symbols.clearSearch",
+                    defaultValue: "清除搜索"
+                ))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.control, style: .continuous)
+                .fill(SettingsStyle.fieldBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.control, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.4), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        let symbols = filteredSymbols
+        if symbols.isEmpty {
+            ContentUnavailableView(
+                AppL10n.settings("menuBarIcon.symbols.emptyTitle", defaultValue: "没有匹配的符号"),
+                systemImage: "magnifyingglass",
+                description: Text(AppL10n.settings(
+                    "menuBarIcon.symbols.emptyDescription",
+                    defaultValue: "请尝试其他关键词，或输入完整的 SF Symbol 名称。"
+                ))
+            )
+            .frame(
+                width: MenuBarIconSettingsMetrics.galleryContentWidth,
+                height: MenuBarIconSettingsMetrics.galleryContentHeight
+            )
+        } else {
+            ScrollView {
+                LazyVGrid(
+                    columns: Array(
+                        repeating: GridItem(
+                            .fixed(MenuBarIconSettingsMetrics.galleryColumnWidth),
+                            spacing: MenuBarIconSettingsMetrics.galleryColumnSpacing
+                        ),
+                        count: MenuBarIconSettingsMetrics.galleryColumnCount
+                    ),
+                    alignment: .leading,
+                    spacing: 10
+                ) {
+                    ForEach(symbols, id: \.self) { symbolName in
+                        let isSelected = iconSettings.selectedSymbolName == symbolName
+                        Button {
+                            if iconSettings.useSymbol(symbolName) {
+                                isPickerPresented = false
+                            }
+                        } label: {
+                            MenuBarIconSymbolCell(
+                                symbolName: symbolName,
+                                isSelected: isSelected
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(AppL10n.settingsFormat(
+                            "menuBarIcon.symbols.useSymbolFormat",
+                            defaultValue: "使用 %@",
+                            symbolName
+                        ))
+                        .accessibilityLabel(MenuBarIconSymbolCatalog.accessibilityLabel(for: symbolName))
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .frame(
+                width: MenuBarIconSettingsMetrics.galleryContentWidth,
+                height: MenuBarIconSettingsMetrics.galleryContentHeight
+            )
+        }
+    }
+}
+
+private struct MenuBarIconSymbolCell: View {
+    let symbolName: String
+    let isSelected: Bool
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbolName)
+                .font(.system(size: 20, weight: .regular))
+                .foregroundStyle(.primary)
+                .frame(
+                    width: MenuBarIconSettingsMetrics.galleryTileSize.width,
+                    height: MenuBarIconSettingsMetrics.galleryTileSize.height
+                )
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: isSelected ? 2 : 1)
+                )
+                .overlay(alignment: .topTrailing) {
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color.accentColor)
+                            .background(Color(nsColor: .windowBackgroundColor))
+                            .clipShape(Circle())
+                            .padding(5)
+                    }
+                }
+
+            Text(symbolName)
+                .font(PluginSettingsTheme.Typography.statusBadge)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(width: MenuBarIconSettingsMetrics.galleryTitleWidth)
+        }
+        .frame(
+            width: MenuBarIconSettingsMetrics.galleryCellSize.width,
+            height: MenuBarIconSettingsMetrics.galleryCellSize.height
+        )
+        .contentShape(Rectangle())
+    }
+
+    private var borderColor: Color {
+        isSelected ? .accentColor : Color.primary.opacity(0.1)
     }
 }
 

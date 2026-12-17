@@ -87,6 +87,58 @@ enum MenuBarIconProcessing {
         prepareFrames(from: images).images
     }
 
+    static func renderedSymbolImage(
+        named symbolName: String,
+        accessibilityDescription: String? = nil
+    ) -> NSImage? {
+        guard let baseImage = NSImage(
+            systemSymbolName: symbolName,
+            accessibilityDescription: accessibilityDescription
+        ) else {
+            return nil
+        }
+
+        let configuration = NSImage.SymbolConfiguration(
+            pointSize: 15,
+            weight: .regular,
+            scale: .medium
+        ).applying(
+            NSImage.SymbolConfiguration(paletteColors: [.black])
+        )
+        let configuredImage = baseImage.withSymbolConfiguration(configuration) ?? baseImage
+        let symbolSize = configuredImage.size
+        guard symbolSize.width > 0, symbolSize.height > 0 else {
+            return nil
+        }
+
+        let drawScale = min(1, standardIconContentPointSize / symbolSize.height)
+        let drawWidth = symbolSize.width * drawScale
+        let drawHeight = symbolSize.height * drawScale
+        let horizontalPadding = max(0, standardIconPointSize - standardIconContentPointSize)
+        let canvasHeight = standardIconPointSize
+        let canvasWidth = max(standardIconPointSize, ceil(drawWidth) + horizontalPadding)
+        let canvasSize = NSSize(width: canvasWidth, height: canvasHeight)
+
+        let image = NSImage(size: canvasSize, flipped: false) { bounds in
+            let drawRect = NSRect(
+                x: (bounds.width - drawWidth) / 2,
+                y: (bounds.height - drawHeight) / 2,
+                width: drawWidth,
+                height: drawHeight
+            )
+            configuredImage.draw(
+                in: drawRect,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1
+            )
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = accessibilityDescription
+        return image
+    }
+
     struct PreparedFrames {
         let images: [NSImage]
         let supportsTemplateRendering: Bool
@@ -447,10 +499,12 @@ final class MenuBarIconSettings: ObservableObject {
     private struct StoredState: Codable, Equatable {
         var localIconSelection: MenuBarIconLocalSelection?
         var remoteAssetSelection: MenuBarIconRemoteAssetSelection?
+        var symbolName: String?
 
         private enum CodingKeys: String, CodingKey {
             case localIconSelection
             case remoteAssetSelection
+            case symbolName
             case lightIconFileName
             case darkIconFileName
             case recentItems
@@ -458,10 +512,12 @@ final class MenuBarIconSettings: ObservableObject {
 
         init(
             localIconSelection: MenuBarIconLocalSelection? = nil,
-            remoteAssetSelection: MenuBarIconRemoteAssetSelection? = nil
+            remoteAssetSelection: MenuBarIconRemoteAssetSelection? = nil,
+            symbolName: String? = nil
         ) {
             self.localIconSelection = localIconSelection
             self.remoteAssetSelection = remoteAssetSelection
+            self.symbolName = symbolName
         }
 
         init(from decoder: Decoder) throws {
@@ -474,8 +530,16 @@ final class MenuBarIconSettings: ObservableObject {
                 MenuBarIconLocalSelection.self,
                 forKey: .localIconSelection
             )
+            let decodedSymbolName = try container.decodeIfPresent(
+                String.self,
+                forKey: .symbolName
+            )?.trimmingCharacters(in: .whitespacesAndNewlines)
+            symbolName = decodedSymbolName?.isEmpty == false ? decodedSymbolName : nil
 
-            guard localIconSelection == nil, remoteAssetSelection == nil else {
+            guard localIconSelection == nil,
+                  remoteAssetSelection == nil,
+                  symbolName == nil
+            else {
                 return
             }
 
@@ -500,6 +564,7 @@ final class MenuBarIconSettings: ObservableObject {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encodeIfPresent(localIconSelection, forKey: .localIconSelection)
             try container.encodeIfPresent(remoteAssetSelection, forKey: .remoteAssetSelection)
+            try container.encodeIfPresent(symbolName, forKey: .symbolName)
         }
     }
 
@@ -560,11 +625,17 @@ final class MenuBarIconSettings: ObservableObject {
     }
 
     var hasCustomIcon: Bool {
-        storedState.localIconSelection != nil || storedState.remoteAssetSelection != nil
+        storedState.localIconSelection != nil
+            || storedState.remoteAssetSelection != nil
+            || storedState.symbolName != nil
     }
 
     var selectedRemoteAsset: MenuBarIconRemoteAssetSelection? {
         storedState.remoteAssetSelection
+    }
+
+    var selectedSymbolName: String? {
+        storedState.symbolName
     }
 
     func importIcon(from sourceURL: URL, for _: MenuBarIconAppearance) {
@@ -648,6 +719,7 @@ final class MenuBarIconSettings: ObservableObject {
         preparedFrames: MenuBarIconProcessing.PreparedFrames
     ) {
         storedState.localIconSelection = selection
+        storedState.symbolName = nil
         clearRemoteAssetSelection()
         pruneUnusedLocalIconFiles()
         invalidateAllIconCaches()
@@ -669,15 +741,42 @@ final class MenuBarIconSettings: ObservableObject {
 
         storedState.remoteAssetSelection = selection
         storedState.localIconSelection = nil
+        storedState.symbolName = nil
         pruneUnusedLocalIconFiles()
         invalidateAllIconCaches()
         remoteAssetStore.pruneRemoteAssets(keeping: selection)
         persist()
     }
 
+    @discardableResult
+    func useSymbol(_ symbolName: String) -> Bool {
+        clearError()
+
+        let normalizedName = symbolName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard MenuBarIconSymbolCatalog.systemSymbolIsAvailable(normalizedName),
+              Self.symbolImage(named: normalizedName) != nil
+        else {
+            lastErrorMessage = AppL10n.settings(
+                "menuBarIcon.error.unavailableSymbol",
+                defaultValue: "所选 SF Symbol 在此 Mac 上不可用。"
+            )
+            return false
+        }
+
+        storedState.symbolName = normalizedName
+        storedState.localIconSelection = nil
+        clearRemoteAssetSelection()
+        pruneUnusedLocalIconFiles()
+        invalidateAllIconCaches()
+        persist()
+        return true
+    }
+
     func resetToDefault() {
+        clearError()
         storedState.localIconSelection = nil
         storedState.remoteAssetSelection = nil
+        storedState.symbolName = nil
         pruneUnusedLocalIconFiles()
         remoteAssetStore.pruneRemoteAssets(keeping: nil)
         invalidateAllIconCaches()
@@ -726,6 +825,16 @@ final class MenuBarIconSettings: ObservableObject {
                frames: renderedImages(for: selection),
                frameDuration: selection.frameDuration,
                renderingMode: selection.renderingMode
+           ) {
+            return payload
+        }
+
+        if let symbolName = storedState.symbolName,
+           let symbolImage = Self.symbolImage(named: symbolName),
+           let payload = customImagePayload(
+               frames: [symbolImage],
+               frameDuration: 1.0 / MenuBarIconProcessing.animationFramesPerSecond,
+               renderingMode: .template
            ) {
             return payload
         }
@@ -795,6 +904,13 @@ final class MenuBarIconSettings: ObservableObject {
         let image = NSImage(named: defaultIconName) ?? NSImage(size: imageSize)
         image.size = imageSize
         return image
+    }
+
+    private static func symbolImage(named symbolName: String) -> NSImage? {
+        MenuBarIconProcessing.renderedSymbolImage(
+            named: symbolName,
+            accessibilityDescription: MenuBarIconSymbolCatalog.accessibilityLabel(for: symbolName)
+        )
     }
 
     private func persist() {
