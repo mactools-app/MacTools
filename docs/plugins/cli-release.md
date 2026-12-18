@@ -18,6 +18,8 @@ The app trusts only `Contents/Resources/cli-install.json` sealed by its Develope
 
 ## Nightly and local stable validation
 
+To validate a signed Nightly without publishing, manually dispatch the Nightly workflow with `publish: false`. It builds and notarizes the app and CLI, keeps the candidate artifacts for 30 days, and runs CLI verification without creating a GitHub release or updating the live appcast or catalog. This input does not select or isolate signing credentials.
+
 Use signed Nightly builds to validate shared installer behavior. Existing results apply to their recorded source and artifacts; changed behavior requires fresh checks. Then validate a locally built, signed and notarized stable candidate for stable signing/broker identities, metadata, command/store paths, and coexistence with Nightly. Complete the advertised OS matrix, including macOS 14, before enabling stable publication.
 
 Build local candidates from a recorded source commit, using the intended stable identity and version/build. A release tag is not required for local validation. After release-operator authorization, use the same packaging order as production:
