@@ -7337,6 +7337,150 @@
     },
     {
       "action": {
+        "automaticEligible": true,
+        "description": {
+          "ar": "عيّن ما إذا كان «قناع الويب» مفعّلًا.",
+          "de": "Legt fest, ob „Web-Maske“ aktiviert ist.",
+          "en": "Set whether Web Mask is enabled.",
+          "es": "Define si Máscara web está activado.",
+          "fr": "Définit si Masque web est activé.",
+          "ja": "ウェブマスクを有効にするかどうかを設定します。",
+          "ko": "웹 마스크의 활성화 여부를 설정합니다.",
+          "pt": "Define se Máscara web está ativado.",
+          "ru": "Определяет, включена ли функция «Веб-маска».",
+          "tr": "Web Maskesi özelliğinin etkin olup olmadığını ayarlar.",
+          "zh-Hans": "设置是否启用网页遮罩。",
+          "zh-Hant": "設定是否啟用網頁遮罩。"
+        },
+        "externalInvocation": "allowed",
+        "id": "set-enabled",
+        "keywords": [
+          "网页遮罩",
+          "在桌面层显示本地或远程网页内容，可拖动、可排序",
+          "web",
+          "mask",
+          "set",
+          "enabled"
+        ],
+        "parameterSummary": {
+          "ar": "عيّن ما إذا كان «قناع الويب» مفعّلًا.",
+          "de": "Legt fest, ob „Web-Maske“ aktiviert ist.",
+          "en": "Set whether Web Mask is enabled.",
+          "es": "Define si Máscara web está activado.",
+          "fr": "Définit si Masque web est activé.",
+          "ja": "ウェブマスクを有効にするかどうかを設定します。",
+          "ko": "웹 마스크의 활성화 여부를 설정합니다.",
+          "pt": "Define se Máscara web está ativado.",
+          "ru": "Определяет, включена ли функция «Веб-маска».",
+          "tr": "Web Maskesi özelliğinin etkin olup olmadığını ayarlar.",
+          "zh-Hans": "设置是否启用网页遮罩。",
+          "zh-Hant": "設定是否啟用網頁遮罩。"
+        },
+        "parameters": [
+          {
+            "id": "enabled",
+            "isRequired": true,
+            "kind": "boolean",
+            "portability": "portable"
+          }
+        ],
+        "permissionIDs": [],
+        "risk": "safe",
+        "surfaces": [
+          "unified-search",
+          "global-shortcut",
+          "run-link",
+          "workflow",
+          "automatic-rule",
+          "action-grid",
+          "trackpad-gesture",
+          "app-intent",
+          "manual"
+        ],
+        "systemImage": "rectangle.on.rectangle",
+        "title": {
+          "ar": "تعيين حالة قناع الويب",
+          "de": "Web-Maske-Status festlegen",
+          "en": "Set Web Mask State",
+          "es": "Definir estado de Máscara web",
+          "fr": "Définir l’état de Masque web",
+          "ja": "ウェブマスクの状態を設定",
+          "ko": "웹 마스크 상태 설정",
+          "pt": "Definir estado de Máscara web",
+          "ru": "Задать состояние «Веб-маска»",
+          "tr": "Web Maskesi Durumunu Ayarla",
+          "zh-Hans": "设置网页遮罩状态",
+          "zh-Hant": "設定網頁遮罩狀態"
+        }
+      },
+      "openInMacToolsURL": "mactools://app/settings/plugins/marketplace/web-mask?provider=web-mask&action=set-enabled",
+      "pluginID": "web-mask",
+      "providerID": "web-mask",
+      "route": "/plugins/web-mask/actions/web-mask/set-enabled/"
+    },
+    {
+      "action": {
+        "automaticEligible": true,
+        "description": {
+          "ar": "بدّل حالة «قناع الويب» بين التشغيل والإيقاف.",
+          "de": "Schaltet „Web-Maske“ ein oder aus.",
+          "en": "Switch Web Mask between on and off.",
+          "es": "Activa o desactiva Máscara web.",
+          "fr": "Active ou désactive Masque web.",
+          "ja": "ウェブマスクのオン／オフを切り替えます。",
+          "ko": "웹 마스크을(를) 켜거나 끕니다.",
+          "pt": "Ativa ou desativa Máscara web.",
+          "ru": "Включает или выключает функцию «Веб-маска».",
+          "tr": "Web Maskesi özelliğini açar veya kapatır.",
+          "zh-Hans": "在开启和关闭之间切换网页遮罩。",
+          "zh-Hant": "在開啟和關閉之間切換網頁遮罩。"
+        },
+        "externalInvocation": "allowed",
+        "id": "toggle",
+        "keywords": [
+          "网页遮罩",
+          "在桌面层显示本地或远程网页内容，可拖动、可排序",
+          "web",
+          "mask",
+          "toggle"
+        ],
+        "parameters": [],
+        "permissionIDs": [],
+        "risk": "safe",
+        "surfaces": [
+          "unified-search",
+          "global-shortcut",
+          "run-link",
+          "workflow",
+          "automatic-rule",
+          "action-grid",
+          "trackpad-gesture",
+          "app-intent",
+          "manual"
+        ],
+        "systemImage": "rectangle.on.rectangle",
+        "title": {
+          "ar": "تبديل حالة قناع الويب",
+          "de": "Web-Maske umschalten",
+          "en": "Toggle Web Mask",
+          "es": "Alternar Máscara web",
+          "fr": "Activer ou désactiver Masque web",
+          "ja": "ウェブマスクを切り替える",
+          "ko": "웹 마스크 전환",
+          "pt": "Alternar Máscara web",
+          "ru": "Переключить «Веб-маска»",
+          "tr": "Web Maskesi Durumunu Değiştir",
+          "zh-Hans": "切换网页遮罩",
+          "zh-Hant": "切換網頁遮罩"
+        }
+      },
+      "openInMacToolsURL": "mactools://app/settings/plugins/marketplace/web-mask?provider=web-mask&action=toggle",
+      "pluginID": "web-mask",
+      "providerID": "web-mask",
+      "route": "/plugins/web-mask/actions/web-mask/toggle/"
+    },
+    {
+      "action": {
         "automaticEligible": false,
         "description": {
           "ar": "رتّب النافذة النشطة باستخدام «السدس السفلي الأوسط».",
