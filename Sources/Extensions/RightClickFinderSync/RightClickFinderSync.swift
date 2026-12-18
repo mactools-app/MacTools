@@ -42,6 +42,7 @@ final class RightClickFinderSync: FIFinderSync {
         subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools.right-click.finder-sync",
         category: "RightClickFinderSync"
     )
+    private let volumeMonitor = RightClickVolumeMonitor()
     private var titleToActionContext: [String: MenuActionContext] = [:]
     private var lastSelectedURLs: [URL] = []
     private var lastTargetedURL: URL?
@@ -52,9 +53,7 @@ final class RightClickFinderSync: FIFinderSync {
 
     override init() {
         super.init()
-        FIFinderSyncController.default().directoryURLs = Self.monitoredDirectories()
-        let monitoredPaths = FIFinderSyncController.default().directoryURLs.map(\.path).joined(separator: ", ")
-        logger.info("RightClick Finder Sync loaded. Monitoring: \(monitoredPaths, privacy: .public)")
+        volumeMonitor.start()
     }
 
     override var toolbarItemName: String {
@@ -119,11 +118,11 @@ final class RightClickFinderSync: FIFinderSync {
     }
 
     override func beginObservingDirectory(at url: URL) {
-        logger.debug("Begin observing directory: \(url.path, privacy: .public)")
+        logger.debug("Begin observing directory: \(url.path, privacy: .private)")
     }
 
     override func endObservingDirectory(at url: URL) {
-        logger.debug("End observing directory: \(url.path, privacy: .public)")
+        logger.debug("End observing directory: \(url.path, privacy: .private)")
     }
 
     private func addMenuItemsForSelection(
@@ -211,14 +210,25 @@ final class RightClickFinderSync: FIFinderSync {
 
     /// Directory-level items shared by container and item right-clicks.
     private func addDirectoryItems(to menu: NSMenu, directory: URL, configuration: RightClickConfiguration) {
-        if configuration.newFolder {
-            addNewFolderItem(to: menu, directory: directory, configuration: configuration)
-        }
-        if configuration.newFile {
-            addNewFileMenu(to: menu, directory: directory, configuration: configuration)
+        if (configuration.newFolder || configuration.newFile) && allowsCreation(in: directory) {
+            if configuration.newFolder {
+                addNewFolderItem(to: menu, directory: directory, configuration: configuration)
+            }
+            if configuration.newFile {
+                addNewFileMenu(to: menu, directory: directory, configuration: configuration)
+            }
         }
         if configuration.openInTerminal {
             addOpenInTerminalItem(to: menu, directory: directory, configuration: configuration)
+        }
+    }
+
+    private func allowsCreation(in directory: URL) -> Bool {
+        do {
+            return try directory.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly != true
+        } catch {
+            logger.error("Cannot inspect volume for creation actions: \(error.localizedDescription, privacy: .private)")
+            return false
         }
     }
 
@@ -464,12 +474,5 @@ final class RightClickFinderSync: FIFinderSync {
         }
 
         NSWorkspace.shared.open(url)
-    }
-
-    private static func monitoredDirectories() -> Set<URL> {
-        // Finder Sync only asks for menus inside monitored directories. A right-click
-        // utility is expected to work from arbitrary Finder locations, so monitor the
-        // filesystem root and let the menu builder stay lightweight.
-        [URL(fileURLWithPath: "/", isDirectory: true)]
     }
 }
