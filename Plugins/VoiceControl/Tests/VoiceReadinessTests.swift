@@ -123,7 +123,7 @@ final class VoiceReadinessTests: XCTestCase {
         let session = try XCTUnwrap(socket.session)
         let delegation = try XCTUnwrap(session["delegation"] as? [String: Any])
         let backend = try XCTUnwrap(delegation["responses"] as? [String: Any])
-        XCTAssertEqual(session["model"] as? String, "gpt-live-1.1")
+        XCTAssertEqual(session["model"] as? String, "gpt-live-1.2")
         XCTAssertEqual(backend["model"] as? String, "gpt-6-luna")
 
         socket.call("discover", name: "discover_capabilities", arguments: #"{"query":"brightness"}"#)

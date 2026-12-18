@@ -4,7 +4,7 @@ import MacToolsPluginKit
 
 @MainActor
 final class VoiceTools {
-    static let voiceModelID = "gpt-live-1.1"
+    static let voiceModelID = "gpt-live-1.2"
     static let backendModelID = "gpt-6-luna"
     private let context: PluginVoiceControlHostContext
     private let sessionID: UUID
