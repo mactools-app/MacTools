@@ -6007,6 +6007,160 @@
         }
       }
     },
+    "permissions.picker.appControl": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "في «الخصوصية والأمن»، افتح «تجاوز حماية النظام والتطبيقات». انقر على + وحدد %@ ضمن «مطلوبة مؤخرًا» أو استخدم «اختيار تطبيق…». اسمح بالتحكم في التطبيقات اللازمة فقط."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffne unter „Datenschutz & Sicherheit“ die Option „Umgehen von Schutzfunktionen für System und Apps“. Klicke auf + und wähle %@ unter „Zuletzt angefordert“ oder über „App auswählen …“. Erlaube nur die Steuerung der benötigten Apps."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Privacy & Security, open System & App Protection Override. Click + and select %@ under Recently Requested or use “Choose App…”. Allow control of only the apps you need."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Privacidad y seguridad, abre Anulación de las protecciones del sistema y las apps. Haz clic en + y elige %@ en Solicitudes recientes o usa «Seleccionar app…». Permite controlar solo las apps necesarias."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dans Confidentialité et sécurité, ouvrez « Ignorer les protections du système et des apps ». Cliquez sur + et sélectionnez %@ sous « Demande récente » ou utilisez « Choisir une app… ». Autorisez uniquement le contrôle des apps nécessaires."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「プライバシーとセキュリティ」で「システムとアプリの保護の上書き」を開きます。「+」をクリックし、「最近の要求」または「アプリを選択…」から %@ を選びます。必要なアプリの操作のみを許可してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "개인정보 보호 및 보안에서 ‘시스템 및 앱 보호 기능 오버라이드’를 여세요. +를 클릭하고 ‘최근 요청’ 또는 ‘앱 선택…’에서 %@ 앱을 선택하세요. 필요한 앱만 제어하도록 허용하세요."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Em Privacidade e Segurança, abra “Ignorar Proteção do Sistema e dos Apps”. Clique em + e selecione %@ em “Solicitações recentes” ou use “Escolher App…”. Permita o controle apenas dos apps necessários."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В разделе «Конфиденциальность и безопасность» откройте «Обход защиты системы и приложений». Нажмите «+» и выберите %@ в разделе «Недавно запрошено» или нажмите «Выбрать приложение…». Разрешите управление только нужными приложениями."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gizlilik ve Güvenlik’te Sistem ve Uygulama Korumasını Geçersiz Kılma’yı açın. + düğmesine tıklayıp Son İsteyenler’den %@ uygulamasını seçin veya “Uygulama Seç…”i kullanın. Yalnızca gereken uygulamaların denetlenmesine izin verin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“隐私与安全性”中打开“系统与App保护覆盖”。点按“+”，从“最近请求”中选择 %@，或使用“选取App…”。仅允许控制所需的 App。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在「隱私權與安全性」中打開「覆蓋系統與App防護」。按一下「+」，從「最近要求」中選取 %@，或使用「選擇 App⋯」。僅允許控制所需的 App。"
+          }
+        }
+      }
+    },
+    "permissions.picker.fullDiskAccess": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "في «الخصوصية والأمن»، افتح «الوصول الكامل إلى القرص». اختر %@ أو أضفه باستخدام زر +. إذا سمحت بالوصول إلى مجلدات محددة فقط، فستظل بعض المواقع غير متاحة."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffne „Datenschutz & Sicherheit“ → „Festplattenvollzugriff“. Wähle %@ aus oder füge die App mit + hinzu. Bei Zugriff auf einzelne Ordner bleiben manche Orte gesperrt."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Privacy & Security, open Full Disk Access. Select %@ or add it with +. If you choose specific folders, some locations will remain unavailable."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Privacidad y seguridad, abre Acceso total al disco. Selecciona %@ o añádela con +. Si eliges carpetas específicas, algunas ubicaciones seguirán sin estar disponibles."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dans Confidentialité et sécurité, ouvrez « Accès complet au disque ». Sélectionnez %@ ou ajoutez l’app avec +. Si vous choisissez des dossiers précis, certains emplacements resteront inaccessibles."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「プライバシーとセキュリティ」で「フルディスクアクセス」を開き、%@ を選ぶか「+」で追加します。特定のフォルダのみを許可すると、アクセスできない場所が残ります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "개인정보 보호 및 보안에서 ‘전체 디스크 접근 권한’을 여세요. %@ 앱을 선택하거나 +로 추가하세요. 특정 폴더만 선택하면 일부 위치에는 접근할 수 없습니다."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Em Privacidade e Segurança, abra “Acesso Total ao Disco”. Selecione %@ ou adicione o app com +. Se escolher pastas específicas, alguns locais continuarão indisponíveis."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В разделе «Конфиденциальность и безопасность» откройте «Полный доступ к диску». Выберите %@ или добавьте его кнопкой «+». Если выбрать отдельные папки, некоторые расположения останутся недоступны."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gizlilik ve Güvenlik’te Tam Disk Erişimi’ni açın. %@ uygulamasını seçin veya + ile ekleyin. Belirli klasörleri seçerseniz bazı konumlara erişilemez."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“隐私与安全性”中打开“完全磁盘访问权限”。选择 %@ 或点按“+”添加。仅允许访问指定文件夹时，部分位置仍不可用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在「隱私權與安全性」中打開「完全取用磁碟」。選取 %@ 或按一下「+」加入。若只允許取用指定檔案夾，部分位置仍無法取用。"
+          }
+        }
+      }
+    },
     "permissions.fullDiskAccess.restartNote": {
       "extractionState": "manual",
       "localizations": {

@@ -438,6 +438,13 @@ private struct PermissionCenterRow: View {
                     .controlSize(.small)
             }
 
+            if item.status != .granted, let picker = PermissionSettingsPicker(for: item.kind) {
+                Text(picker.instructions)
+                    .font(PluginSettingsTheme.Typography.rowDescription)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Divider()
 
             VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowVertical) {
@@ -537,7 +544,9 @@ private func permissionTitle(for kind: HostPermissionKind) -> String {
     switch kind {
     case .accessibility:
         permissionFlowTitle(
-            key: PermissionFlowResources.accessibilityName(),
+            key: PermissionSettingsPicker(for: kind) == nil
+                ? PermissionFlowResources.accessibilityName()
+                : PermissionFlowResources.accessibilityNameKey,
             defaultValue: "辅助功能"
         )
     case .inputMonitoring:

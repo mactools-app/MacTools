@@ -71,6 +71,70 @@ enum HostPermissionKind: String, CaseIterable, Hashable, Sendable {
     }
 }
 
+/// These two permissions moved to a system app picker in macOS 27.3.
+/// Keep the instructions and the decision to bypass the drag panel together.
+enum PermissionSettingsPicker: Equatable {
+    case appControl
+    case fullDiskAccess
+
+    init?(
+        for kind: HostPermissionKind,
+        version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) {
+        guard version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 3) else {
+            return nil
+        }
+        switch kind {
+        case .accessibility: self = .appControl
+        case .fullDiskAccess: self = .fullDiskAccess
+        default: return nil
+        }
+    }
+
+    var instructions: String {
+        switch self {
+        case .appControl:
+            AppL10n.settingsFormat(
+                "permissions.picker.appControl",
+                defaultValue: "在“隐私与安全性”中打开“系统与App保护覆盖”。点按“+”，从“最近请求”中选择 %@，或使用“选取App…”。仅允许控制所需的 App。",
+                AppMetadata.appName
+            )
+        case .fullDiskAccess:
+            AppL10n.settingsFormat(
+                "permissions.picker.fullDiskAccess",
+                defaultValue: "在“隐私与安全性”中打开“完全磁盘访问权限”。选择 %@ 或点按“+”添加。仅允许访问指定文件夹时，部分位置仍不可用。",
+                AppMetadata.appName
+            )
+        }
+    }
+
+    /// Older plugins put the pre-27.3 Settings path in a free-form footnote.
+    /// Keep feature limitations and errors, including text after those directions.
+    func featureFootnote(_ note: String?) -> String? {
+        guard self == .appControl, let note else { return note }
+        let separators = note.filter { "→←>".contains($0) }
+        guard separators.count >= 2 || (separators == ">" && note.contains("MacTools")) else {
+            return note
+        }
+        guard let end = note.firstIndex(where: { $0 == "." || $0 == "。" }) else { return nil }
+        let remainder = note[note.index(after: end)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return remainder.isEmpty ? nil : remainder
+    }
+
+    @MainActor
+    func open(openSettings: (SystemSettingsDestination) -> Bool = { SystemSettings.open($0) }) {
+        // The host already checks AX trust at startup. On 27.3 that puts the
+        // app under Recently Requested without an additional trust prompt.
+        let anchor: PrivacySecurityAnchor = switch self {
+        case .appControl: .privacyAccessibility
+        case .fullDiskAccess: .privacyAllFiles
+        }
+        if !openSettings(.privacy(anchor: anchor)) {
+            _ = openSettings(.privacy())
+        }
+    }
+}
+
 enum PermissionCenterStatus: Int, Equatable, Sendable {
     case attention
     case onDemand
@@ -362,13 +426,10 @@ final class PermissionCoordinator: ObservableObject {
         sourceFrame: CGRect?
     ) {
         switch kind {
-        case .accessibility, .inputMonitoring, .screenRecording, .automation:
+        case .accessibility, .inputMonitoring, .screenRecording, .automation, .fullDiskAccess:
             pendingActivationRefreshCount = 1
-            activationRefreshTarget = nil
-            guidanceHandler(kind, sourceFrame)
-        case .fullDiskAccess:
-            pendingActivationRefreshCount = 1
-            activationRefreshTarget = target
+            activationRefreshTarget = kind == .fullDiskAccess || PermissionSettingsPicker(for: kind) != nil
+                ? target : nil
             guidanceHandler(kind, sourceFrame)
         case .calendarFullAccess,
              .systemAudioRecording,
@@ -397,6 +458,11 @@ final class PermissionFlowGuidancePresenter {
     )
 
     func present(kind: HostPermissionKind, sourceFrame: CGRect?) {
+        if let picker = PermissionSettingsPicker(for: kind) {
+            controller.closePanel()
+            picker.open()
+            return
+        }
         controller.setLocaleIdentifier(PluginRuntimeLocalization.locale.identifier)
         switch kind {
         case .accessibility:

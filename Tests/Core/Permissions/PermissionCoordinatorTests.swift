@@ -7,6 +7,62 @@ import PermissionFlow
 @MainActor
 final class PermissionCoordinatorTests: XCTestCase {
 
+    func testSystemPickerIsLimitedToAffectedPermissionsStartingWithMacOS27_3() {
+        for version in [
+            OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0),
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 2, patchVersion: 1)
+        ] {
+            XCTAssertTrue(HostPermissionKind.allCases.allSatisfy {
+                PermissionSettingsPicker(for: $0, version: version) == nil
+            })
+        }
+
+        for version in [
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0),
+            OperatingSystemVersion(majorVersion: 28, minorVersion: 0, patchVersion: 0)
+        ] {
+            let kinds = HostPermissionKind.allCases.filter {
+                PermissionSettingsPicker(for: $0, version: version) != nil
+            }
+            XCTAssertEqual(Set(kinds), [.accessibility, .fullDiskAccess])
+        }
+    }
+
+    func testPickerOpensTheRequestedPaneAndFallsBackToPrivacySettings() throws {
+        let version = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        let control = try XCTUnwrap(PermissionSettingsPicker(for: .accessibility, version: version))
+        let disk = try XCTUnwrap(PermissionSettingsPicker(for: .fullDiskAccess, version: version))
+        var openedAppControl = false
+        control.open { destination in
+            openedAppControl = destination == .privacy(anchor: .privacyAccessibility)
+            return openedAppControl
+        }
+        XCTAssertTrue(openedAppControl)
+
+        var attemptedDiskAccess = false
+        var reachedPrivacySettings = false
+        disk.open { destination in
+            if destination == .privacy(anchor: .privacyAllFiles) {
+                attemptedDiskAccess = true
+                return false
+            }
+            reachedPrivacySettings = destination == .privacy()
+            return reachedPrivacySettings
+        }
+        XCTAssertTrue(attemptedDiskAccess)
+        XCTAssertTrue(reachedPrivacySettings)
+    }
+
+    func testPickerReplacesLegacyNavigationButKeepsPluginLimitations() {
+        let path = "System Settings → Privacy & Security → Accessibility."
+        let limitation = "Some actions remain unavailable."
+        let picker = PermissionSettingsPicker.appControl
+        XCTAssertNil(picker.featureFootnote(path))
+        XCTAssertEqual(picker.featureFootnote(path + " " + limitation), limitation)
+        XCTAssertEqual(picker.featureFootnote(limitation), limitation)
+        XCTAssertEqual(PermissionSettingsPicker.fullDiskAccess.featureFootnote(path), path)
+    }
+
     func testAggregationDeduplicatesKindsListsAffectedPluginsAndOrdersAttentionFirst() throws {
         let items = PermissionCenterAggregator.aggregate([
             requirement(
