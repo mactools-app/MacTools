@@ -103,6 +103,46 @@ final class VoiceReadinessTests: XCTestCase {
         }
     }
 
+    func testLiveSessionConfigurationAndRepeatedBrightnessReads() async throws {
+        let (model, factory, _, _) = try await makeModel()
+        let brightness = PluginVoiceCapability(id: "brightness", kind: .query, title: "Brightness",
+            pluginTitle: "Display", description: "Read current brightness")
+        var level = 35
+        var reads = 0
+        model.context = .init(begin: { _ in UUID() }, end: { _ in }, request: { _, request in
+            switch request {
+            case .search: return .init(capabilities: [brightness])
+            case let .perform(id, _):
+                XCTAssertEqual(id, brightness.id)
+                reads += 1
+                return .init(payload: "{\"percent\":\(level)}")
+            }
+        })
+        let socket = try await start(model, factory)
+        defer { model.stop(); socket.cancel() }
+        let session = try XCTUnwrap(socket.session)
+        let delegation = try XCTUnwrap(session["delegation"] as? [String: Any])
+        let backend = try XCTUnwrap(delegation["responses"] as? [String: Any])
+        XCTAssertEqual(session["model"] as? String, "gpt-live-1.1")
+        XCTAssertEqual(backend["model"] as? String, "gpt-6-luna")
+
+        socket.call("discover", name: "discover_capabilities", arguments: #"{"query":"brightness"}"#)
+        await settle { socket.outputs == 1 }
+
+        let arguments = #"{"capabilityID":"brightness","parameters":[]}"#
+        socket.call("first", name: "perform_capability", arguments: arguments)
+        await settle { socket.outputs == 2 }
+        level = 60
+        socket.call("repeat", name: "perform_capability", arguments: arguments)
+        await settle { socket.outputs == 3 }
+
+        let readings = try socket.toolOutputs.dropFirst().map {
+            try JSONDecoder().decode(PluginVoiceReply.self, from: Data($0.utf8)).payload
+        }
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(readings, [#"{"percent":35}"#, #"{"percent":60}"#])
+    }
+
     func testSingleStopRevokesPendingHostWorkAndRejectsLateFirstReplies() async throws {
         let (model, factory, audio, _) = try await makeModel()
         var entered = 0, writes = 0, ended = 0
@@ -560,6 +600,7 @@ final class VoiceReadinessTests: XCTestCase {
     private var events: [[String: Any]] = []
     private var waiter: CheckedContinuation<[String: Any], Error>?
     private var cancelled = false
+    private(set) var session: [String: Any]?
     var outputs = 0
     var toolOutputs: [String] = []
     private(set) var receivedEvents = 0
@@ -571,6 +612,7 @@ final class VoiceReadinessTests: XCTestCase {
     func resume() {}
     func send(_ event: [String: Any]) async throws {
         if cancelled { throw URLError(.cancelled) }
+        if event["type"] as? String == "session.start" { session = event["session"] as? [String: Any] }
         if event["type"] as? String == "session.input_audio.append", let encoded = event["audio"] as? String, let data = Data(base64Encoded: encoded) {
             defer { completedInputSends += 1 }
             if holdNextInput {
