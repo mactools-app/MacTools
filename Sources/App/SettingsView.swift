@@ -540,7 +540,7 @@ func permissionFeatureStatusText(
     }
 }
 
-private func permissionTitle(for kind: HostPermissionKind) -> String {
+func permissionTitle(for kind: HostPermissionKind) -> String {
     switch kind {
     case .accessibility:
         permissionFlowTitle(
@@ -588,7 +588,7 @@ private func permissionFlowTitle(key: String, defaultValue: String) -> String {
     )
 }
 
-private func permissionSystemImage(for kind: HostPermissionKind) -> String {
+func permissionSystemImage(for kind: HostPermissionKind) -> String {
     switch kind {
     case .accessibility: "accessibility"
     case .inputMonitoring: "keyboard.badge.eye"

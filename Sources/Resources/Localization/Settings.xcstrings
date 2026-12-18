@@ -6013,76 +6013,77 @@
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "في «الخصوصية والأمن»، افتح «تجاوز حماية النظام والتطبيقات». انقر على + وحدد %@ ضمن «مطلوبة مؤخرًا» أو استخدم «اختيار تطبيق…». اسمح بالتحكم في التطبيقات اللازمة فقط."
+            "value": "في «الخصوصية والأمن»، افتح «تجاوز حماية النظام والتطبيقات».\nانقر على + وحدد %@ ضمن «مطلوبة مؤخرًا» أو استخدم «اختيار تطبيق…».\nاسمح بالتحكم في التطبيقات اللازمة فقط."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Öffne unter „Datenschutz & Sicherheit“ die Option „Umgehen von Schutzfunktionen für System und Apps“. Klicke auf + und wähle %@ unter „Zuletzt angefordert“ oder über „App auswählen …“. Erlaube nur die Steuerung der benötigten Apps."
+            "value": "Öffne unter „Datenschutz & Sicherheit“ die Option „Umgehen von Schutzfunktionen für System und Apps“.\nKlicke auf + und wähle %@ unter „Zuletzt angefordert“ oder über „App auswählen …“.\nErlaube nur die Steuerung der benötigten Apps."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "In Privacy & Security, open System & App Protection Override. Click + and select %@ under Recently Requested or use “Choose App…”. Allow control of only the apps you need."
+            "value": "In Privacy & Security, open System & App Protection Override.\nClick + and select %@ under Recently Requested or use “Choose App…”.\nAllow control of only the apps you need."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "En Privacidad y seguridad, abre Anulación de las protecciones del sistema y las apps. Haz clic en + y elige %@ en Solicitudes recientes o usa «Seleccionar app…». Permite controlar solo las apps necesarias."
+            "value": "En Privacidad y seguridad, abre Anulación de las protecciones del sistema y las apps.\nHaz clic en + y elige %@ en Solicitudes recientes o usa «Seleccionar app…».\nPermite controlar solo las apps necesarias."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dans Confidentialité et sécurité, ouvrez « Ignorer les protections du système et des apps ». Cliquez sur + et sélectionnez %@ sous « Demande récente » ou utilisez « Choisir une app… ». Autorisez uniquement le contrôle des apps nécessaires."
+            "value": "Dans Confidentialité et sécurité, ouvrez « Ignorer les protections du système et des apps ».\nCliquez sur + et sélectionnez %@ sous « Demande récente » ou utilisez « Choisir une app… ».\nAutorisez uniquement le contrôle des apps nécessaires."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "「プライバシーとセキュリティ」で「システムとアプリの保護の上書き」を開きます。「+」をクリックし、「最近の要求」または「アプリを選択…」から %@ を選びます。必要なアプリの操作のみを許可してください。"
+            "value": "「プライバシーとセキュリティ」で「システムとアプリの保護の上書き」を開きます。\n「+」をクリックし、「最近の要求」または「アプリを選択…」から %@ を選びます。\n必要なアプリの操作のみを許可してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "개인정보 보호 및 보안에서 ‘시스템 및 앱 보호 기능 오버라이드’를 여세요. +를 클릭하고 ‘최근 요청’ 또는 ‘앱 선택…’에서 %@ 앱을 선택하세요. 필요한 앱만 제어하도록 허용하세요."
+            "value": "개인정보 보호 및 보안에서 ‘시스템 및 앱 보호 기능 오버라이드’를 여세요.\n+를 클릭하고 ‘최근 요청’ 또는 ‘앱 선택…’에서 %@ 앱을 선택하세요.\n필요한 앱만 제어하도록 허용하세요."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Em Privacidade e Segurança, abra “Ignorar Proteção do Sistema e dos Apps”. Clique em + e selecione %@ em “Solicitações recentes” ou use “Escolher App…”. Permita o controle apenas dos apps necessários."
+            "value": "Em Privacidade e Segurança, abra “Ignorar Proteção do Sistema e dos Apps”.\nClique em + e selecione %@ em “Solicitações recentes” ou use “Escolher App…”.\nPermita o controle apenas dos apps necessários."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "В разделе «Конфиденциальность и безопасность» откройте «Обход защиты системы и приложений». Нажмите «+» и выберите %@ в разделе «Недавно запрошено» или нажмите «Выбрать приложение…». Разрешите управление только нужными приложениями."
+            "value": "В разделе «Конфиденциальность и безопасность» откройте «Обход защиты системы и приложений».\nНажмите «+» и выберите %@ в разделе «Недавно запрошено» или нажмите «Выбрать приложение…».\nРазрешите управление только нужными приложениями."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gizlilik ve Güvenlik’te Sistem ve Uygulama Korumasını Geçersiz Kılma’yı açın. + düğmesine tıklayıp Son İsteyenler’den %@ uygulamasını seçin veya “Uygulama Seç…”i kullanın. Yalnızca gereken uygulamaların denetlenmesine izin verin."
+            "value": "Gizlilik ve Güvenlik’te Sistem ve Uygulama Korumasını Geçersiz Kılma’yı açın.\n+ düğmesine tıklayıp Son İsteyenler’den %@ uygulamasını seçin veya “Uygulama Seç…”i kullanın.\nYalnızca gereken uygulamaların denetlenmesine izin verin."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在“隐私与安全性”中打开“系统与App保护覆盖”。点按“+”，从“最近请求”中选择 %@，或使用“选取App…”。仅允许控制所需的 App。"
+            "value": "在“隐私与安全性”中打开“系统与App保护覆盖”。\n点按“+”，从“最近请求”中选择 %@，或使用“选取App…”。\n仅允许控制所需的 App。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "在「隱私權與安全性」中打開「覆蓋系統與App防護」。按一下「+」，從「最近要求」中選取 %@，或使用「選擇 App⋯」。僅允許控制所需的 App。"
+            "value": "在「隱私權與安全性」中打開「覆蓋系統與App防護」。\n按一下「+」，從「最近要求」中選取 %@，或使用「選擇 App⋯」。\n僅允許控制所需的 App。"
           }
         }
-      }
+      },
+      "comment": "Three numbered instructions for the System Settings guide. Keep each step on its own line. %@ is the running app name."
     },
     "permissions.picker.fullDiskAccess": {
       "extractionState": "manual",
@@ -6090,73 +6091,461 @@
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "في «الخصوصية والأمن»، افتح «الوصول الكامل إلى القرص». اختر %@ أو أضفه باستخدام زر +. إذا سمحت بالوصول إلى مجلدات محددة فقط، فستظل بعض المواقع غير متاحة."
+            "value": "في «الخصوصية والأمن»، افتح «الوصول الكامل إلى القرص».\nاختر %@ أو أضفه باستخدام زر +.\nإذا سمحت بالوصول إلى مجلدات محددة فقط، فستظل بعض المواقع غير متاحة."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Öffne „Datenschutz & Sicherheit“ → „Festplattenvollzugriff“. Wähle %@ aus oder füge die App mit + hinzu. Bei Zugriff auf einzelne Ordner bleiben manche Orte gesperrt."
+            "value": "Öffne „Datenschutz & Sicherheit“ → „Festplattenvollzugriff“.\nWähle %@ aus oder füge die App mit + hinzu.\nBei Zugriff auf einzelne Ordner bleiben manche Orte gesperrt."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "In Privacy & Security, open Full Disk Access. Select %@ or add it with +. If you choose specific folders, some locations will remain unavailable."
+            "value": "In Privacy & Security, open Full Disk Access.\nSelect %@ or add it with +.\nIf you choose specific folders, some locations will remain unavailable."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "En Privacidad y seguridad, abre Acceso total al disco. Selecciona %@ o añádela con +. Si eliges carpetas específicas, algunas ubicaciones seguirán sin estar disponibles."
+            "value": "En Privacidad y seguridad, abre Acceso total al disco.\nSelecciona %@ o añádela con +.\nSi eliges carpetas específicas, algunas ubicaciones seguirán sin estar disponibles."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dans Confidentialité et sécurité, ouvrez « Accès complet au disque ». Sélectionnez %@ ou ajoutez l’app avec +. Si vous choisissez des dossiers précis, certains emplacements resteront inaccessibles."
+            "value": "Dans Confidentialité et sécurité, ouvrez « Accès complet au disque ».\nSélectionnez %@ ou ajoutez l’app avec +.\nSi vous choisissez des dossiers précis, certains emplacements resteront inaccessibles."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "「プライバシーとセキュリティ」で「フルディスクアクセス」を開き、%@ を選ぶか「+」で追加します。特定のフォルダのみを許可すると、アクセスできない場所が残ります。"
+            "value": "「プライバシーとセキュリティ」で「フルディスクアクセス」を開きます。\n%@ を選ぶか「+」で追加します。\n特定のフォルダのみを許可すると、アクセスできない場所が残ります。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "개인정보 보호 및 보안에서 ‘전체 디스크 접근 권한’을 여세요. %@ 앱을 선택하거나 +로 추가하세요. 특정 폴더만 선택하면 일부 위치에는 접근할 수 없습니다."
+            "value": "개인정보 보호 및 보안에서 ‘전체 디스크 접근 권한’을 여세요.\n%@ 앱을 선택하거나 +로 추가하세요.\n특정 폴더만 선택하면 일부 위치에는 접근할 수 없습니다."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Em Privacidade e Segurança, abra “Acesso Total ao Disco”. Selecione %@ ou adicione o app com +. Se escolher pastas específicas, alguns locais continuarão indisponíveis."
+            "value": "Em Privacidade e Segurança, abra “Acesso Total ao Disco”.\nSelecione %@ ou adicione o app com +.\nSe escolher pastas específicas, alguns locais continuarão indisponíveis."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "В разделе «Конфиденциальность и безопасность» откройте «Полный доступ к диску». Выберите %@ или добавьте его кнопкой «+». Если выбрать отдельные папки, некоторые расположения останутся недоступны."
+            "value": "В разделе «Конфиденциальность и безопасность» откройте «Полный доступ к диску».\nВыберите %@ или добавьте его кнопкой «+».\nЕсли выбрать отдельные папки, некоторые расположения останутся недоступны."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gizlilik ve Güvenlik’te Tam Disk Erişimi’ni açın. %@ uygulamasını seçin veya + ile ekleyin. Belirli klasörleri seçerseniz bazı konumlara erişilemez."
+            "value": "Gizlilik ve Güvenlik’te Tam Disk Erişimi’ni açın.\n%@ uygulamasını seçin veya + ile ekleyin.\nBelirli klasörleri seçerseniz bazı konumlara erişilemez."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在“隐私与安全性”中打开“完全磁盘访问权限”。选择 %@ 或点按“+”添加。仅允许访问指定文件夹时，部分位置仍不可用。"
+            "value": "在“隐私与安全性”中打开“完全磁盘访问权限”。\n选择 %@ 或点按“+”添加。\n仅允许访问指定文件夹时，部分位置仍不可用。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "在「隱私權與安全性」中打開「完全取用磁碟」。選取 %@ 或按一下「+」加入。若只允許取用指定檔案夾，部分位置仍無法取用。"
+            "value": "在「隱私權與安全性」中打開「完全取用磁碟」。\n選取 %@ 或按一下「+」加入。\n若只允許取用指定檔案夾，部分位置仍無法取用。"
+          }
+        }
+      },
+      "comment": "Three numbered instructions for the System Settings guide. Keep each step on its own line. %@ is the running app name."
+    },
+    "permissions.picker.inputMonitoring": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ضمن «الخصوصية والأمن»، افتح «مراقبة الإدخال».\nإذا لم يظهر %@، فانقر على + واختره.\nفعّل التطبيق وأعد فتحه إذا طُلب منك ذلك."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffne unter „Datenschutz & Sicherheit“ die „Eingabeüberwachung“.\nFehlt %@, klicke auf + und wähle die App aus.\nAktiviere die App und öffne sie erneut, wenn du dazu aufgefordert wirst."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Privacy & Security, open Input Monitoring.\nIf %@ is missing, click + and select it.\nTurn on the app’s switch. Reopen the app if asked."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Privacidad y seguridad, abre Monitoreo de entrada.\nSi no aparece %@, haz clic en + y selecciona la app.\nActiva la app y vuelve a abrirla si se te solicita."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dans Confidentialité et sécurité, ouvrez Surveillance des entrées.\nSi %@ ne figure pas dans la liste, cliquez sur + et sélectionnez l’app.\nActivez l’app et rouvrez-la si macOS vous le demande."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「プライバシーとセキュリティ」で「入力監視」を開きます。\n%@ がない場合は「+」をクリックして選択します。\nアプリをオンにし、求められたら開き直します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "개인정보 보호 및 보안에서 입력 모니터링을 엽니다.\n%@ 앱이 없으면 +를 클릭하고 앱을 선택하세요.\n앱 옆의 스위치를 켜고 메시지가 표시되면 앱을 다시 여세요."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Em Privacidade e Segurança, abra Monitoramento de Entrada.\nSe %@ não aparecer, clique em + e selecione o app.\nAtive o app e abra-o novamente se solicitado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В разделе «Конфиденциальность и безопасность» откройте «Мониторинг ввода».\nЕсли приложения %@ нет в списке, нажмите «+» и выберите его.\nВключите переключатель приложения. Если потребуется, откройте его снова."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gizlilik ve Güvenlik’te Giriş İzleme’yi açın.\n%@ yoksa + düğmesine tıklayıp uygulamayı seçin.\nUygulamayı etkinleştirin. İstenirse uygulamayı yeniden açın."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“隐私与安全性”中打开“输入监控”。\n如果列表中没有 %@，点按“+”并选择此 App。\n打开 App 旁的开关。若出现提示，请重新打开 App。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在「隱私權與安全性」中打開「輸入監控」。\n若列表中沒有 %@，請按一下「+」並選取此 App。\n開啟 App 旁的開關。若出現提示，請重新打開 App。"
+          }
+        }
+      },
+      "comment": "Three numbered instructions for the System Settings guide. Keep each step on its own line. %@ is the running app name."
+    },
+    "permissions.picker.screenRecording": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ضمن «الخصوصية والأمن»، افتح «تسجيل الشاشة وصوت النظام».\nإذا لم يظهر %@ في القائمة العلوية، فانقر على + أسفلها واختره.\nفعّل التطبيق وأعد فتحه إذا طُلب منك ذلك."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffne unter „Datenschutz & Sicherheit“ die „Aufnahme von Bildschirm & Systemaudio“.\nFehlt %@ in der oberen Liste, klicke auf + unter dieser Liste und wähle die App aus.\nAktiviere die App und öffne sie erneut, wenn du dazu aufgefordert wirst."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Privacy & Security, open Screen & System Audio Recording.\nIf %@ is missing from the upper list, click + below that list and select it.\nTurn on the app’s switch. Reopen the app if asked."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Privacidad y seguridad, abre Grabación de pantalla y del audio del sistema.\nSi no aparece %@ en la lista superior, haz clic en + debajo de esa lista y selecciona la app.\nActiva la app y vuelve a abrirla si se te solicita."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dans Confidentialité et sécurité, ouvrez Enregistrement de l’écran et des sons du système.\nSi %@ ne figure pas dans la liste du haut, cliquez sur + sous cette liste et sélectionnez l’app.\nActivez l’app et rouvrez-la si macOS vous le demande."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「プライバシーとセキュリティ」で「画面収録とシステムオーディオ録音」を開きます。\n上のリストに %@ がない場合は、そのリストの下の「+」をクリックして選択します。\nアプリをオンにし、求められたら開き直します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "개인정보 보호 및 보안에서 화면 및 시스템 오디오 녹음을 엽니다.\n위쪽 목록에 %@ 앱이 없으면 해당 목록 아래의 +를 클릭하고 앱을 선택하세요.\n앱 옆의 스위치를 켜고 메시지가 표시되면 앱을 다시 여세요."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Em Privacidade e Segurança, abra Gravação de Tela e Áudio do Sistema.\nSe %@ não aparecer na lista superior, clique em + abaixo dessa lista e selecione o app.\nAtive o app e abra-o novamente se solicitado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В разделе «Конфиденциальность и безопасность» откройте «Запись экрана и системного звука».\nЕсли приложения %@ нет в верхнем списке, нажмите «+» под ним и выберите приложение.\nВключите переключатель приложения. Если потребуется, откройте его снова."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gizlilik ve Güvenlik’te Ekran ve Sistem Sesi Kaydı’nı açın.\nÜst listede %@ yoksa o listenin altındaki + düğmesine tıklayıp uygulamayı seçin.\nUygulamayı etkinleştirin. İstenirse uygulamayı yeniden açın."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“隐私与安全性”中打开“录屏与系统录音”。\n如果上方列表中没有 %@，点按该列表下方的“+”并选择此 App。\n打开 App 旁的开关。若出现提示，请重新打开 App。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在「隱私權與安全性」中打開「螢幕與系統錄音」。\n若上方列表中沒有 %@，請按一下該列表下方的「+」並選取此 App。\n開啟 App 旁的開關。若出現提示，請重新打開 App。"
+          }
+        }
+      },
+      "comment": "Three numbered instructions for the System Settings guide. Keep each step on its own line. %@ is the running app name."
+    },
+    "permissions.guide.copyPath": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نسخ مسار التطبيق"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App-Pfad kopieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy App Path"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar ruta de la app"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier le chemin de l’app"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリのパスをコピー"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱 경로 복사"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar caminho do app"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать путь"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uygulama Yolunu Kopyala"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 App 路径"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拷貝 App 路徑"
+          }
+        }
+      }
+    },
+    "permissions.guide.copyFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر النسخ"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopieren fehlgeschlagen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Failed"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error al copiar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Échec de la copie"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コピーできませんでした"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복사 실패"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falha ao copiar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось скопировать"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopyalanamadı"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制失败"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拷貝失敗"
+          }
+        }
+      }
+    },
+    "permissions.guide.pathHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لم تجد التطبيق؟ اضغط على ⇧⌘G في نافذة اختيار الملفات، ثم الصق المسار واضغط على مفتاح الرجوع."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App nicht gefunden? Drücke in der Dateiauswahl ⇧⌘G, füge den App-Pfad ein und drücke die Eingabetaste."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can’t find the app? Press ⇧⌘G in the file chooser, paste the app path and press Return."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿No encuentras la app? Pulsa ⇧⌘G en el selector de archivos, pega la ruta y pulsa Retorno."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App introuvable ? Dans la fenêtre de sélection, appuyez sur ⇧⌘G, collez le chemin de l’app et appuyez sur Retour."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリが見つからない場合は、ファイル選択画面で ⇧⌘G を押し、アプリのパスをペーストして Return キーを押します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱을 찾을 수 없나요? 파일 선택 창에서 ⇧⌘G를 누르고 앱 경로를 붙여넣은 다음 Return 키를 누르세요."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não encontrou o app? Pressione ⇧⌘G no seletor de arquivos, cole o caminho do app e pressione Return."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не нашли приложение? В окне выбора файла нажмите ⇧⌘G, вставьте путь к приложению и нажмите Return."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uygulamayı bulamadınız mı? Dosya seçicide ⇧⌘G tuşlarına basın, uygulama yolunu yapıştırın ve Return tuşuna basın."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到 App？在文件选取窗口中按 ⇧⌘G，粘贴 App 路径并按回车键。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到 App？在檔案選擇視窗中按 ⇧⌘G，貼上 App 路徑並按下 Return 鍵。"
           }
         }
       }
