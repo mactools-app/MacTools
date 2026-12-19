@@ -330,6 +330,24 @@ final class VoiceControlRouterTests: XCTestCase {
         XCTAssertTrue(changed.capabilities.contains { $0.requiresConfirmation })
     }
 
+    func testExactAppNameSurvivesCrowdedNativeAndApplicationResults() async throws {
+        let fixture = Fixture()
+        fixture.plugin.additionalQueries = (0..<16).map {
+            .init(id: "setting-\($0)", title: "Open Setting \($0)", description: "Settings")
+        }
+        fixture.applications.targets = (0..<12).map {
+            .init(name: "A Mail \($0)", url: URL(fileURLWithPath: "/Applications/A Mail \($0).app"), bundleIdentifier: nil)
+        } + [.init(name: "Mail", url: URL(fileURLWithPath: "/Applications/Mail.app"), bundleIdentifier: nil)]
+        let context = fixture.router.context(owner: "voice-control")
+        let session = try XCTUnwrap(context.beginSession())
+        let reply = await context.request(.search("open Mail"), sessionID: session)
+        XCTAssertEqual(reply.capabilities.count, 25)
+        XCTAssertTrue(reply.capabilities.contains { $0.kind == .query })
+        let target = try XCTUnwrap(reply.capabilities.first)
+        _ = await context.request(.perform(capabilityID: target.id, parameters: .empty), sessionID: session)
+        XCTAssertEqual(fixture.applications.opened.map(\.name), ["Mail"])
+    }
+
     func testApplicationNameRemainsDiscoverableAmongGenericSearchMatches() async throws {
         let fixture = Fixture()
         fixture.applications.targets = (0..<35).map { index in
@@ -505,8 +523,9 @@ private class VoiceFixturePlugin: MacToolsPlugin, PluginActionProviding,
     var actionCatalogEntries: [ActionCatalogEntry] {
         parameterized ? [] : [.init(reference: .init(key: actionDefinitions[0].key), title: "Change fixture")]
     }
+    var additionalQueries: [PluginVoiceQuery] = []
     var voiceQueries: [PluginVoiceQuery] {
-        [.init(id: "state", title: "Fixture state", description: "Current value",
+        additionalQueries + [.init(id: "state", title: "Fixture state", description: "Current value",
                includesPrivateContent: privateQuery, confirmation: privateQuery ? prompt : nil)]
     }
     var prompt: ActionConfirmation { .init(title: "Review", message: "Allow?", confirmButtonTitle: "Allow") }

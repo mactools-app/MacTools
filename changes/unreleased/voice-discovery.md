@@ -2,4 +2,4 @@
 release: app
 type: fixed
 ---
-Voice Assistant keeps native commands visible alongside app matches, reuses repeated searches and explains unavailable actions.
+Voice Assistant prioritizes exact app names while keeping native commands visible, reuses repeated searches and explains unavailable actions.

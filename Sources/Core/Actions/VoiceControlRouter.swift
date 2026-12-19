@@ -332,9 +332,13 @@ final class VoiceControlRouter {
             let apps = await applications.applications()
             guard valid(sessionID) else { return .init(status: "sessionEnded") }
             let appTerms = search.appTerms
+            let exactNames = [appTerms, search.terms].map { $0.joined(separator: " ") }
             for app in apps {
-                let name = "\(app.name) \(app.url.deletingPathExtension().lastPathComponent)".lowercased()
-                let score = appTerms.reduce(0) { total, term in
+                let displayName = app.name.lowercased()
+                let filename = app.url.deletingPathExtension().lastPathComponent.lowercased()
+                let name = displayName + " " + filename
+                let exact = exactNames.contains(displayName) || exactNames.contains(filename)
+                let score = exact ? 1000 : appTerms.reduce(0) { total, term in
                     total + (name.contains(term) ? 10 : app.searchText.contains(term) ? 1 : 0)
                 }
                 guard appTerms.isEmpty || score > 0 else { continue }
