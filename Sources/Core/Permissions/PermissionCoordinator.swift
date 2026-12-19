@@ -71,6 +71,98 @@ enum HostPermissionKind: String, CaseIterable, Hashable, Sendable {
     }
 }
 
+/// Keep the instructions and the decision to bypass the drag panel together
+/// for the Settings panes that no longer accept the app on macOS 27.3.
+enum PermissionSettingsPicker: Equatable {
+    case appControl
+    case inputMonitoring
+    case screenRecording
+    case fullDiskAccess
+
+    init?(
+        for kind: HostPermissionKind,
+        version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) {
+        guard version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 3) else {
+            return nil
+        }
+        switch kind {
+        case .accessibility: self = .appControl
+        case .inputMonitoring: self = .inputMonitoring
+        case .screenRecording: self = .screenRecording
+        case .fullDiskAccess: self = .fullDiskAccess
+        default: return nil
+        }
+    }
+
+    var instructions: String {
+        steps.joined(separator: " ")
+    }
+
+    /// Translators mark each step with a line break. Keep inline help and
+    /// the numbered guide in sync without guessing sentence boundaries.
+    var steps: [String] {
+        localizedSteps.split(separator: "\n").map(String.init)
+    }
+
+    private var localizedSteps: String {
+        switch self {
+        case .appControl:
+            AppL10n.settingsFormat(
+                "permissions.picker.appControl",
+                defaultValue: "在“隐私与安全性”中打开“系统与App保护覆盖”。\n点按“+”，从“最近请求”中选择 %@，或使用“选取App…”。\n仅允许控制所需的 App。",
+                AppMetadata.appName
+            )
+        case .inputMonitoring:
+            AppL10n.settingsFormat(
+                "permissions.picker.inputMonitoring",
+                defaultValue: "在“隐私与安全性”中打开“输入监控”。\n如果列表中没有 %@，点按“+”并选择此 App。\n打开 App 旁的开关。若出现提示，请重新打开 App。",
+                AppMetadata.appName
+            )
+        case .screenRecording:
+            AppL10n.settingsFormat(
+                "permissions.picker.screenRecording",
+                defaultValue: "在“隐私与安全性”中打开“录屏与系统录音”。\n如果上方列表中没有 %@，点按该列表下方的“+”并选择此 App。\n打开 App 旁的开关。若出现提示，请重新打开 App。",
+                AppMetadata.appName
+            )
+        case .fullDiskAccess:
+            AppL10n.settingsFormat(
+                "permissions.picker.fullDiskAccess",
+                defaultValue: "在“隐私与安全性”中打开“完全磁盘访问权限”。\n选择 %@ 或点按“+”添加。\n仅允许访问指定文件夹时，部分位置仍不可用。",
+                AppMetadata.appName
+            )
+        }
+    }
+
+    /// Some plugins put the Settings path in a free-form footnote.
+    /// Keep feature limitations and errors, including text after those directions.
+    func featureFootnote(_ note: String?) -> String? {
+        guard self != .fullDiskAccess, let note else { return note }
+        let directions = note.prefix { $0 != "." && $0 != "。" && !$0.isNewline }
+        let separators = directions.filter { "→←>".contains($0) }
+        guard separators.count >= 2 || (separators == ">" && directions.contains("MacTools")) else {
+            return note
+        }
+        let remainder = note[directions.endIndex...].dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+        return remainder.isEmpty ? nil : remainder
+    }
+
+    @MainActor
+    func open(openSettings: (SystemSettingsDestination) -> Bool = { SystemSettings.open($0) }) {
+        // The host already checks AX trust at startup. On 27.3 that puts the
+        // app under Recently Requested without an additional trust prompt.
+        let anchor: PrivacySecurityAnchor = switch self {
+        case .appControl: .privacyAccessibility
+        case .inputMonitoring: .privacyListenEvent
+        case .screenRecording: .privacyScreenCapture
+        case .fullDiskAccess: .privacyAllFiles
+        }
+        if !openSettings(.privacy(anchor: anchor)) {
+            _ = openSettings(.privacy())
+        }
+    }
+}
+
 enum PermissionCenterStatus: Int, Equatable, Sendable {
     case attention
     case onDemand
@@ -274,6 +366,7 @@ final class PermissionCoordinator: ObservableObject {
     private let specializedActionHandler: SpecializedActionHandler
     private let refreshHandler: RefreshHandler
     private let guidanceHandler: GuidanceHandler
+    private let dismissGuide: @MainActor () -> Void
     private var activationObserver: PermissionNotificationObserver?
     private var pendingActivationRefreshCount = 0
     private var activationRefreshTarget: PermissionCenterAffectedFeature?
@@ -282,11 +375,13 @@ final class PermissionCoordinator: ObservableObject {
         notificationCenter: NotificationCenter = .default,
         specializedActionHandler: @escaping SpecializedActionHandler,
         refreshHandler: @escaping RefreshHandler,
-        guidanceHandler: @escaping GuidanceHandler = PermissionFlowGuidancePresenter.shared.present
+        guidanceHandler: @escaping GuidanceHandler = PermissionFlowGuidancePresenter.shared.present,
+        dismissGuide: @escaping @MainActor () -> Void = { PermissionFlowGuidancePresenter.shared.dismissGuide() }
     ) {
         self.specializedActionHandler = specializedActionHandler
         self.refreshHandler = refreshHandler
         self.guidanceHandler = guidanceHandler
+        self.dismissGuide = dismissGuide
         let token = notificationCenter.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -318,6 +413,7 @@ final class PermissionCoordinator: ObservableObject {
            }) {
             pendingActivationRefreshCount = 0
             activationRefreshTarget = nil
+            dismissGuide()
         }
     }
 
@@ -362,13 +458,10 @@ final class PermissionCoordinator: ObservableObject {
         sourceFrame: CGRect?
     ) {
         switch kind {
-        case .accessibility, .inputMonitoring, .screenRecording, .automation:
+        case .accessibility, .inputMonitoring, .screenRecording, .automation, .fullDiskAccess:
             pendingActivationRefreshCount = 1
-            activationRefreshTarget = nil
-            guidanceHandler(kind, sourceFrame)
-        case .fullDiskAccess:
-            pendingActivationRefreshCount = 1
-            activationRefreshTarget = target
+            activationRefreshTarget = kind == .fullDiskAccess || PermissionSettingsPicker(for: kind) != nil
+                ? target : nil
             guidanceHandler(kind, sourceFrame)
         case .calendarFullAccess,
              .systemAudioRecording,
@@ -387,6 +480,7 @@ final class PermissionCoordinator: ObservableObject {
 @MainActor
 final class PermissionFlowGuidancePresenter {
     static let shared = PermissionFlowGuidancePresenter()
+    private var guide: PermissionPickerGuide?
 
     private let controller = PermissionFlow.makeController(
         configuration: PermissionFlowConfiguration(
@@ -396,7 +490,21 @@ final class PermissionFlowGuidancePresenter {
         )
     )
 
+    func dismissGuide() {
+        guide?.close()
+        guide = nil
+    }
+
     func present(kind: HostPermissionKind, sourceFrame: CGRect?) {
+        dismissGuide()
+        if let picker = PermissionSettingsPicker(for: kind) {
+            controller.closePanel()
+            picker.open()
+            let guide = PermissionPickerGuide(kind: kind, picker: picker)
+            self.guide = guide
+            guide.followSettings()
+            return
+        }
         controller.setLocaleIdentifier(PluginRuntimeLocalization.locale.identifier)
         switch kind {
         case .accessibility:

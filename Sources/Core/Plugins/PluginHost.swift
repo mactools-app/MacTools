@@ -3792,6 +3792,12 @@ final class PluginHost: ObservableObject {
                 if !state.isGranted {
                     missingPermissionCardIDs.insert(cardID)
                 }
+                let picker = state.isGranted ? nil : PermissionSettingsPicker(for: hostKind)
+                let featureFootnote = if let picker {
+                    picker.featureFootnote(state.footnote)
+                } else {
+                    state.footnote
+                }
                 permissionCenterRequirements.append(
                     PermissionCenterRequirement(
                         pluginID: plugin.metadata.id,
@@ -3800,13 +3806,16 @@ final class PluginHost: ObservableObject {
                         kind: hostKind,
                         description: requirement.description,
                         isGranted: state.isGranted,
-                        footnote: state.footnote,
+                        footnote: featureFootnote,
                         statusText: state.statusText,
                         statusSystemImage: state.statusSystemImage,
                         statusTone: state.statusTone
                     )
                 )
 
+                let footnote = picker.map {
+                    [$0.instructions, featureFootnote].compactMap { $0 }.joined(separator: "\n")
+                } ?? featureFootnote
                 return PluginPermissionCard(
                     id: cardID,
                     pluginID: plugin.metadata.id,
@@ -3819,7 +3828,7 @@ final class PluginHost: ObservableObject {
                         : AppL10n.plugins("plugin.permission.notGranted", defaultValue: "未授权")),
                     statusSystemImage: state.statusSystemImage ?? (state.isGranted ? "checkmark.shield.fill" : "exclamationmark.triangle.fill"),
                     statusTone: state.statusTone ?? (state.isGranted ? .positive : .caution),
-                    footnote: state.footnote,
+                    footnote: footnote,
                     buttonTitle: permissionActionTitle(
                         for: hostKind,
                         isGranted: state.isGranted
