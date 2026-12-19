@@ -120,6 +120,7 @@ final class IncrementalEncryptedClipboardHistoryStoreTests: XCTestCase {
         controller.start()
         defer { if controller.isLoaded { controller.stop() } }
         for _ in 0..<100 where !controller.isLoaded { try await Task.sleep(for: .milliseconds(10)) }
+        await controller.waitForRichTextColorVerificationForTesting()
         let loaded = Dictionary(uniqueKeysWithValues: controller.items.map { ($0.id, $0) })
         for (item, expectedAvailability) in zip(items, expectedAvailability) {
             let restored = try XCTUnwrap(loaded[item.id])
