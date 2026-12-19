@@ -176,7 +176,14 @@ final class VoiceControlRouterTests: XCTestCase {
         let context = router.context(owner: "voice-control")
         let session = try XCTUnwrap(context.beginSession())
         let tasks = await context.request(.search("computer task"), sessionID: session)
-        XCTAssertTrue(tasks.payload?.contains("task_begin") == true)
+        let tool = try XCTUnwrap(tasks.capabilities.first)
+        let metadata = try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(tasks.payload).utf8)) as? [String: Any]
+        XCTAssertEqual(metadata?["voiceFunctions"] as? [String: String], [tool.id: "task_begin"])
+        XCTAssertEqual(tasks.capabilities.count, 1)
+        XCTAssertEqual(fixture.applications.reads, 0)
+        fixture.owner.voiceSelfActionIDs = []
+        let revoked = await context.request(.search("computer task"), sessionID: session)
+        XCTAssertTrue(revoked.capabilities.isEmpty)
         let matched = await context.request(.search("Meeting"), sessionID: session)
         XCTAssertEqual(matched.capabilities.filter { $0.title.hasSuffix(": Meeting") }.count, 3)
         let lookup = await context.request(.search("workflows"), sessionID: session)

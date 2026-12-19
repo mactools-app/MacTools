@@ -271,7 +271,11 @@ final class VoiceControlRouter {
         }
     }
 
-    private func discover(_ query: String, sessionID: UUID) async -> PluginVoiceReply {
+    private func discover(_ request: String, sessionID: UUID) async -> PluginVoiceReply {
+        // VoiceTools registers the owner's named tools before the conversation starts.
+        // Discover those by identity, independently of localized search text and workflow names.
+        let toolsOnly = request == "computer task"
+        let query = toolsOnly ? "" : request
         guard query.utf8.count <= 256, let grant = grants[sessionID] else { return .init(status: "invalidRequest") }
         let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         var candidates: [(PluginVoiceCapability, Binding, Int)] = []
@@ -281,18 +285,18 @@ final class VoiceControlRouter {
                  confirm: Bool = false, functionName: String? = nil, operation: Binding.Operation) {
             let text = "\(title) \(plugin.metadata.title) \(description) \(plugin.metadata.id)".lowercased()
             let score = terms.reduce(0) { $0 + (text.contains($1) ? 1 : 0) }
-            // VoiceTools uses this lookup to register the owner's named computer tools.
-            let taskFunction = terms == ["computer", "task"] && plugin.metadata.id == grant.owner && functionName != nil
-            guard taskFunction || terms.isEmpty || score > 0 else { return }
+            guard terms.isEmpty || score > 0 else { return }
+            guard !toolsOnly || functionName != nil else { return }
             let capability = PluginVoiceCapability(id: UUID().uuidString, kind: kind, title: title,
                 pluginTitle: plugin.metadata.title, description: description,
                 parameters: parameters, requiresConfirmation: confirm)
             candidates.append((capability, Binding(pluginID: plugin.metadata.id,
-                identity: ObjectIdentifier(plugin), operation: operation), taskFunction ? 2_000 : score))
+                identity: ObjectIdentifier(plugin), operation: operation), score))
             if let functionName { functionNames[capability.id] = functionName }
         }
         for plugin in plugins() where grant.allowedPluginIDs.contains(plugin.metadata.id) {
             let pluginID = plugin.metadata.id
+            if toolsOnly && pluginID != grant.owner { continue }
             let functions = (plugin as? any PluginVoiceFunctionProviding)?.voiceFunctions.filter(\.isValid) ?? []
             let functionGroups = Dictionary(grouping: functions, by: \.actionID)
             func functionName(for actionID: String) -> String? {
@@ -345,7 +349,7 @@ final class VoiceControlRouter {
                 }
             }
         }
-        if let workflowCatalog, grant.allowedPluginIDs.contains(workflowCatalog.provider.id) {
+        if !toolsOnly, let workflowCatalog, grant.allowedPluginIDs.contains(workflowCatalog.provider.id) {
             workflowCatalog.discover(terms: terms, allowed: grant.allowedPluginIDs.subtracting([grant.owner]),
                                      timeRemaining: now().duration(to: grant.workflowDeadline)) { item, target, score in
                 candidates.append((item, Binding(pluginID: workflowCatalog.provider.id,
