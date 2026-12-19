@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import DiskArbitration
 import FinderSync
 import OSLog
@@ -15,7 +16,9 @@ final class RightClickVolumeMonitor {
 
     func start() {
         let controller = FIFinderSyncController.default()
-        controller.directoryURLs = [Self.root]
+        if controller.directoryURLs.isEmpty {
+            controller.directoryURLs = [Self.root]
+        }
         let center = NSWorkspace.shared.notificationCenter
         let events = [
             NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
@@ -67,41 +70,36 @@ final class RightClickVolumeMonitor {
     }
 
     private static func monitoredDirectories() -> Scan {
-        let keys: Set<URLResourceKey> = [.volumeIsLocalKey, .volumeIsInternalKey, .volumeIsBrowsableKey]
-        guard let volumes = FileManager.default.mountedVolumeURLs(
-            includingResourceValuesForKeys: Array(keys), options: .skipHiddenVolumes
-        ), let session = DASessionCreate(nil) else {
+        guard let mounts = mountedFilesystems(), let session = DASessionCreate(nil) else {
             logger.error("Unable to enumerate mounted volumes or open Disk Arbitration")
-            return Scan(directories: nil, needsRetry: true)
+            return Scan(directories: nil, needsRetry: false)
         }
 
         var directories: Set<URL> = [root]
         var unavailable = 0
-        for url in volumes where url.path.hasPrefix("/Volumes/") {
-            do {
-                let values = try url.resourceValues(forKeys: keys)
-                guard values.volumeIsLocal != nil, values.volumeIsInternal != nil,
-                      values.volumeIsBrowsable != nil else {
-                    unavailable += 1
-                    continue
-                }
-                guard RightClickVolumePolicy.isCandidate(
-                    url, local: values.volumeIsLocal, internalVolume: values.volumeIsInternal,
-                    browsable: values.volumeIsBrowsable
-                ) else { continue }
-                guard let disk = DADiskCreateFromVolumePath(nil, session, url as CFURL),
-                      let info = DADiskCopyDescription(disk) as? [String: Any],
-                      let internalDevice = info[kDADiskDescriptionDeviceInternalKey as String] as? Bool,
-                      let deviceProtocol = info[kDADiskDescriptionDeviceProtocolKey as String] as? String else {
-                    unavailable += 1
-                    continue
-                }
-                if RightClickVolumePolicy.isExternalDevice(
-                    internalDevice: internalDevice, deviceProtocol: deviceProtocol
-                ) {
-                    directories.insert(url)
-                }
-            } catch {
+        for mount in mounts {
+            let path = mountString(mount.f_mntonname)
+            let source = mountString(mount.f_mntfromname)
+            guard RightClickVolumePolicy.isCandidate(flags: mount.f_flags, path: path, source: source) else {
+                continue
+            }
+
+            // Look up the BSD device without resolving the mount path through the filesystem.
+            guard let disk = DADiskCreateFromBSDName(nil, session, source),
+                  let info = DADiskCopyDescription(disk) as? [String: Any] else {
+                unavailable += 1
+                continue
+            }
+            switch RightClickVolumePolicy.decision(
+                deviceProtocol: info[kDADiskDescriptionDeviceProtocolKey as String] as? String,
+                internalDevice: info[kDADiskDescriptionDeviceInternalKey as String] as? Bool,
+                removable: info[kDADiskDescriptionMediaRemovableKey as String] as? Bool
+            ) {
+            case .include:
+                directories.insert(URL(fileURLWithPath: path, isDirectory: true))
+            case .exclude:
+                continue
+            case .retry:
                 unavailable += 1
             }
         }
@@ -109,5 +107,22 @@ final class RightClickVolumeMonitor {
             logger.warning("Unable to inspect \(unavailable) mounted volumes")
         }
         return Scan(directories: directories, needsRetry: unavailable > 0)
+    }
+
+    private static func mountString<T>(_ field: T) -> String {
+        withUnsafeBytes(of: field) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+
+    // Read cached kernel mount records only. Prefetching URL properties can block on offline shares.
+    private static func mountedFilesystems() -> ArraySlice<statfs>? {
+        let count = getfsstat(nil, 0, MNT_NOWAIT)
+        guard count >= 0 else { return nil }
+        // Leave room for mounts arriving between the count and snapshot calls.
+        var rows = Array(repeating: statfs(), count: Int(count) + 8)
+        let size = rows.count * MemoryLayout<statfs>.stride
+        guard let bytes = Int32(exactly: size) else { return nil }
+        let written = getfsstat(&rows, bytes, MNT_NOWAIT)
+        guard written >= 0 else { return nil }
+        return rows.prefix(Int(written))
     }
 }
