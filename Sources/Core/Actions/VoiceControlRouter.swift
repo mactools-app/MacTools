@@ -10,6 +10,8 @@ final class VoiceControlRouter {
         let contextID: UUID
         let allowedPluginIDs: Set<String>
         let expires: ContinuousClock.Instant
+        // VoiceConversation ends at 570 seconds, before the 600-second host grant expires.
+        var workflowDeadline: ContinuousClock.Instant { expires.advanced(by: .seconds(-30)) }
         var issued: [String: Binding] = [:]
     }
     private struct Binding {
@@ -172,6 +174,7 @@ final class VoiceControlRouter {
                       grant.allowedPluginIDs.contains(workflowCatalog.provider.id) else { return .init(status: "unavailable") }
                 let reply = await workflowCatalog.perform(target, allowed: grant.allowedPluginIDs.subtracting([grant.owner]),
                     executor: executor, confirmation: confirmationService(sessionID: sessionID),
+                    timeRemaining: { [now] in now().duration(to: grant.workflowDeadline) },
                     valid: { [weak self] in self?.valid(sessionID) == true })
                 return valid(sessionID) ? reply : .init(status: "sessionEnded")
             }
@@ -278,12 +281,14 @@ final class VoiceControlRouter {
                  confirm: Bool = false, functionName: String? = nil, operation: Binding.Operation) {
             let text = "\(title) \(plugin.metadata.title) \(description) \(plugin.metadata.id)".lowercased()
             let score = terms.reduce(0) { $0 + (text.contains($1) ? 1 : 0) }
-            guard terms.isEmpty || score > 0 else { return }
+            // VoiceTools uses this lookup to register the owner's named computer tools.
+            let taskFunction = terms == ["computer", "task"] && plugin.metadata.id == grant.owner && functionName != nil
+            guard taskFunction || terms.isEmpty || score > 0 else { return }
             let capability = PluginVoiceCapability(id: UUID().uuidString, kind: kind, title: title,
                 pluginTitle: plugin.metadata.title, description: description,
                 parameters: parameters, requiresConfirmation: confirm)
             candidates.append((capability, Binding(pluginID: plugin.metadata.id,
-                identity: ObjectIdentifier(plugin), operation: operation), score))
+                identity: ObjectIdentifier(plugin), operation: operation), taskFunction ? 2_000 : score))
             if let functionName { functionNames[capability.id] = functionName }
         }
         for plugin in plugins() where grant.allowedPluginIDs.contains(plugin.metadata.id) {
@@ -341,7 +346,8 @@ final class VoiceControlRouter {
             }
         }
         if let workflowCatalog, grant.allowedPluginIDs.contains(workflowCatalog.provider.id) {
-            workflowCatalog.discover(terms: terms, allowed: grant.allowedPluginIDs.subtracting([grant.owner])) { item, target, score in
+            workflowCatalog.discover(terms: terms, allowed: grant.allowedPluginIDs.subtracting([grant.owner]),
+                                     timeRemaining: now().duration(to: grant.workflowDeadline)) { item, target, score in
                 candidates.append((item, Binding(pluginID: workflowCatalog.provider.id,
                     identity: ObjectIdentifier(workflowCatalog), operation: .workflow(target)), score))
             }
