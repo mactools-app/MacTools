@@ -17242,6 +17242,351 @@
           "row",
           "widget"
         ],
+        "settings": "form"
+      },
+      "category": "productivity",
+      "displayName": "菜单栏镜像",
+      "id": "menu-bar-mirror",
+      "localizedMetadata": {
+        "ar": {
+          "displayName": "مرآة شريط القوائم",
+          "summary": "اعرض عناصر شريط القوائم واستخدمها في لوحة عائمة."
+        },
+        "de": {
+          "displayName": "Menüleistenspiegel",
+          "summary": "Menüleistenelemente in einem schwebenden Fenster anzeigen und bedienen."
+        },
+        "en": {
+          "displayName": "Menu Bar Mirror",
+          "summary": "View and use menu bar items in a floating panel."
+        },
+        "es": {
+          "displayName": "Espejo de la barra de menús",
+          "summary": "Consulta y usa los elementos de la barra de menús en un panel flotante."
+        },
+        "fr": {
+          "displayName": "Miroir de la barre des menus",
+          "summary": "Affichez et utilisez les éléments de la barre des menus dans un panneau flottant."
+        },
+        "ja": {
+          "displayName": "メニューバーミラー",
+          "summary": "フローティングパネルでメニューバー項目を表示して操作します。"
+        },
+        "ko": {
+          "displayName": "메뉴 막대 미러",
+          "summary": "플로팅 패널에서 메뉴 막대 항목을 보고 사용합니다."
+        },
+        "pt": {
+          "displayName": "Espelho da barra de menus",
+          "summary": "Veja e use itens da barra de menus em um painel flutuante."
+        },
+        "ru": {
+          "displayName": "Зеркало строки меню",
+          "summary": "Просматривайте и используйте элементы строки меню на плавающей панели."
+        },
+        "tr": {
+          "displayName": "Menü Çubuğu Aynası",
+          "summary": "Menü çubuğu öğelerini kayan panelde görüntüleyin ve kullanın."
+        },
+        "zh-Hans": {
+          "displayName": "菜单栏镜像",
+          "summary": "在浮动面板中查看和操作菜单栏项目。"
+        },
+        "zh-Hant": {
+          "displayName": "選單列鏡像",
+          "summary": "在浮動面板中查看和操作選單列項目。"
+        }
+      },
+      "openInMacToolsURL": "mactools://app/settings/plugins/marketplace/menu-bar-mirror",
+      "product": {
+        "actions": {
+          "providers": [
+            {
+              "dynamicTemplates": [],
+              "id": "menu-bar-mirror",
+              "kind": "static",
+              "staticActions": [
+                {
+                  "automaticEligible": false,
+                  "description": {
+                    "ar": "اعرض عناصر شريط القوائم واستخدمها في لوحة عائمة.",
+                    "de": "Menüleistenelemente in einem schwebenden Fenster anzeigen und bedienen.",
+                    "en": "View and use menu bar items in a floating panel.",
+                    "es": "Consulta y usa los elementos de la barra de menús en un panel flotante.",
+                    "fr": "Affichez et utilisez les éléments de la barre des menus dans un panneau flottant.",
+                    "ja": "フローティングパネルでメニューバー項目を表示して操作します。",
+                    "ko": "플로팅 패널에서 메뉴 막대 항목을 보고 사용합니다.",
+                    "pt": "Veja e use itens da barra de menus em um painel flutuante.",
+                    "ru": "Просматривайте и используйте элементы строки меню на плавающей панели.",
+                    "tr": "Menü çubuğu öğelerini kayan panelde görüntüleyin ve kullanın.",
+                    "zh-Hans": "在浮动面板中查看和操作菜单栏项目。",
+                    "zh-Hant": "在浮動面板中查看和操作選單列項目。"
+                  },
+                  "externalInvocation": "unavailable",
+                  "id": "toggle-panel",
+                  "keywords": [
+                    "菜单栏镜像",
+                    "Menu Bar Mirror",
+                    "menu bar",
+                    "status icons"
+                  ],
+                  "parameters": [],
+                  "permissionIDs": [
+                    "accessibility",
+                    "screen-recording"
+                  ],
+                  "risk": "safe",
+                  "surfaces": [
+                    "unified-search",
+                    "global-shortcut",
+                    "manual"
+                  ],
+                  "systemImage": "menubar.rectangle",
+                  "title": {
+                    "ar": "إظهار مرآة شريط القوائم أو إخفاؤها",
+                    "de": "Menüleistenspiegel ein-/ausblenden",
+                    "en": "Toggle Menu Bar Mirror",
+                    "es": "Mostrar u ocultar el espejo de la barra de menús",
+                    "fr": "Afficher ou masquer le miroir de la barre des menus",
+                    "ja": "メニューバーミラーを表示／非表示",
+                    "ko": "메뉴 막대 미러 표시 또는 가리기",
+                    "pt": "Mostrar ou ocultar o espelho da barra de menus",
+                    "ru": "Показать или скрыть зеркало строки меню",
+                    "tr": "Menü Çubuğu Aynasını Aç veya Kapat",
+                    "zh-Hans": "显示或隐藏菜单栏镜像",
+                    "zh-Hant": "顯示或隱藏選單列鏡像"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "discovery": {
+          "alternativePluginIDs": [],
+          "goalCategories": [
+            "productivity"
+          ],
+          "keywords": [
+            "menu bar",
+            "mirror",
+            "status icons",
+            "floating panel"
+          ],
+          "localizedSynonyms": {
+            "ar": [
+              "مرآة شريط القوائم",
+              "إظهار مرآة شريط القوائم أو إخفاؤها",
+              "تعديل التخطيط"
+            ],
+            "de": [
+              "Menüleistenspiegel",
+              "Menüleistenspiegel ein-/ausblenden",
+              "Layout bearbeiten"
+            ],
+            "en": [
+              "Menu Bar Mirror",
+              "Toggle Menu Bar Mirror",
+              "Edit Layout"
+            ],
+            "es": [
+              "Espejo de la barra de menús",
+              "Mostrar u ocultar el espejo de la barra de menús",
+              "Editar diseño"
+            ],
+            "fr": [
+              "Miroir de la barre des menus",
+              "Afficher ou masquer le miroir de la barre des menus",
+              "Modifier la disposition"
+            ],
+            "ja": [
+              "メニューバーミラー",
+              "メニューバーミラーを表示／非表示",
+              "レイアウトを編集"
+            ],
+            "ko": [
+              "메뉴 막대 미러",
+              "메뉴 막대 미러 표시 또는 가리기",
+              "레이아웃 편집"
+            ],
+            "pt": [
+              "Espelho da barra de menus",
+              "Mostrar ou ocultar o espelho da barra de menus",
+              "Editar layout"
+            ],
+            "ru": [
+              "Зеркало строки меню",
+              "Показать или скрыть зеркало строки меню",
+              "Изменить раскладку"
+            ],
+            "tr": [
+              "Menü Çubuğu Aynası",
+              "Menü Çubuğu Aynasını Aç veya Kapat",
+              "Düzeni Düzenle"
+            ],
+            "zh-Hans": [
+              "菜单栏镜像",
+              "显示或隐藏菜单栏镜像",
+              "编辑布局"
+            ],
+            "zh-Hant": [
+              "選單列鏡像",
+              "顯示或隱藏選單列鏡像",
+              "編輯佈局"
+            ]
+          },
+          "relatedPluginIDs": [],
+          "useCases": [
+            {
+              "id": "primary-use",
+              "title": {
+                "ar": "مرآة شريط القوائم",
+                "de": "Menüleistenspiegel",
+                "en": "Menu Bar Mirror",
+                "es": "Espejo de la barra de menús",
+                "fr": "Miroir de la barre des menus",
+                "ja": "メニューバーミラー",
+                "ko": "메뉴 막대 미러",
+                "pt": "Espelho da barra de menus",
+                "ru": "Зеркало строки меню",
+                "tr": "Menü Çubuğu Aynası",
+                "zh-Hans": "菜单栏镜像",
+                "zh-Hant": "選單列鏡像"
+              }
+            }
+          ]
+        },
+        "presentation": {
+          "documentationURL": "https://github.com/mactools-app/MacTools/blob/main/docs/plugins/menu-bar-mirror.md",
+          "examples": [
+            {
+              "id": "primary-use",
+              "text": {
+                "ar": "اعرض عناصر شريط القوائم واستخدمها في لوحة عائمة.",
+                "de": "Menüleistenelemente in einem schwebenden Fenster anzeigen und bedienen.",
+                "en": "View and use menu bar items in a floating panel.",
+                "es": "Consulta y usa los elementos de la barra de menús en un panel flotante.",
+                "fr": "Affichez et utilisez les éléments de la barre des menus dans un panneau flottant.",
+                "ja": "フローティングパネルでメニューバー項目を表示して操作します。",
+                "ko": "플로팅 패널에서 메뉴 막대 항목을 보고 사용합니다.",
+                "pt": "Veja e use itens da barra de menus em um painel flutuante.",
+                "ru": "Просматривайте и используйте элементы строки меню на плавающей панели.",
+                "tr": "Menü çubuğu öğelerini kayan panelde görüntüleyin ve kullanın.",
+                "zh-Hans": "在浮动面板中查看和操作菜单栏项目。",
+                "zh-Hant": "在浮動面板中查看和操作選單列項目。"
+              }
+            }
+          ],
+          "license": "GPL-3.0-only",
+          "longDescription": {
+            "ar": "اعرض عناصر شريط القوائم واستخدمها في لوحة عائمة.",
+            "de": "Menüleistenelemente in einem schwebenden Fenster anzeigen und bedienen.",
+            "en": "View and use menu bar items in a floating panel.",
+            "es": "Consulta y usa los elementos de la barra de menús en un panel flotante.",
+            "fr": "Affichez et utilisez les éléments de la barre des menus dans un panneau flottant.",
+            "ja": "フローティングパネルでメニューバー項目を表示して操作します。",
+            "ko": "플로팅 패널에서 메뉴 막대 항목을 보고 사용합니다.",
+            "pt": "Veja e use itens da barra de menus em um painel flutuante.",
+            "ru": "Просматривайте и используйте элементы строки меню на плавающей панели.",
+            "tr": "Menü çubuğu öğelerini kayan panelde görüntüleyin ve kullanın.",
+            "zh-Hans": "在浮动面板中查看和操作菜单栏项目。",
+            "zh-Hant": "在浮動面板中查看和操作選單列項目。"
+          },
+          "publisher": "MacTools",
+          "screenshots": [],
+          "supportURL": "https://github.com/mactools-app/MacTools/issues"
+        },
+        "privacy": {
+          "allowsUserConfiguredDomains": false,
+          "dataObserved": [
+            "menu-bar-items",
+            "menu-bar-icon-images",
+            "running-applications",
+            "pointer-events"
+          ],
+          "dataPersisted": [
+            "plugin-configuration",
+            "menu-bar-item-layout"
+          ],
+          "diagnosticExportsContainUserData": false,
+          "networkDomains": [],
+          "networkUse": "none",
+          "processesSensitiveUserContent": true,
+          "retention": {
+            "policy": "user-controlled"
+          },
+          "telemetry": "none"
+        },
+        "relationships": {
+          "includedPackIDs": [],
+          "relatedPluginIDs": [],
+          "suggestedRecipeIDs": [],
+          "supersedesPluginIDs": []
+        },
+        "requirements": {
+          "applications": [],
+          "architectures": [
+            "arm64",
+            "x86_64"
+          ],
+          "executables": [],
+          "hardware": [],
+          "minimumMacOSVersion": "14.0",
+          "permissionIDs": [
+            "accessibility",
+            "screen-recording"
+          ],
+          "requiresRelaunch": false,
+          "setupComplexity": "guided"
+        },
+        "setup": {
+          "optionalSurfaces": [],
+          "steps": [
+            {
+              "description": {
+                "ar": "قبل استخدام هذه الإضافة، راجع المتطلبات التالية واستوفها: إذن تسهيلات الاستخدام، إذن تسجيل الشاشة.",
+                "de": "Prüfe und erfülle vor der Verwendung dieses Plugins folgende Anforderungen: Bedienungshilfen-Berechtigung, Bildschirmaufnahme-Berechtigung.",
+                "en": "Before using this plugin, review and satisfy these requirements: Accessibility permission, Screen Recording permission.",
+                "es": "Antes de usar este plugin, revisa y cumple estos requisitos: permiso de Accesibilidad, permiso de Grabación de pantalla.",
+                "fr": "Avant d’utiliser ce module, vérifiez et remplissez les conditions suivantes : autorisation Accessibilité, autorisation Enregistrement de l’écran.",
+                "ja": "このプラグインを使用する前に、次の要件を確認して満たしてください：アクセシビリティ権限、画面収録権限。",
+                "ko": "이 플러그인을 사용하기 전에 다음 요구 사항을 확인하고 충족하세요: 손쉬운 사용 권한, 화면 기록 권한.",
+                "pt": "Antes de usar este plugin, revise e cumpra estes requisitos: permissão de Acessibilidade, permissão de Gravação de Tela.",
+                "ru": "Перед использованием плагина проверьте и выполните следующие требования: доступ к Универсальному доступу, доступ к Записи экрана.",
+                "tr": "Bu eklentiyi kullanmadan önce şu gereksinimleri gözden geçirin ve karşılayın: Erişilebilirlik izni, Ekran Kaydı izni.",
+                "zh-Hans": "使用此插件前，请检查并满足以下要求：辅助功能权限、屏幕录制权限。",
+                "zh-Hant": "使用此外掛程式前，請檢查並滿足以下要求：輔助使用權限、螢幕錄製權限。"
+              },
+              "id": "review-requirements",
+              "title": {
+                "ar": "إعداد مرآة شريط القوائم",
+                "de": "Menüleistenspiegel einrichten",
+                "en": "Set Up Menu Bar Mirror",
+                "es": "Configurar Espejo de la barra de menús",
+                "fr": "Configurer Miroir de la barre des menus",
+                "ja": "メニューバーミラーを設定",
+                "ko": "메뉴 막대 미러 설정",
+                "pt": "Configurar Espelho da barra de menus",
+                "ru": "Настройка «Зеркало строки меню»",
+                "tr": "Menü Çubuğu Aynası Kurulumu",
+                "zh-Hans": "设置菜单栏镜像",
+                "zh-Hant": "設定選單列鏡像"
+              }
+            }
+          ]
+        }
+      },
+      "releaseChannel": null,
+      "releaseNotesURL": null,
+      "route": "/plugins/menu-bar-mirror/",
+      "summary": "在浮动面板中查看和操作菜单栏项目。",
+      "version": "1.0.0"
+    },
+    {
+      "capabilities": {
+        "panelItems": [
+          "row",
+          "widget"
+        ],
         "settings": "none"
       },
       "category": "audio",
