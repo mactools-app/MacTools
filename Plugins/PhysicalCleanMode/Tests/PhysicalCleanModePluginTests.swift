@@ -1,3 +1,6 @@
+import AppKit
+import CoreGraphics
+import IOKit.hidsystem
 import XCTest
 import MacToolsPluginKit
 @testable import PhysicalCleanModePlugin
@@ -95,5 +98,139 @@ final class PhysicalCleanModePluginTests: XCTestCase {
         }
 
         XCTAssertTrue(plugin.actionAvailability(for: reference).isAvailable)
+    }
+
+    func testSystemDefinedEventFilterSwallowsOnlyAllowlistedMediaKeys() throws {
+        let systemDefinedBit = CGEventMask(1) << UInt64(PhysicalCleanModeSession.systemDefinedEventTypeRawValue)
+        XCTAssertNotEqual(PhysicalCleanModeSession.interceptedEventMask & systemDefinedBit, 0)
+
+        let swallowedKeys: [Int32] = [
+            NX_KEYTYPE_SOUND_UP,
+            NX_KEYTYPE_SOUND_DOWN,
+            NX_KEYTYPE_MUTE,
+            NX_KEYTYPE_BRIGHTNESS_UP,
+            NX_KEYTYPE_BRIGHTNESS_DOWN,
+            NX_KEYTYPE_PLAY,
+            NX_KEYTYPE_NEXT,
+            NX_KEYTYPE_PREVIOUS,
+            NX_KEYTYPE_FAST,
+            NX_KEYTYPE_REWIND,
+            NX_KEYTYPE_ILLUMINATION_UP,
+            NX_KEYTYPE_ILLUMINATION_DOWN,
+            NX_KEYTYPE_ILLUMINATION_TOGGLE
+        ]
+        for keyCode in swallowedKeys {
+            XCTAssertTrue(
+                PhysicalCleanModeSession.shouldSwallowSystemDefinedEvent(
+                    try makeAuxControlEvent(keyCode: keyCode, keyFlags: 0xA00)
+                ),
+                "Expected aux-control key \(keyCode) key-down to be swallowed"
+            )
+            XCTAssertTrue(
+                PhysicalCleanModeSession.shouldSwallowSystemDefinedEvent(
+                    try makeAuxControlEvent(keyCode: keyCode, keyFlags: 0xB00)
+                ),
+                "Expected aux-control key \(keyCode) key-up to be swallowed"
+            )
+        }
+
+        let passthroughKeys: [Int32] = [
+            NX_POWER_KEY,
+            NX_KEYTYPE_EJECT,
+            NX_KEYTYPE_CAPS_LOCK,
+            NX_KEYTYPE_VIDMIRROR,
+            NX_NOSPECIALKEY,
+            99
+        ]
+        for keyCode in passthroughKeys {
+            XCTAssertFalse(
+                PhysicalCleanModeSession.shouldSwallowSystemDefinedEvent(
+                    try makeAuxControlEvent(keyCode: keyCode)
+                ),
+                "Expected aux-control key \(keyCode) to pass through"
+            )
+        }
+
+        XCTAssertFalse(
+            PhysicalCleanModeSession.shouldSwallowSystemDefinedEvent(
+                try makeAuxControlEvent(subtype: 0, keyCode: NX_KEYTYPE_PLAY)
+            )
+        )
+        XCTAssertFalse(
+            PhysicalCleanModeSession.shouldSwallowSystemDefinedEvent(
+                try makeAuxControlEvent(subtype: 7, keyCode: NX_KEYTYPE_PLAY)
+            )
+        )
+    }
+
+    func testSystemDefinedEventFilterIgnoresNonSystemDefinedEvents() throws {
+        let applicationDefined = try makeAuxControlEvent(
+            type: .applicationDefined,
+            keyCode: NX_KEYTYPE_PLAY
+        )
+        XCTAssertFalse(PhysicalCleanModeSession.shouldSwallowSystemDefinedEvent(applicationDefined))
+
+        let keyDown = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "a",
+                charactersIgnoringModifiers: "a",
+                isARepeat: false,
+                keyCode: 0
+            )
+        )
+        XCTAssertFalse(PhysicalCleanModeSession.shouldSwallowSystemDefinedEvent(keyDown))
+    }
+
+    func testMakeEventTapPrefersHIDAndFallsBackToSession() {
+        var hidFirstAttempts: [CGEventTapLocation] = []
+        let hidTap = PhysicalCleanModeSession.makeEventTap { location -> String? in
+            hidFirstAttempts.append(location)
+            return location == .cghidEventTap ? "hid" : "session"
+        }
+        XCTAssertEqual(hidTap, "hid")
+        XCTAssertEqual(hidFirstAttempts, [.cghidEventTap])
+
+        var fallbackAttempts: [CGEventTapLocation] = []
+        let sessionTap = PhysicalCleanModeSession.makeEventTap { location -> String? in
+            fallbackAttempts.append(location)
+            return location == .cgSessionEventTap ? "session" : nil
+        }
+        XCTAssertEqual(sessionTap, "session")
+        XCTAssertEqual(fallbackAttempts, [.cghidEventTap, .cgSessionEventTap])
+
+        var exhaustedAttempts: [CGEventTapLocation] = []
+        let unavailableTap: String? = PhysicalCleanModeSession.makeEventTap { location in
+            exhaustedAttempts.append(location)
+            return nil
+        }
+        XCTAssertNil(unavailableTap)
+        XCTAssertEqual(exhaustedAttempts, [.cghidEventTap, .cgSessionEventTap])
+    }
+
+    private func makeAuxControlEvent(
+        type: NSEvent.EventType = .systemDefined,
+        subtype: Int16 = PhysicalCleanModeSession.auxControlButtonsSubtype,
+        keyCode: Int32,
+        keyFlags: Int32 = 0xA00
+    ) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.otherEvent(
+                with: type,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                subtype: subtype,
+                data1: (Int(keyCode) << 16) | Int(keyFlags),
+                data2: -1
+            )
+        )
     }
 }

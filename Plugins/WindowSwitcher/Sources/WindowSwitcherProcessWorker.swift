@@ -21,6 +21,7 @@ struct WindowSwitcherScan: Sendable {
     var unavailable: Bool
     var windowListReadSucceeded = true
     var reportedFocusedWindow = false
+    var windowListReadAt: ContinuousClock.Instant? = nil
 }
 
 struct WindowSwitcherAXIdentity: Hashable {
@@ -141,11 +142,14 @@ final class WindowSwitcherProcessWorker: @unchecked Sendable {
         }
         AXUIElementSetMessagingTimeout(app, 0.06)
         installObserver()
+        let windowListReadAt = ContinuousClock.now
         guard let windows = copyWindows(shouldContinue: { self.uptime() < deadline }) else { return incomplete() }
         let live = Set(windows.map { WindowSwitcherAXIdentity(element: $0) })
         guard uptime() < deadline,
               let windowIDs = identities.reconcile(windows, shouldContinue: { self.uptime() < deadline }) else { return incomplete() }
+        let previousCount = records.count
         records.removeAll { !live.contains(WindowSwitcherAXIdentity(element: $0.element)) }
+        let omittedWindow = records.count < previousCount
         // Deferred observer removal retains ownership until a later scan can finish it.
         for old in Array(windowSubscriptions.keys) where !live.contains(old) {
             guard uptime() < deadline else { break }
@@ -173,8 +177,15 @@ final class WindowSwitcherProcessWorker: @unchecked Sendable {
                 if let oldIndex { records[oldIndex] = snapshot }
                 else { indexes[key] = records.count; records.append(snapshot) }
                 if uptime() < deadline { observe(window) }
+            case .unknownSubrole:
+                // AppKit can substitute a temporary AXUnknown window during a
+                // full-screen animation. Its destruction signals the next scan.
+                if omittedWindow, uptime() < deadline {
+                    observe(window, notifications: [kAXUIElementDestroyedNotification])
+                }
+                fallthrough
             case .excluded:
-                if let oldIndex { excluded.insert(records[oldIndex].id) }
+                excluded.insert(windowIDs[index])
             case .unavailable:
                 metadataFailed = true
                 if let oldIndex { records[oldIndex].unavailable = true }
@@ -186,10 +197,11 @@ final class WindowSwitcherProcessWorker: @unchecked Sendable {
         let focused = uptime() < deadline ? copyElement(app, kAXFocusedWindowAttribute) : nil
         let focusedID = focused.flatMap { element in records.first { CFEqual($0.element, element) }?.id }
         return WindowSwitcherScan(windows: records, focusedID: focusedID, unavailable: metadataFailed || didRead < count,
-                                  reportedFocusedWindow: focused != nil)
+                                  reportedFocusedWindow: focused != nil,
+                                  windowListReadAt: windowListReadAt)
     }
 
-    private enum Admission { case eligible(WindowSwitcherWindowSnapshot), excluded, unavailable }
+    private enum Admission { case eligible(WindowSwitcherWindowSnapshot), unknownSubrole, excluded, unavailable }
     private func snapshot(_ window: AXUIElement, id: String) -> Admission {
         guard let values = access.windowAttributes(window), values.count == 6,
               let role = values[0] as? String else { return .unavailable }
@@ -199,7 +211,7 @@ final class WindowSwitcherProcessWorker: @unchecked Sendable {
         guard role == kAXWindowRole as String else { return .excluded }
         if let subrole = values[1] as? String,
            ![kAXStandardWindowSubrole as String, kAXDialogSubrole as String, "AXFullScreenWindow"].contains(subrole) {
-            return .excluded
+            return subrole == kAXUnknownSubrole as String ? .unknownSubrole : .excluded
         }
         guard let minimized = values[3] as? Bool,
               let point = decodePoint(values[4]),
@@ -556,10 +568,10 @@ final class WindowSwitcherProcessWorker: @unchecked Sendable {
             if applicationSubscriptions[name]?.requiresObserverReset == true { resetObserver(); return }
         }
     }
-    private func observe(_ window: AXUIElement) {
+    private func observe(_ window: AXUIElement, notifications: [String] = WindowSwitcherProcessWorker.windowNotifications) {
         guard let observer else { return }
         let identity = WindowSwitcherAXIdentity(element: window)
-        for name in Self.windowNotifications {
+        for name in notifications {
             windowSubscriptions[identity, default: [:]][name, default: .init()].attempt(at: uptime()) {
                 AXObserverAddNotification(observer, window, name as CFString, Unmanaged.passUnretained(self).toOpaque())
             }

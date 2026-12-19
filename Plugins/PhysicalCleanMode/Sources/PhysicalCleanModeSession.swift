@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import IOKit.hidsystem
 import IOKit.pwr_mgt
 import OSLog
 import SwiftUI
@@ -320,14 +321,16 @@ final class PhysicalCleanModeSession: NSObject, NSWindowDelegate {
         )
         let contextPointer = UnsafeMutableRawPointer(Unmanaged.passRetained(tapContext).toOpaque())
 
-        let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: Self.interceptedEventMask,
-            callback: Self.eventTapCallback,
-            userInfo: contextPointer
-        )
+        let tap = Self.makeEventTap { location in
+            CGEvent.tapCreate(
+                tap: location,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: Self.interceptedEventMask,
+                callback: Self.eventTapCallback,
+                userInfo: contextPointer
+            )
+        }
 
         guard let tap else {
             logger.error("[\(self.sessionIdentifier, privacy: .public)] failed to create event tap")
@@ -845,7 +848,52 @@ final class PhysicalCleanModeSession: NSObject, NSWindowDelegate {
         return sessionError.localizedDescription(localization: localization)
     }
 
-    private nonisolated static let interceptedEventMask: CGEventMask = {
+    nonisolated static let systemDefinedEventTypeRawValue = UInt32(NSEvent.EventType.systemDefined.rawValue)
+    nonisolated static let auxControlButtonsSubtype = Int16(NX_SUBTYPE_AUX_CONTROL_BUTTONS)
+    // Only block media, audio, brightness, and keyboard-backlight keys; let
+    // NX_POWER_KEY, NX_KEYTYPE_EJECT, and unknown aux-control keys pass through.
+    nonisolated static let swallowedAuxControlKeyCodes: Set<Int32> = [
+        NX_KEYTYPE_SOUND_UP,
+        NX_KEYTYPE_SOUND_DOWN,
+        NX_KEYTYPE_MUTE,
+        NX_KEYTYPE_BRIGHTNESS_UP,
+        NX_KEYTYPE_BRIGHTNESS_DOWN,
+        NX_KEYTYPE_PLAY,
+        NX_KEYTYPE_NEXT,
+        NX_KEYTYPE_PREVIOUS,
+        NX_KEYTYPE_FAST,
+        NX_KEYTYPE_REWIND,
+        NX_KEYTYPE_ILLUMINATION_UP,
+        NX_KEYTYPE_ILLUMINATION_DOWN,
+        NX_KEYTYPE_ILLUMINATION_TOGGLE
+    ]
+    nonisolated static let preferredTapLocations: [CGEventTapLocation] = [
+        .cghidEventTap,
+        .cgSessionEventTap
+    ]
+
+    nonisolated static func makeEventTap<Tap>(
+        locations: [CGEventTapLocation] = preferredTapLocations,
+        creator: (CGEventTapLocation) -> Tap?
+    ) -> Tap? {
+        for location in locations {
+            if let tap = creator(location) {
+                return tap
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func shouldSwallowSystemDefinedEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .systemDefined,
+              event.subtype.rawValue == auxControlButtonsSubtype else {
+            return false
+        }
+        let keyCode = Int32((event.data1 >> 16) & 0xFFFF)
+        return swallowedAuxControlKeyCodes.contains(keyCode)
+    }
+
+    nonisolated static let interceptedEventMask: CGEventMask = {
         let eventTypes: [CGEventType] = [
             .keyDown,
             .keyUp,
@@ -863,9 +911,10 @@ final class PhysicalCleanModeSession: NSObject, NSWindowDelegate {
             .scrollWheel
         ]
 
-        return eventTypes.reduce(CGEventMask(0)) { partialResult, eventType in
+        let baseMask = eventTypes.reduce(CGEventMask(0)) { partialResult, eventType in
             partialResult | (CGEventMask(1) << UInt64(eventType.rawValue))
         }
+        return baseMask | (CGEventMask(1) << UInt64(systemDefinedEventTypeRawValue))
     }()
 
     private static func displayTokens(for binding: ShortcutBinding) -> [String] {
@@ -885,6 +934,12 @@ final class PhysicalCleanModeSession: NSObject, NSWindowDelegate {
             return Unmanaged.passUnretained(event)
         case .tapDisabledByUserInput:
             context.recoverTap(.disabledByUserInput)
+            return Unmanaged.passUnretained(event)
+        case _ where type.rawValue == systemDefinedEventTypeRawValue:
+            if let nsEvent = NSEvent(cgEvent: event),
+               shouldSwallowSystemDefinedEvent(nsEvent) {
+                return nil
+            }
             return Unmanaged.passUnretained(event)
         case .rightMouseDown:
             context.notifyRightMouseButtonEvent(.down)

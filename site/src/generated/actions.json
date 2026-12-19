@@ -4540,6 +4540,63 @@
     },
     {
       "action": {
+        "automaticEligible": false,
+        "description": {
+          "ar": "اعرض عناصر شريط القوائم واستخدمها في لوحة عائمة.",
+          "de": "Menüleistenelemente in einem schwebenden Fenster anzeigen und bedienen.",
+          "en": "View and use menu bar items in a floating panel.",
+          "es": "Consulta y usa los elementos de la barra de menús en un panel flotante.",
+          "fr": "Affichez et utilisez les éléments de la barre des menus dans un panneau flottant.",
+          "ja": "フローティングパネルでメニューバー項目を表示して操作します。",
+          "ko": "플로팅 패널에서 메뉴 막대 항목을 보고 사용합니다.",
+          "pt": "Veja e use itens da barra de menus em um painel flutuante.",
+          "ru": "Просматривайте и используйте элементы строки меню на плавающей панели.",
+          "tr": "Menü çubuğu öğelerini kayan panelde görüntüleyin ve kullanın.",
+          "zh-Hans": "在浮动面板中查看和操作菜单栏项目。",
+          "zh-Hant": "在浮動面板中查看和操作選單列項目。"
+        },
+        "externalInvocation": "unavailable",
+        "id": "toggle-panel",
+        "keywords": [
+          "菜单栏镜像",
+          "Menu Bar Mirror",
+          "menu bar",
+          "status icons"
+        ],
+        "parameters": [],
+        "permissionIDs": [
+          "accessibility",
+          "screen-recording"
+        ],
+        "risk": "safe",
+        "surfaces": [
+          "unified-search",
+          "global-shortcut",
+          "manual"
+        ],
+        "systemImage": "menubar.rectangle",
+        "title": {
+          "ar": "إظهار مرآة شريط القوائم أو إخفاؤها",
+          "de": "Menüleistenspiegel ein-/ausblenden",
+          "en": "Toggle Menu Bar Mirror",
+          "es": "Mostrar u ocultar el espejo de la barra de menús",
+          "fr": "Afficher ou masquer le miroir de la barre des menus",
+          "ja": "メニューバーミラーを表示／非表示",
+          "ko": "메뉴 막대 미러 표시 또는 가리기",
+          "pt": "Mostrar ou ocultar o espelho da barra de menus",
+          "ru": "Показать или скрыть зеркало строки меню",
+          "tr": "Menü Çubuğu Aynasını Aç veya Kapat",
+          "zh-Hans": "显示或隐藏菜单栏镜像",
+          "zh-Hant": "顯示或隱藏選單列鏡像"
+        }
+      },
+      "openInMacToolsURL": "mactools://app/settings/plugins/marketplace/menu-bar-mirror?provider=menu-bar-mirror&action=toggle-panel",
+      "pluginID": "menu-bar-mirror",
+      "providerID": "menu-bar-mirror",
+      "route": "/plugins/menu-bar-mirror/actions/menu-bar-mirror/toggle-panel/"
+    },
+    {
+      "action": {
         "automaticEligible": true,
         "description": {
           "ar": "عيّن ما إذا كان «كتم الميكروفون» مفعّلًا.",
