@@ -214,7 +214,7 @@ final class VoiceConversation: ObservableObject {
                     status = "请更新并重新启动 MacTools 后重试"; stop(keepingStatus: true); return
                 }
                 sessionProviders = providers.filter { featureAccess.isAllowed($0.id) }
-                tools = VoiceTools(context: context, sessionID: grant)
+                tools = VoiceTools(context: context, sessionID: grant, directControl: approvals.directControlEnabled)
                 tools?.onActivity = { [weak self] title in
                     guard let self, epoch == token, active else { return }
                     activity = title

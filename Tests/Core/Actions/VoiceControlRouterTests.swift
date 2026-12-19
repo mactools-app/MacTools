@@ -184,6 +184,8 @@ final class VoiceControlRouterTests: XCTestCase {
         let reply = await context.request(.search(""), sessionID: session)
         let command = try XCTUnwrap(reply.capabilities.first { $0.kind == .action })
         fixture.plugin.unavailableReason = "Fixture requires a narrower observation"
+        let updated = await context.request(.search("fixture"), sessionID: session)
+        XCTAssertTrue(updated.capabilities.contains { $0.description.contains("Fixture requires a narrower observation") })
         let result = await context.request(.perform(capabilityID: command.id, parameters: .empty), sessionID: session)
         XCTAssertEqual(result.status, "unavailable")
         XCTAssertEqual(result.message, fixture.plugin.unavailableReason)
@@ -304,6 +306,28 @@ final class VoiceControlRouterTests: XCTestCase {
         let reused = await context.request(.perform(capabilityID: app.id, parameters: .empty), sessionID: excluded)
         XCTAssertEqual(reused.status, "staleCapability")
         XCTAssertEqual(fixture.applications.opened.count, 1)
+    }
+
+    func testRepeatedCrowdedSearchRetainsNativeResultsAndReusesBindings() async throws {
+        let fixture = Fixture()
+        fixture.applications.targets = (0..<28).map { i in
+            .init(name: "Fixture \(i)", url: URL(fileURLWithPath: "/Applications/Fixture\(i).app"), bundleIdentifier: nil)
+        }
+        let context = fixture.router.context(owner: "voice-control")
+        let session = try XCTUnwrap(context.beginSession())
+        let first = await context.request(.search("fixture"), sessionID: session)
+        let action = try XCTUnwrap(first.capabilities.first { $0.title == "Change fixture" })
+        XCTAssertTrue(first.capabilities.contains { $0.kind == .query })
+        XCTAssertTrue(first.capabilities.contains { $0.title.contains("Fixture 1") })
+        for _ in 0..<42 {
+            let next = await context.request(.search("fixture"), sessionID: session)
+            XCTAssertTrue(next.capabilities.contains { $0.id == action.id })
+        }
+        fixture.plugin.confirmAction = true
+        fixture.register()
+        let changed = await context.request(.search("fixture"), sessionID: session)
+        XCTAssertFalse(changed.capabilities.contains { $0.id == action.id })
+        XCTAssertTrue(changed.capabilities.contains { $0.requiresConfirmation })
     }
 
     func testApplicationNameRemainsDiscoverableAmongGenericSearchMatches() async throws {

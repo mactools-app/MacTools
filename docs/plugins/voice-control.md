@@ -18,6 +18,10 @@ The adapter runs SDK work away from the UI actor, forwards cancellation, coopera
 
 Only the `voice-control` plugin receives `PluginVoiceControlHostContext`. An explicit conversation creates a ten-minute grant over the currently enabled providers, minus the user's exclusions. Discovered capabilities receive opaque identifiers bound to that session and provider instance. Identifiers cannot be invented, reused after stop, or transferred to a new conversation.
 
+Search ranks exact titles and common aliases and reserves room for both apps and native commands in mixed results. Unchanged commands reuse their conversation identifier. Availability hints can change between search and execution. The host checks live access again when a command runs.
+
+In Direct control, the assistant can distinguish eligible approvals from decisions that require a local button, such as allowing future plugins. A search result never grants permission. macOS prompts and in-app choices may still appear.
+
 Complete canonical catalog references are discoverable automatically unless their provider excludes the `voice-control` exposure surface. Parameterized definitions require `PluginVoiceParameterizedActionProviding` opt-in. The host validates supplied parameters and executes through `ActionExecutor` in foreground mode; existing availability, native confirmation, cancellation, and provider revalidation remain authoritative. Fixed catalog references cannot accept replacement parameters.
 
 Ask “Set the system volume to 25%” to set the current audio output. Percentages range from 0 to 100. The assistant reports the measured level and treats a difference of less than 0.5 percentage points as a match.
