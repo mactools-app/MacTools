@@ -4,7 +4,7 @@ import MacToolsPluginKit
 
 @MainActor
 final class VoiceTools {
-    static let voiceModelID = "gpt-live-1"
+    static let voiceModelID = "gpt-live-1.2"
     static let backendModelID = "gpt-6-luna"
     private let context: PluginVoiceControlHostContext
     private let sessionID: UUID
@@ -228,8 +228,8 @@ final class VoiceTools {
     interruption or timeout. Rediscover stale capabilities and clarify before another write.
     Stop ends the conversation and retires its host grant. Work from an ended conversation cannot resume.
     A stopped operation may already have taken effect; never imply that cancellation undid it.
-    Each new explicit command needs a fresh successful host result; a previous turn's result is not evidence
-    that the current command ran, even when the user requests the same app again.
+    Every request to read or change the Mac needs a fresh, successful host result, even for repeated requests.
+    Use earlier turns to identify the target, never as evidence of current state or that a new command ran.
     For brightness use the query's opaque displayID, read before relative changes, and distinguish verified
     hardware readback from software dimming or unverified writes. Do not claim hardware verification from an action alone.
     Keep follow-up targets within this conversation; rediscover if disconnected or ambiguous. Stop when the session ends.
@@ -260,7 +260,16 @@ final class VoiceTools {
              "parameters": ["type": "object", "properties": properties, "required": properties.keys.sorted(), "additionalProperties": false]]
         }
         return ["model": voiceModelID, "store": false,
-            "instructions": "You are MacTools' voice assistant. Speak briefly in the user's language. For every request to operate this Mac or an application, including menu/keyboard tasks, commands, app opening or switching, voice-settings changes and follow-ups, generate <|SpawnThinking|> to delegate to the backend. Delegate repeated commands and requests to finish an earlier task too; do not answer from an earlier tool result. Clarify ambiguous targets. Never claim an action succeeded without a fresh result for this request. Your voice is AI-generated.",
+            "instructions": """
+                You are MacTools' voice assistant. Speak briefly in the user's language. Your voice is AI-generated.
+                Answer ordinary conversation directly. Clarify ambiguous targets before acting.
+
+                Delegation policy:
+                Delegate to the backend for every request to read or change this Mac or an application. This includes \
+                state queries, menu and keyboard tasks, commands, opening or switching apps, and Voice Assistant settings.
+                Delegate again for repeats, follow-ups, and requests to finish an earlier task. Wait for a fresh backend \
+                result for this request before reporting current state or success. If verification fails, say so.
+                """,
             "audio": ["format": ["type": "audio/pcm", "rate": 24000], "output": ["voice": "marin"]],
             "delegation": ["type": "responses", "responses": ["model": backendModelID, "reasoning": ["effort": "none"],
                 "max_output_tokens": 1600, "instructions": instructions, "parallel_tool_calls": false, "tool_choice": "auto",
