@@ -215,23 +215,13 @@ enum RightClickCopyTargetResolver {
 
 struct RightClickTargetResolver {
     static func targetDirectory(selectedURLs: [URL], targetedURL: URL?) -> URL? {
-        if let first = selectedURLs.first {
-            return directory(for: first)
+        guard let url = selectedURLs.first ?? targetedURL, url.isFileURL else { return nil }
+        // A vanished or inaccessible mount is not a file in its parent folder.
+        var isDirectory = ObjCBool(false)
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            return nil
         }
-
-        if let targetedURL {
-            return directory(for: targetedURL)
-        }
-
-        return nil
-    }
-
-    static func directory(for url: URL) -> URL {
-        if isDirectory(url) {
-            return url
-        }
-
-        return url.deletingLastPathComponent()
+        return isDirectory.boolValue ? url : url.deletingLastPathComponent()
     }
 
     static func isDirectory(_ url: URL) -> Bool {
