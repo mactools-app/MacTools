@@ -1,0 +1,295 @@
+{
+  "id": "web-mask",
+  "displayName": "网页遮罩",
+  "summary": "在桌面层显示本地或远程网页内容，可拖动、可排序",
+  "localizedMetadata": {
+    "ar": {
+      "displayName": "قناع الويب",
+      "summary": "اعرض محتوى صفحة ويب محلية أو بعيدة فوق سطح المكتب، مع إمكانية التفاعل والترتيب."
+    },
+    "de": {
+      "displayName": "Web-Maske",
+      "summary": "Lokalen oder entfernten Webseiteninhalt auf der Desktop-Ebene anzeigen, interaktiv und sortierbar."
+    },
+    "en": {
+      "displayName": "Web Mask",
+      "summary": "Show local or remote web content on the desktop layer, interactive and reorderable."
+    },
+    "es": {
+      "displayName": "Máscara web",
+      "summary": "Muestra contenido web local o remoto en la capa del escritorio, interactivo y reordenable."
+    },
+    "fr": {
+      "displayName": "Masque web",
+      "summary": "Affichez du contenu web local ou distant sur la couche du bureau, interactif et réorganisable."
+    },
+    "ja": {
+      "displayName": "ウェブマスク",
+      "summary": "デスクトップレイヤーにローカルまたはリモートのウェブコンテンツを表示し、操作と並べ替えが可能です。"
+    },
+    "ko": {
+      "displayName": "웹 마스크",
+      "summary": "데스크톱 레이어에 로컬 또는 원격 웹 콘텐츠를 표시하고 조작 및 재정렬할 수 있습니다."
+    },
+    "pt": {
+      "displayName": "Máscara web",
+      "summary": "Mostre conteúdo da web local ou remoto na camada da área de trabalho, interativo e reordenável."
+    },
+    "ru": {
+      "displayName": "Веб-маска",
+      "summary": "Показывайте локальное или удалённое веб-содержимое на уровне рабочего стола, интерактивно и с сортировкой."
+    },
+    "tr": {
+      "displayName": "Web Maskesi",
+      "summary": "Yerel veya uzak web içeriğini masaüstü katmanında gösterin, etkileşimli ve yeniden sıralanabilir."
+    },
+    "zh-Hans": {
+      "displayName": "网页遮罩",
+      "summary": "在桌面层显示本地或远程网页内容，可拖动、可排序"
+    },
+    "zh-Hant": {
+      "displayName": "網頁遮罩",
+      "summary": "在桌面層顯示本機或遠端網頁內容，可互動、可排序"
+    }
+  },
+  "productStrings": {
+    "display-name": "@displayName",
+    "summary": "@summary",
+    "action.toggle.title": "@standardAction.toggle.title",
+    "action.toggle.description": "@standardAction.toggle.description",
+    "action.set-enabled.title": "@standardAction.set-enabled.title",
+    "action.set-enabled.description": "@standardAction.set-enabled.description",
+    "action.set-enabled.parameter-summary": "@standardAction.set-enabled.description"
+  },
+  "version": "1.0.0",
+  "minHostVersion": "2.2.0",
+  "pluginKitVersion": 7,
+  "bundleRelativePath": "WebWallpaper.bundle",
+  "factoryClass": "WebWallpaperPlugin.WebWallpaperPluginFactory",
+  "build": {
+    "project": "../../MacTools.xcodeproj",
+    "scheme": "WebWallpaperPlugin"
+  },
+  "capabilities": {
+    "panelItems": [
+      "widget"
+    ],
+    "settings": "form"
+  },
+  "permissions": [],
+  "category": "display",
+  "presentation": {
+    "longDescription": "@productStrings.summary",
+    "examples": [
+      {
+        "id": "primary-use",
+        "text": "@productStrings.summary"
+      }
+    ],
+    "screenshots": [],
+    "documentationURL": "https://github.com/ggbond268/MacTools#plugins-and-settings",
+    "supportURL": "https://github.com/ggbond268/MacTools/issues",
+    "publisher": "MacTools",
+    "license": "GPL-3.0-only"
+  },
+  "discovery": {
+    "keywords": [
+      "web",
+      "mask",
+      "wallpaper",
+      "desktop",
+      "overlay",
+      "html",
+      "region",
+      "region overlay"
+    ],
+    "localizedSynonyms": {
+      "ar": [
+        "قناع الويب",
+        "خلفية الويب"
+      ],
+      "de": [
+        "Web-Maske",
+        "Web-Hintergrund"
+      ],
+      "en": [
+        "Web Wallpaper",
+        "Web Mask",
+        "Desktop Overlay"
+      ],
+      "es": [
+        "Máscara web",
+        "Fondo web"
+      ],
+      "fr": [
+        "Masque web",
+        "Fond d'écran web"
+      ],
+      "ja": [
+        "ウェブマスク",
+        "ウェブ壁紙"
+      ],
+      "ko": [
+        "웹 마스크",
+        "웹 배경"
+      ],
+      "pt": [
+        "Máscara web",
+        "Papel de parede web"
+      ],
+      "ru": [
+        "Веб-маска",
+        "Веб-обои"
+      ],
+      "tr": [
+        "Web Maskesi",
+        "Web Duvar Kağıdı"
+      ],
+      "zh-Hans": [
+        "网页遮罩",
+        "网页壁纸",
+        "桌面悬浮窗",
+        "网页悬浮"
+      ],
+      "zh-Hant": [
+        "網頁遮罩",
+        "網頁桌布",
+        "桌面懸浮窗"
+      ]
+    },
+    "useCases": [
+      {
+        "id": "primary-use",
+        "title": "@productStrings.display-name"
+      }
+    ],
+    "goalCategories": [
+      "display"
+    ],
+    "relatedPluginIDs": [],
+    "alternativePluginIDs": []
+  },
+  "requirements": {
+    "minimumMacOSVersion": "14.0",
+    "architectures": [
+      "arm64",
+      "x86_64"
+    ],
+    "hardware": [],
+    "applications": [],
+    "executables": [],
+    "permissionIDs": [],
+    "setupComplexity": "simple",
+    "requiresRelaunch": false
+  },
+  "privacy": {
+    "dataObserved": [
+      "display-state",
+      "user-selected-web-content"
+    ],
+    "dataPersisted": [
+      "plugin-configuration"
+    ],
+    "retention": {
+      "policy": "user-controlled"
+    },
+    "networkUse": "optional",
+    "networkDomains": [],
+    "allowsUserConfiguredDomains": true,
+    "telemetry": "none",
+    "processesSensitiveUserContent": false,
+    "diagnosticExportsContainUserData": false
+  },
+  "preferencesBackup": {
+    "status": "localOnly",
+    "exclusions": []
+  },
+  "setup": {
+    "steps": [],
+    "optionalSurfaces": []
+  },
+  "relationships": {
+    "relatedPluginIDs": [],
+    "includedPackIDs": [],
+    "suggestedRecipeIDs": [],
+    "supersedesPluginIDs": []
+  },
+  "actions": {
+    "providers": [
+      {
+        "id": "web-mask",
+        "kind": "static",
+        "staticActions": [
+          {
+            "id": "toggle",
+            "title": "@productStrings.action.toggle.title",
+            "description": "@productStrings.action.toggle.description",
+            "keywords": [
+              "网页遮罩",
+              "在桌面层显示本地或远程网页内容，可拖动、可排序",
+              "web",
+              "mask",
+              "toggle"
+            ],
+            "systemImage": "rectangle.on.rectangle",
+            "parameters": [],
+            "permissionIDs": [],
+            "risk": "safe",
+            "surfaces": [
+              "unified-search",
+              "global-shortcut",
+              "run-link",
+              "workflow",
+              "automatic-rule",
+              "action-grid",
+              "trackpad-gesture",
+              "app-intent",
+              "manual"
+            ],
+            "automaticEligible": true,
+            "externalInvocation": "allowed"
+          },
+          {
+            "id": "set-enabled",
+            "title": "@productStrings.action.set-enabled.title",
+            "description": "@productStrings.action.set-enabled.description",
+            "keywords": [
+              "网页遮罩",
+              "在桌面层显示本地或远程网页内容，可拖动、可排序",
+              "web",
+              "mask",
+              "set",
+              "enabled"
+            ],
+            "systemImage": "rectangle.on.rectangle",
+            "parameters": [
+              {
+                "id": "enabled",
+                "kind": "boolean",
+                "isRequired": true,
+                "portability": "portable"
+              }
+            ],
+            "parameterSummary": "@productStrings.action.set-enabled.parameter-summary",
+            "permissionIDs": [],
+            "risk": "safe",
+            "surfaces": [
+              "unified-search",
+              "global-shortcut",
+              "run-link",
+              "workflow",
+              "automatic-rule",
+              "action-grid",
+              "trackpad-gesture",
+              "app-intent",
+              "manual"
+            ],
+            "automaticEligible": true,
+            "externalInvocation": "allowed"
+          }
+        ],
+        "dynamicTemplates": []
+      }
+    ]
+  }
+}
