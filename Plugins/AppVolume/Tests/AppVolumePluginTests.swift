@@ -7,6 +7,27 @@ import MacToolsPluginKit
 @MainActor
 final class AppVolumePluginTests: XCTestCase {
 
+    func testVoiceVolumeUsesActiveTargetAndRejectsStalePlayback() async throws {
+        let monitor = AppVolumeMonitorMock()
+        let router = AppVolumeRouterMock(accessResult: true)
+        let plugin = makePlugin(monitor: monitor, router: router)
+        plugin.activate(context: PluginRuntimeContext(pluginID: "app-volume"))
+        monitor.send(snapshot(applications: [application(id: "app", name: "Music", objectID: 51)]))
+        let action = try XCTUnwrap(plugin.voiceParameterizedActionIDs.first)
+        let reference = ActionReference(key: .init(providerID: "app-volume", actionID: action),
+                                        parameters: try ActionParameterSet(["application": .string("app"), "volume": .double(0.3)]))
+        let result = try await plugin.beginAction(.init(reference: reference, source: .test, mode: .foreground)).result()
+        XCTAssertEqual(result, .succeeded())
+        XCTAssertEqual(router.lastTargets.first?.gain, 0.3)
+        XCTAssertTrue(try XCTUnwrap(plugin.voiceQueries.first).includesPrivateContent)
+        let json = try await plugin.readVoiceQuery(id: "audio-apps")
+        let state = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        let apps = state?["applications"] as? [[String: Any]]
+        XCTAssertEqual(apps?.first?["percent"] as? Double, 30)
+        monitor.send(snapshot(applications: []))
+        XCTAssertFalse(plugin.actionAvailability(for: reference).isAvailable)
+    }
+
     func testChangingSliderRequestsAccessAndRoutesTarget() async throws {
         let monitor = AppVolumeMonitorMock()
         let router = AppVolumeRouterMock(accessResult: true)

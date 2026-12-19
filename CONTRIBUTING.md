@@ -176,6 +176,8 @@ Plugin release preparation regenerates website plugin data after version bumps a
 
 For an agent-assisted readiness review, use the repository skill [`mactools-release-preflight`](.agents/skills/mactools-release-preflight/SKILL.md). It consolidates pending changelog fragments and reports PluginKit compatibility, old/new app and plugin behavior, release scope, and remaining prerequisites; other changes and release execution require separate user instructions.
 
+For [Voice Assistant state queries](docs/plugins/voice-control-coverage.md), declare private data and provide a localized approval prompt. Keep queries bounded and distinguish current readings, cached samples and configured targets. Verify typed writes against the same live targets as panel actions.
+
 The Voice Assistant bundle builds its pinned Cua SDK with the official Rust 1.97.1 toolchain. Install it with `rustup toolchain install 1.97.1 --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin`. The build caches the universal native library under `build/Dependencies/CuaDriver/`; it never installs a Cua app, CLI, or daemon. Native inspection supports a bounded toolbar scope; preserve approved-window ownership, explicit completeness and unverified-result handling when changing it.
 
 Voice Assistant confirmation requests use the optional `PluginVoiceConfirmationPresenting` companion. `allowsDirectControl` stays false for setup changes that require an individual local button decision. Only local settings can grant Direct control; it is not a portable preference.

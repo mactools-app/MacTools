@@ -58,7 +58,7 @@
     "discovery.low-battery-notifications": "@localizable.settings.notification.title"
   },
   "version": "2.2.1",
-  "minHostVersion": "2.0.1",
+  "minHostVersion": "2.2.0",
   "pluginKitVersion": 7,
   "bundleRelativePath": "DeviceBattery.bundle",
   "factoryClass": "DeviceBatteryPlugin.DeviceBatteryPluginFactory",

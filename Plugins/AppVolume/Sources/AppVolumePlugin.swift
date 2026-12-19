@@ -178,7 +178,7 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.setVolume),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "volume", "audio", "mute"],
+                keywords: [metadata.title, metadata.defaultDescription, "volume", "audio", "mute", "Use an application from audio-apps and volume from 0 to 1 (30% = 0.3)."],
                 systemImage: metadata.iconName,
                 parameters: [
                     ActionParameterDefinition(
@@ -896,5 +896,35 @@ extension AppVolumePlugin: PluginPortablePreferencesProviding, PluginPortablePre
         }
         onStateChange?()
         return true
+    }
+}
+
+@MainActor
+extension AppVolumePlugin: PluginVoiceQueryProviding, PluginVoiceParameterizedActionProviding {
+    var voiceParameterizedActionIDs: Set<String> { [ActionID.setVolume] }
+
+    var voiceQueries: [PluginVoiceQuery] {
+        [.init(id: "audio-apps", title: metadata.title,
+               description: "Active audio applications and configured playback gain. Use application from this list and volume as a fraction from 0 to 1. Skip pending samples.",
+               includesPrivateContent: true,
+               confirmation: .init(
+                   title: metadata.title,
+                   message: localization.string("voice.share.message", defaultValue: "将正在播放音频的应用名称和音量发送至 OpenAI？"),
+                   confirmButtonTitle: localization.string("voice.share.button", defaultValue: "允许")
+               ))]
+    }
+
+    func readVoiceQuery(id: String) async throws -> String {
+        guard id == "audio-apps" else { throw CocoaError(.featureUnsupported) }
+        guard isActive, router.isSupported else { throw CocoaError(.featureUnsupported) }
+        let levels = playbackVolumes
+        let apps = snapshot.applications.prefix(50).map { app -> [String: Any] in
+            ["application": app.id, "name": String(app.displayName.prefix(100)),
+             "percent": (levels[app.id] ?? 1) * 100,
+             "pending": pendingPanelVolumes[app.id] != nil || canonicalRoutingVolumes?[app.id] != nil]
+        }
+        let value: [String: Any] = ["applications": apps, "truncated": snapshot.applications.count > apps.count]
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
     }
 }

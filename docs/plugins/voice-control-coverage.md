@@ -6,33 +6,35 @@ The main Voice Assistant settings page includes **Automatically allow newly inst
 
 The Voice Assistant entry exposes two fixed voice commands for this setting. Disabling automatic access applies directly; enabling requires confirmation in the app. Changes never expand an already active conversation's grant. The host's Applications entry can also be allowed or excluded independently of other plugins.
 
-This version adds fresh state queries for display brightness, system metrics, power, appearance, Keep Awake, Night Shift, and system mute. Brightness uses the same canonical controller write as native controls and validates the display generation before dispatch. Readback distinguishes Apple-native/DDC measurements from software dimming, missing observations, and pending writes. Voice excludes cursor-scoped increment shortcuts and uses the discovered display with an absolute percentage.
+Brightness uses the same canonical controller write as native controls and validates the display generation before dispatch. Readback distinguishes Apple-native/DDC measurements from software dimming, missing observations, and pending writes. Voice excludes cursor-scoped increment shortcuts and uses the discovered display with an absolute percentage.
 
-Every enabled feature also has a setup/review entry through the host. Opening that entry does not complete its operation; plugins without a dedicated settings page may open Marketplace. Features requiring pickers, editors, or native approvals keep those flows. Clipboard history, calendar contents, file contents, credentials, process names, and network addresses are not included in the new device-state queries. Adding private-content queries requires provider declarations and native approval.
+Every enabled feature also has a setup/review entry through the host. Opening that entry does not complete its operation; plugins without a dedicated settings page may open Marketplace. Features requiring pickers, editors, or native approvals keep those flows. Clipboard history, calendar contents, file contents, credentials and network addresses are not included in the new device-state queries. Quota windows, device names, audio applications and top CPU processes use separate private queries. They follow the selected control mode. The general metrics query excludes process names.
 
-| Plugin | Static commands | Saved/dynamic commands | Fresh voice state |
+Use the audio application list to identify an active target before setting its volume. App gain uses a fraction between 0 and 1. System output and battery charge limits use percentages. Read the result again after changes. Pending gain, an old sample or a configured battery target cannot establish the actual hardware state. Mac Settings accepts only directly verified, reversible, non-sensitive switches through its typed voice action. Delegated controls use the owning plugin's grant.
+
+| Plugin | Static commands | Saved/dynamic commands | Voice state |
 | --- | ---: | --- | --- |
 | AI Assistant | 3 | — | — |
-| AI Usage | — | — | — |
+| AI Usage | — | — | Cached usage windows, reset times and freshness |
 | Action Grid | 1 | — | — |
 | Activity Stats | 2 | — | — |
 | App Hotkeys | — | Yes | — |
-| App Volume | — | Yes | — |
+| App Volume | — | Yes | Active apps, configured gain and pending changes |
 | Dark Mode | 3 | — | Appearance policy and current theme |
 | Apple Shortcuts | — | Yes | — |
 | Auto-hide Dock | 2 | — | — |
 | Auto-hide Menu Bar | 3 | — | — |
 | Auto Input | 2 | Yes | — |
-| Battery Charge Limit | 4 | Yes | — |
+| Battery Charge Limit | 4 | Yes | Configured mode, limit, helper and battery level |
 | Calendar | — | — | — |
 | Clear Clipboard | 1 | — | — |
 | Clipboard | 9 | — | — |
 | Cloudflare R2 Upload | 1 | — | — |
 | Apple Container Status | — | — | — |
-| Device Battery | — | — | — |
+| Device Battery | — | — | Accessory levels, connection and sample times |
 | Disk Cleanup | 1 | — | — |
 | Display Brightness | 5 | — | Display list and fresh brightness readback |
-| Display Resolution | — | Yes | — |
+| Display Resolution | — | Yes | Current and offered modes by display |
 | Display Sleep | 1 | — | — |
 | True Tone | 2 | — | — |
 | Display Volume | 2 | — | — |
@@ -41,7 +43,7 @@ Every enabled feature also has a setup/review entry through the host. Opening th
 | Duo Status | — | — | — |
 | Eject Disks | 1 | — | — |
 | Empty Trash | 1 | — | — |
-| Fan Control | — | Yes | — |
+| Fan Control | — | Yes | RPM, selected preset and CPU temperature |
 | Fix Damaged Apps | 1 | — | — |
 | Hide Notch | 2 | — | — |
 | Homebrew Manager | 4 | — | — |
@@ -52,7 +54,7 @@ Every enabled feature also has a setup/review entry through the host. Opening th
 | Launch Items | — | Yes | — |
 | Launchpad | 1 | — | — |
 | Lock Screen | 1 | — | — |
-| Mac Settings | 8 | — | — |
+| Mac Settings | 8 | — | Supported switches and readable values |
 | Hide Menu Bar Icons | 1 | — | — |
 | Microphone Mute | 2 | — | — |
 | Middle Click | 1 | — | — |
@@ -70,10 +72,10 @@ Every enabled feature also has a setup/review entry through the host. Opening th
 | Stage Manager | 2 | — | — |
 | Storage Explorer | — | — | — |
 | System Data | — | — | — |
-| System Mute | 3 | — | Default output mute, with unavailable readback distinguished |
+| System Mute | 3 | — | Default output mute and volume when available |
 | Power Actions | 4 | — | — |
 | System Soft Restart | 1 | — | — |
-| System Status | 1 | — | CPU, memory, disk space, battery |
+| System Status | 1 | — | CPU, temperature, memory, disk space, battery and optional top processes |
 | Trackpad Gestures | — | — | — |
 | Trackpad Scale | — | — | — |
 | Translator | 2 | — | — |

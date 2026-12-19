@@ -13,12 +13,19 @@ final class SystemMutePluginTests: XCTestCase {
         controller.observationAvailable = false
         do { _ = try await plugin.readVoiceQuery(id: "system-output-state"); XCTFail("Unavailable must not be reported as unmuted") }
         catch {}
+        controller.observedVolume = 34.5
+        let result = try await plugin.readVoiceQuery(id: "system-output-state")
+        let volumeOnly = try JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any]
+        XCTAssertEqual(volumeOnly?["volumePercent"] as? Double, 34.5)
+        XCTAssertNil(volumeOnly?["muted"])
     }
 
     private final class MockController: SystemAudioControlling {
         var muteState: Bool
         var observationAvailable = true
         var setMuteResult: Bool
+        var observedVolume: Double?
+        func observedVolumePercent() -> Double? { observedVolume }
         var volumeWrites: [Double] = []
         var volumeResult: Result<Double, SystemOutputVolumeError>?
 

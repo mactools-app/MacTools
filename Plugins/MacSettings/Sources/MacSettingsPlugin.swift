@@ -852,3 +852,54 @@ final class MacSettingsPlugin:
         }
     }
 }
+
+@MainActor
+extension MacSettingsPlugin: PluginVoiceQueryProviding, PluginVoiceParameterizedActionProviding {
+    var voiceParameterizedActionIDs: Set<String> { [ActionID.setBoolean] }
+
+    var voiceQueries: [PluginVoiceQuery] {
+        [.init(id: "setting-toggles", title: metadata.title,
+               description: "List supported Mac Settings switches with setting-id, name and current boolean value when readable. Use only listed IDs for set-boolean and check the value again.")]
+    }
+
+    func readVoiceQuery(id: String) async throws -> String {
+        guard id == "setting-toggles" else { throw CocoaError(.featureUnsupported) }
+        var value: [[String: Any]] = []
+        for record in controller.catalog.records where supportsVoiceToggle(record) {
+            try Task.checkCancellation()
+            await controller.refresh(record)
+            var row: [String: Any] = [
+                "setting-id": record.id.rawValue, "name": record.definition.title
+            ]
+            if let state = controller.rowStates[record.id], state.errorMessage == nil,
+               !state.isApplying, !state.isLoading, isControllable(state.availability),
+               case let .boolean(enabled) = state.value {
+                row["enabled"] = enabled
+            }
+            value.append(row)
+        }
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+extension MacSettingsPlugin: PluginActionExposureProviding {
+    // Delegated settings must go through their own plugin's grant. Do not use
+    // Mac Settings to bypass an exclusion, a guided flow or a restart decision.
+    private func supportsVoiceToggle(_ record: SystemSettingRecord) -> Bool {
+        let definition = record.definition
+        guard case .boolean = definition.schema else { return false }
+        return definition.executionClass == .directVerified && !definition.isSensitive
+            && definition.verificationAvailable && definition.canRollback
+    }
+
+    func exposurePolicy(for reference: ActionReference, on surface: ActionExposureSurface) -> ActionExposurePolicy {
+        guard surface.rawValue == "voice-control", reference.key.actionID == ActionID.setBoolean else {
+            return .automatic
+        }
+        guard let id = stringParameter(ActionID.settingID, in: reference),
+              let record = controller.catalog[SystemSettingID(rawValue: id)],
+              supportsVoiceToggle(record) else { return .excluded }
+        return .automatic
+    }
+}

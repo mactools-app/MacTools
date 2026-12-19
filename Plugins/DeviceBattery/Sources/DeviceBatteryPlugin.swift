@@ -448,3 +448,31 @@ extension DeviceBatteryPlugin: PluginPortablePreferencesProviding, PluginPortabl
         return true
     }
 }
+
+@MainActor
+extension DeviceBatteryPlugin: PluginVoiceQueryProviding {
+    var voiceQueries: [PluginVoiceQuery] {
+        [.init(id: "accessories", title: metadata.title,
+               description: "Last reported device battery percentages and sample times. Missing values or dates are unknown. Do not assume a disconnected device is current.",
+               includesPrivateContent: true,
+               confirmation: .init(
+                   title: metadata.title,
+                   message: localization.string("voice.share.message", defaultValue: "将设备名称和电量发送至 OpenAI？"),
+                   confirmButtonTitle: localization.string("voice.share.button", defaultValue: "允许")
+               ))]
+    }
+
+    func readVoiceQuery(id: String) async throws -> String {
+        guard id == "accessories" else { throw CocoaError(.featureUnsupported) }
+        let snapshot = viewModel.snapshot
+        let items = snapshot.visibleItems.prefix(40).map { item -> [String: Any] in
+            var row: [String: Any] = ["name": String(item.name.prefix(80)), "connected": item.isConnected]
+            row["percent"] = item.level
+            row["updatedAt"] = item.lastUpdated?.ISO8601Format()
+            return row
+        }
+        let value: [String: Any] = ["devices": items, "truncated": snapshot.visibleItems.count > items.count]
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+}
