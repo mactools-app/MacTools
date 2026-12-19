@@ -274,11 +274,17 @@ final class WorkflowRunner {
             }
 
             let stepMode = executionMode(for: reference, requestedMode: mode)
-            let outcome = await executor.execute(ActionInvocation(
+            let invocation = ActionInvocation(
                 reference: reference,
                 source: actionExecutionSource(for: source),
                 mode: stepMode
-            ))
+            )
+            let outcome: ActionExecutionOutcome
+            if let admission = WorkflowExecutionContext.voiceAdmission {
+                outcome = await admission.execute(invocation, executor: executor)
+            } else {
+                outcome = await executor.execute(invocation)
+            }
             let result = stepResult(
                 for: originalStep,
                 startedAt: stepStart,

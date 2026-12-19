@@ -4,6 +4,12 @@ Voice Assistant combines existing plugin actions with general computer tools. A 
 
 Enable Computer interaction and Allow reading app content in Voice Assistant settings. The latter remains device-local setup consent. The selected control mode admits ordinary UI steps in its listed running applications for at most five minutes and forty input steps. Reads include those apps' visible windows and app-wide native menus. In Ask first mode, a button confirmation names the goal and applications and explains that app commands and data changes are possible. Direct control uses the user's saved local opt-in instead of showing routine cards. Task approval never expands the conversation's plugin grants.
 
+## Saved workflows
+
+Allow **Workflows** in Manage Features to search saved workflow names. Ask to list workflows, explain the steps in a named workflow, open it in Settings, or run it. Names and step titles can appear in the conversation. Excluding Workflows hides this provider. Voice cannot create or edit workflows through these commands.
+
+Running requires a unique name, an enabled workflow and accessible catalog actions, including nested steps. Voice checks up to 64 expanded steps and uses the normal nesting limit. Disabled, excluded or unsupported actions can prevent a run. Each step keeps its normal permission checks. Denying a step stops the run even when the workflow normally continues on error. Earlier steps may have taken effect. Review run history before repeating a partial run.
+
 ## Tool protocol
 
 These canonical actions use the existing discovered-capability bridge and host executor.

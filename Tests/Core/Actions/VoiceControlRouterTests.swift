@@ -5,6 +5,66 @@ import XCTest
 
 @MainActor
 final class VoiceControlRouterTests: XCTestCase {
+    func testSavedWorkflowDiscoveryAndExecutionRespectNestedApprovalsAndScope() async throws {
+        let suite = "VoiceWorkflows.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = Fixture()
+        fixture.plugin.confirmAction = true
+        fixture.register()
+        let executor = ActionExecutor(registry: fixture.registry)
+        let controller = AutomationController(store: WorkflowStore(userDefaults: defaults),
+                                              registry: fixture.registry, executor: executor)
+        let child = try XCTUnwrap(controller.createWorkflow())
+        controller.renameWorkflow(id: child.id, name: "Child")
+        controller.addStep(workflowID: child.id, reference: fixture.plugin.actionCatalogEntries[0].reference)
+        fixture.register(extra: [controller.actionRegistration()])
+        let root = try XCTUnwrap(controller.createWorkflow())
+        controller.renameWorkflow(id: root.id, name: "Morning")
+        controller.addStep(workflowID: root.id, reference: child.actionReference)
+        let first = try XCTUnwrap(controller.workflows.first { $0.id == root.id }?.steps.first)
+        controller.updateStep(workflowID: root.id, stepID: first.id, label: "private notes", delaySeconds: 0, errorPolicy: .continueRunning)
+        controller.addStep(workflowID: root.id, reference: fixture.plugin.actionCatalogEntries[0].reference)
+        fixture.register(extra: [controller.actionRegistration()])
+        var opened: UUID?
+        let catalog = VoiceWorkflowCatalog(registry: fixture.registry, workflows: { controller.workflows },
+                                           open: { opened = $0; return true })
+        let router = VoiceControlRouter(registry: fixture.registry, executor: executor, confirmation: fixture.confirmation,
+            plugins: { [fixture.plugin, fixture.owner] }, openFeature: { _ in },
+            applications: fixture.applications, workflowCatalog: catalog)
+        let context = router.context(owner: "voice-control")
+        let excluded = try XCTUnwrap(context.beginSession(excludingPluginIDs: ["fixture"]))
+        let restricted = await context.request(.search("Morning"), sessionID: excluded)
+        XCTAssertFalse(restricted.capabilities.contains { $0.kind == .action })
+        let session = try XCTUnwrap(context.beginSession())
+        let reply = await context.request(.search("Morning"), sessionID: session)
+        let inspect = try XCTUnwrap(reply.capabilities.first { $0.kind == .query })
+        let view = try XCTUnwrap(reply.capabilities.first { $0.kind == .feature })
+        let run = try XCTUnwrap(reply.capabilities.first { $0.kind == .action })
+        let summary = await context.request(.perform(capabilityID: inspect.id, parameters: .empty), sessionID: session)
+        XCTAssertTrue(summary.payload?.contains("Change fixture") == true)
+        XCTAssertFalse(summary.payload?.contains("private notes") == true)
+        _ = await context.request(.perform(capabilityID: view.id, parameters: .empty), sessionID: session)
+        XCTAssertEqual(opened, root.id)
+        XCTAssertEqual(fixture.plugin.executions, 0)
+        let request = PluginVoiceRequest.perform(capabilityID: run.id, parameters: .empty)
+        fixture.confirmation.operation = { false }
+        let denied = await context.request(request, sessionID: session)
+        XCTAssertEqual(denied.status, "cancelled")
+        XCTAssertEqual(fixture.confirmation.requests, 1)
+        XCTAssertEqual(fixture.plugin.executions, 0)
+        fixture.confirmation.operation = { true }
+        let success = await context.request(request, sessionID: session)
+        XCTAssertEqual(success.status, "ok")
+        XCTAssertEqual(fixture.plugin.executions, 2)
+        fixture.confirmation.operation = { controller.renameWorkflow(id: child.id, name: "Edited"); return true }
+        let interrupted = await context.request(request, sessionID: session)
+        XCTAssertEqual(interrupted.status, "cancelled")
+        XCTAssertEqual(fixture.plugin.executions, 2)
+        let stale = await context.request(request, sessionID: session)
+        XCTAssertEqual(stale.status, "staleCapability")
+    }
+
     func testInterfaceActionsAreDistinctAndCannotReportAnOperationCompleted() async throws {
         let fixture = Fixture()
         fixture.plugin.interfaceOnly = true; fixture.register()
@@ -433,12 +493,12 @@ private final class Fixture {
         confirmation: confirmation, plugins: { [unowned self] in [plugin, owner] }, openFeature: { _ in },
         applications: applications, now: { [unowned self] in now })
     init(owner: VoiceFixturePlugin? = nil) { self.owner = owner ?? VoiceFixturePlugin(id: "voice-control"); register() }
-    func register() {
+    func register(extra: [ActionProviderRegistration] = []) {
         registry.synchronize([plugin, owner].map { provider in .init(providerID: provider.metadata.id, identity: ObjectIdentifier(provider),
             definitions: provider.actionDefinitions, catalogEntries: provider.actionCatalogEntries,
             availability: { _ in provider.unavailableReason.map { .unavailable($0) } ?? .available }, exposurePolicy: { _, _ in provider.excluded ? .excluded : .automatic }, begin: { invocation in
                 .success(ActionExecutionHandle { provider.executions += 1; return .succeeded() })
-            }) })
+            }) } + extra)
     }
 }
 

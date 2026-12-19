@@ -290,5 +290,6 @@ struct WorkflowExecutionHandle {
 }
 
 enum WorkflowExecutionContext {
+    @TaskLocal static var voiceAdmission: VoiceWorkflowAdmission?
     @TaskLocal static var workflowStack: [UUID] = []
 }

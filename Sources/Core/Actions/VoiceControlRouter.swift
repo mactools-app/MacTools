@@ -15,6 +15,7 @@ final class VoiceControlRouter {
     private struct Binding {
         enum Operation {
             case application(VoiceApplicationTarget)
+            case workflow(VoiceWorkflowTarget)
             case action(ActionReference, ActionDefinition, parameterized: Bool)
             case query(PluginVoiceQuery)
             case feature
@@ -29,6 +30,7 @@ final class VoiceControlRouter {
     private let plugins: () -> [any MacToolsPlugin]
     private let openFeature: (String) -> Void
     private let applications: any VoiceApplicationControlling
+    private let workflowCatalog: VoiceWorkflowCatalog?
     private let now: () -> ContinuousClock.Instant
     // A colon cannot occur in an installable plugin ID, so this host entry cannot collide.
     static let applicationProviderID = "host:applications"
@@ -53,10 +55,12 @@ final class VoiceControlRouter {
          confirmation: any ActionConfirmationRequesting,
          plugins: @escaping () -> [any MacToolsPlugin], openFeature: @escaping (String) -> Void,
          applications: (any VoiceApplicationControlling)? = nil,
+         workflowCatalog: VoiceWorkflowCatalog? = nil,
          now: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.registry = registry; self.executor = executor; self.confirmation = confirmation
         self.plugins = plugins; self.openFeature = openFeature
         self.applications = applications ?? SystemVoiceApplicationController()
+        self.workflowCatalog = workflowCatalog
         self.now = now
     }
 
@@ -72,7 +76,7 @@ final class VoiceControlRouter {
             }.map {
                 PluginVoiceProvider(id: $0.metadata.id, title: $0.metadata.title)
             } + [.init(id: Self.applicationProviderID,
-                       title: AppL10n.feature("voice.applications.title", defaultValue: "应用"))]
+                       title: AppL10n.feature("voice.applications.title", defaultValue: "应用"))] + (self.workflowCatalog.map { [$0.provider] } ?? [])
         }, begin: { [weak self] excluded in
             guard let self, owner == "voice-control", let identity,
                   self.contexts[owner] == contextID,
@@ -81,7 +85,8 @@ final class VoiceControlRouter {
             let id = UUID()
             let allowed = Set(self.plugins().filter {
                 $0.metadata.id != owner || self.hasSelfActions($0)
-            }.map(\.metadata.id)).union([Self.applicationProviderID]).subtracting(excluded)
+            }.map(\.metadata.id)).union([Self.applicationProviderID])
+                .union(self.workflowCatalog.map { [$0.provider.id] } ?? []).subtracting(excluded)
             self.grants[id] = Grant(owner: owner, ownerIdentity: identity, contextID: contextID, allowedPluginIDs: allowed,
                                     expires: self.now().advanced(by: .seconds(600)))
             return id
@@ -160,6 +165,16 @@ final class VoiceControlRouter {
         case let .search(query): return await discover(query, sessionID: sessionID)
         case let .perform(id, parameters):
             guard let binding = grants[sessionID]?.issued[id] else { return .init(status: "staleCapability") }
+            if case let .workflow(target) = binding.operation {
+                guard parameters.entries.isEmpty else { return .init(status: "invalidParameters") }
+                guard let workflowCatalog, let grant = grants[sessionID],
+                      binding.identity == ObjectIdentifier(workflowCatalog),
+                      grant.allowedPluginIDs.contains(workflowCatalog.provider.id) else { return .init(status: "unavailable") }
+                let reply = await workflowCatalog.perform(target, allowed: grant.allowedPluginIDs.subtracting([grant.owner]),
+                    executor: executor, confirmation: confirmationService(sessionID: sessionID),
+                    valid: { [weak self] in self?.valid(sessionID) == true })
+                return valid(sessionID) ? reply : .init(status: "sessionEnded")
+            }
             if case let .application(target) = binding.operation {
                 guard parameters.entries.isEmpty else { return .init(status: "invalidParameters") }
                 guard binding.pluginID == Self.applicationProviderID,
@@ -179,7 +194,7 @@ final class VoiceControlRouter {
             guard let plugin = plugins().first(where: { $0.metadata.id == binding.pluginID }),
                   ObjectIdentifier(plugin) == binding.identity else { return .init(status: "staleCapability") }
             switch binding.operation {
-            case .application: return .init(status: "unavailable")
+            case .application, .workflow: return .init(status: "unavailable")
             case let .action(reference, expected, parameterized):
                 if binding.pluginID == grants[sessionID]?.owner {
                     guard allowsSelfAction(plugin, id: reference.key.actionID, parameterized: parameterized) else {
@@ -323,6 +338,12 @@ final class VoiceControlRouter {
                     add(plugin, kind: .query, title: query.title, description: query.description,
                         confirm: query.includesPrivateContent || query.confirmation != nil, operation: .query(query))
                 }
+            }
+        }
+        if let workflowCatalog, grant.allowedPluginIDs.contains(workflowCatalog.provider.id) {
+            workflowCatalog.discover(terms: terms, allowed: grant.allowedPluginIDs.subtracting([grant.owner])) { item, target, score in
+                candidates.append((item, Binding(pluginID: workflowCatalog.provider.id,
+                    identity: ObjectIdentifier(workflowCatalog), operation: .workflow(target)), score))
             }
         }
         if !terms.isEmpty, grant.allowedPluginIDs.contains(Self.applicationProviderID) {
