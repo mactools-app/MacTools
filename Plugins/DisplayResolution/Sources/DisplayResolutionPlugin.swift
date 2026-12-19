@@ -581,3 +581,33 @@ private struct PanelDisplay {
 private struct DisplayResolutionSnapshot {
     let displays: [PanelDisplay]
 }
+
+@MainActor
+extension DisplayResolutionPlugin: PluginVoiceQueryProviding {
+    var voiceQueries: [PluginVoiceQuery] {
+        [.init(id: "resolution-state", title: metadata.title,
+               description: "Current resolution and offered screen modes per display. Rediscover a matching published action to switch and recheck the result.")]
+    }
+
+    func readVoiceQuery(id: String) async throws -> String {
+        guard id == "resolution-state" else { throw CocoaError(.featureUnsupported) }
+        refreshSnapshot()
+        let value = snapshot.displays.prefix(12).map { entry -> [String: Any] in
+            let current = entry.allModes.first(where: \.isCurrent)
+            let modes = entry.modes.prefix(48).map { String(Self.optionTitle(for: $0, localization: localization).prefix(50)) }
+            var result: [String: Any] = [
+                "display": String(entry.display.name.prefix(120)), "modes": modes,
+                "truncated": modes.count < entry.modes.count
+            ]
+            if let current {
+                result["current"] = Self.optionTitle(for: current, localization: localization)
+                result["pixelWidth"] = current.pixelWidth
+                result["pixelHeight"] = current.pixelHeight
+                result["refreshRateHz"] = current.refreshRate
+            }
+            return result
+        }
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+}

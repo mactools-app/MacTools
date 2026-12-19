@@ -106,8 +106,9 @@ final class MacSettingsPluginTests: XCTestCase {
     func testParameterizedBooleanActionUsesSameVerifiedAdapterPath() async throws {
         let adapter = DeterministicSystemSettingAdapter(value: .boolean(false))
         let record = makeTestRecord(id: "toggle", title: "Toggle", adapter: adapter)
+        let delegated = makeTestRecord(id: "other", title: "Other", executionClass: .existingPluginProvider, adapter: adapter)
         let controller = MacSettingsController(
-            catalog: makeTestCatalog([record]),
+            catalog: makeTestCatalog([record, delegated]),
             storage: MacSettingsTestStorage(),
             historyStore: InMemorySystemSettingChangeHistoryStore(),
             profileStore: InMemorySystemSettingsProfileStore()
@@ -121,6 +122,12 @@ final class MacSettingsPluginTests: XCTestCase {
             ])
         )
         XCTAssertEqual(plugin.actionAvailability(for: reference), .available)
+        let surface = ActionExposureSurface(rawValue: "voice-control")
+        XCTAssertEqual(plugin.exposurePolicy(for: reference, on: surface), .automatic)
+        let indirect = ActionReference(key: reference.key, parameters: try ActionParameterSet([
+            "setting-id": .string("other"), "enabled": .boolean(true)
+        ]))
+        XCTAssertEqual(plugin.exposurePolicy(for: indirect, on: surface), .excluded)
 
         let result = try plugin.beginAction(.init(
             reference: reference,
