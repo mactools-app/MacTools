@@ -453,7 +453,7 @@ extension DeviceBatteryPlugin: PluginPortablePreferencesProviding, PluginPortabl
 extension DeviceBatteryPlugin: PluginVoiceQueryProviding {
     var voiceQueries: [PluginVoiceQuery] {
         [.init(id: "accessories", title: metadata.title,
-               description: "Last reported device battery percentages and sample times. Missing values or dates are unknown. Do not assume a disconnected device is current.",
+               description: "Last observed battery and connection, with sample times. Only noDevices indicates a completed empty scan. When sampling is paused, data is historical.",
                includesPrivateContent: true,
                confirmation: .init(
                    title: metadata.title,
@@ -464,14 +464,30 @@ extension DeviceBatteryPlugin: PluginVoiceQueryProviding {
 
     func readVoiceQuery(id: String) async throws -> String {
         guard id == "accessories" else { throw CocoaError(.featureUnsupported) }
-        let snapshot = viewModel.snapshot
+        return try Self.voiceSample(viewModel.snapshot, sampling: viewModel.isSamplingEnabled)
+    }
+
+    static func voiceSample(_ snapshot: DeviceBatterySnapshot, sampling: Bool) throws -> String {
+        let status = switch snapshot.accessState {
+        case .idle: "unsampled"
+        case .scanning: "scanning"
+        case .ready: "ready"
+        case .noDevices: snapshot.lastUpdated == nil ? "unsampled" : "noDevices"
+        case .permissionDenied: "permissionDenied"
+        case .failed: "failed"
+        }
         let items = snapshot.visibleItems.prefix(40).map { item -> [String: Any] in
-            var row: [String: Any] = ["name": String(item.name.prefix(80)), "connected": item.isConnected]
+            var row: [String: Any] = ["name": String(item.name.prefix(80)), "lastObservedConnected": item.isConnected]
             row["percent"] = item.level
             row["updatedAt"] = item.lastUpdated?.ISO8601Format()
             return row
         }
-        let value: [String: Any] = ["devices": items, "truncated": snapshot.visibleItems.count > items.count]
+        var value: [String: Any] = [
+            "status": status, "sampling": sampling, "devices": items, "truncated": snapshot.items.count > items.count
+        ]
+        value["lastSampleAt"] = snapshot.lastUpdated?.ISO8601Format()
+        value["ageSeconds"] = snapshot.lastUpdated.map { max(0, -$0.timeIntervalSinceNow) }
+        if snapshot.vendorHIDState.isError { value["partial"] = true }
         let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)
     }

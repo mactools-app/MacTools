@@ -25,7 +25,6 @@ final class SystemMutePluginTests: XCTestCase {
         var observationAvailable = true
         var setMuteResult: Bool
         var observedVolume: Double?
-        func observedVolumePercent() -> Double? { observedVolume }
         var volumeWrites: [Double] = []
         var volumeResult: Result<Double, SystemOutputVolumeError>?
 
@@ -39,7 +38,9 @@ final class SystemMutePluginTests: XCTestCase {
             volumeWrites.append(percent)
             return try volumeResult?.get() ?? percent
         }
-        func observedMuteState() -> Bool? { observationAvailable ? muteState : nil }
+        func observedOutputState() -> (muted: Bool?, volumePercent: Double?) {
+            (observationAvailable ? muteState : nil, observedVolume)
+        }
         func setMuteState(_ muted: Bool) -> Bool {
             if setMuteResult {
                 muteState = muted

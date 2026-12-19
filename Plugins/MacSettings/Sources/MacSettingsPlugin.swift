@@ -873,7 +873,9 @@ extension MacSettingsPlugin: PluginVoiceQueryProviding, PluginVoiceParameterized
             ]
             if let state = controller.rowStates[record.id], state.errorMessage == nil,
                !state.isApplying, !state.isLoading, isControllable(state.availability),
-               case let .boolean(enabled) = state.value {
+               case let .boolean(enabled) = state.value,
+               (try? await record.adapter.verify(.boolean(enabled))) == .verified(.boolean(enabled)),
+               controller.rowStates[record.id]?.isApplying == false {
                 row["enabled"] = enabled
             }
             value.append(row)

@@ -21,6 +21,7 @@ final class AIUsageViewModelTests: XCTestCase {
         let windows = try XCTUnwrap(rows.first?["windows"] as? [[String: Any]])
         XCTAssertEqual(try XCTUnwrap(windows.first?["remainingPercent"] as? Double), 66, accuracy: 0.001)
         XCTAssertNotNil(windows.first?["resetsAt"])
+        XCTAssertEqual(windows.compactMap { $0["id"] as? String }, ["session", "weekly"])
         XCTAssertFalse(payload.contains("test-account"))
         XCTAssertFalse(payload.contains("plus"))
         let count = await client.count

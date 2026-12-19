@@ -28,6 +28,38 @@ final class AppVolumePluginTests: XCTestCase {
         XCTAssertFalse(plugin.actionAvailability(for: reference).isAvailable)
     }
 
+    func testPlaybackChangeDuringAuthorizationOrRoutingCannotSaveTheGain() async throws {
+        for duringAuthorization in [true, false] {
+            let monitor = AppVolumeMonitorMock()
+            let router = AppVolumeRouterMock()
+            let storage = AppVolumeStorageMock()
+            let plugin = makePlugin(storage: storage, monitor: monitor, router: router)
+            plugin.activate(context: PluginRuntimeContext(pluginID: "app-volume"))
+            defer { plugin.deactivate(reason: .hostShutdown) }
+            monitor.send(snapshot(applications: [application(id: "app", name: "Music", objectID: 51)]))
+            router.suspendNextAccessRequest = duringAuthorization
+            router.suspendNextApply = !duringAuthorization
+            let reference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+            let task = Task { try await plugin.beginAction(.init(
+                reference: reference, source: .test, mode: .foreground)).result() }
+            for _ in 0..<100 where !router.hasSuspendedAccessRequest && !router.hasSuspendedApply { await Task.yield() }
+            XCTAssertTrue(duringAuthorization ? router.hasSuspendedAccessRequest : router.hasSuspendedApply)
+            let json = try await plugin.readVoiceQuery(id: "audio-apps")
+            let state = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            let apps = state?["applications"] as? [[String: Any]]
+            XCTAssertEqual(apps?.first?["pending"] as? Bool, true)
+            monitor.send(snapshot(applications: duringAuthorization ? [] : [
+                application(id: "app", name: "Music", objectID: 52)
+            ]))
+            router.completeSuspendedAccessRequest(true)
+            router.completeSuspendedApply(.succeeded)
+            let result = try await task.value
+            XCTAssertEqual(result, .cancelled)
+            XCTAssertNil(storage.data(forKey: "applicationVolumes"))
+            XCTAssertTrue(router.lastTargets.isEmpty)
+        }
+    }
+
     func testChangingSliderRequestsAccessAndRoutesTarget() async throws {
         let monitor = AppVolumeMonitorMock()
         let router = AppVolumeRouterMock(accessResult: true)

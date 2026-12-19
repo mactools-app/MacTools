@@ -5,6 +5,22 @@ import MacToolsPluginKit
 @MainActor
 final class FanControlPluginTests: XCTestCase {
 
+    func testVoiceDistinguishesUnavailableFanReadingsFromZeros() async throws {
+        let reader = MockSMCReader()
+        let plugin = makePlugin(reader: reader)
+        do {
+            _ = try await plugin.readVoiceQuery(id: "fan-speed")
+            XCTFail("Missing fan count should be unavailable")
+        } catch let error as CocoaError { XCTAssertEqual(error.code, .featureUnsupported) }
+        reader.snapshot = FanSnapshot(fanCount: 2, fanSpeeds: [0, 0], fanMinSpeeds: [], fanMaxSpeeds: [],
+                                      cpuTemperature: nil, unavailableSpeedIndices: [1])
+        let json = try await plugin.readVoiceQuery(id: "fan-speed")
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let rpm = try XCTUnwrap(state["rpm"] as? [Any])
+        XCTAssertEqual(rpm.first as? Int, 0)
+        XCTAssertTrue(rpm.last is NSNull)
+    }
+
     func testSelectingBuiltInPresetAppliesStrategy() {
         let writer = MockSMCWriter()
         let plugin = makePlugin(writer: writer)

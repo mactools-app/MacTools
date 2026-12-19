@@ -102,6 +102,7 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
     private var lastRouteErrorMessage: String?
     private var canonicalRoutingVolumes: [String: Double]?
     private var canonicalRouteToken: UUID?
+    private var pendingPlayback: (id: String, processes: Set<AudioObjectID>)?
     private var lifecycleGeneration: UInt64 = 0
     private var isActive = false
 
@@ -178,7 +179,7 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.setVolume),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "volume", "audio", "mute", "Use an application from audio-apps and volume from 0 to 1 (30% = 0.3)."],
+                keywords: [metadata.title, metadata.defaultDescription, "volume", "audio", "mute", "Use the active application identifier and volume from 0 to 1 (30% = 0.3)."],
                 systemImage: metadata.iconName,
                 parameters: [
                     ActionParameterDefinition(
@@ -253,6 +254,7 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
         lifecycleGeneration &+= 1
         isActive = false
         canonicalRouteToken = nil
+        pendingPlayback = nil
         canonicalRoutingVolumes = nil
         preservedPlaybackVolumes.removeAll()
         pendingPanelVolumes.removeAll()
@@ -395,6 +397,13 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
                 $0.id == id && Set($0.processObjectIDs) == playback.processObjectIDs
             }
         }
+        // Once playback ends, even a restart with the same bundle ID is a new target.
+        if let target = pendingPlayback, !snapshot.applications.contains(where: {
+            $0.id == target.id && Set($0.processObjectIDs) == target.processes
+        }) {
+            pendingPlayback = nil
+            canonicalRoutingVolumes = nil
+        }
         self.snapshot = snapshot
         rebuildControlApplicationIDs()
         applyCurrentTargets()
@@ -456,7 +465,8 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
 
     private func setVolume(_ gain: Double, for applicationID: String) async -> ActionExecutionResult {
         guard isActive,
-              snapshot.applications.contains(where: { $0.id == applicationID }) else {
+              let application = snapshot.applications.first(where: { $0.id == applicationID }),
+              !application.processObjectIDs.isEmpty else {
             return .failed(message: localization.string(
                 "panel.subtitle.empty",
                 defaultValue: "暂无正在播放音频的应用"
@@ -469,12 +479,14 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
         let operationToken = UUID()
         let operationGeneration = lifecycleGeneration
         canonicalRouteToken = operationToken
+        pendingPlayback = (applicationID, Set(application.processObjectIDs))
         lastRouteErrorMessage = nil
         onStateChange?()
         defer {
             if canonicalRouteToken == operationToken {
                 canonicalRoutingVolumes = nil
                 canonicalRouteToken = nil
+                pendingPlayback = nil
                 onStateChange?()
             }
         }
@@ -523,6 +535,7 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
             }
         }
 
+        guard pendingPlayback != nil, !Task.isCancelled else { return .cancelled }
         let previousVolumes = volumes
         var candidateVolumes = volumes
         candidateVolumes[applicationID] = gain
@@ -538,6 +551,11 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
             token: operationToken,
             generation: operationGeneration
         ) else {
+            return .cancelled
+        }
+        guard pendingPlayback != nil, !Task.isCancelled else {
+            canonicalRoutingVolumes = nil
+            applyCurrentTargets()
             return .cancelled
         }
         switch applyResult {
@@ -905,7 +923,7 @@ extension AppVolumePlugin: PluginVoiceQueryProviding, PluginVoiceParameterizedAc
 
     var voiceQueries: [PluginVoiceQuery] {
         [.init(id: "audio-apps", title: metadata.title,
-               description: "Active audio applications and configured playback gain. Use application from this list and volume as a fraction from 0 to 1. Skip pending samples.",
+               description: "audio-apps: Active audio applications and configured playback gain. Use application from this list and volume as a fraction from 0 to 1. Skip pending samples.",
                includesPrivateContent: true,
                confirmation: .init(
                    title: metadata.title,
@@ -921,7 +939,7 @@ extension AppVolumePlugin: PluginVoiceQueryProviding, PluginVoiceParameterizedAc
         let apps = snapshot.applications.prefix(50).map { app -> [String: Any] in
             ["application": app.id, "name": String(app.displayName.prefix(100)),
              "percent": (levels[app.id] ?? 1) * 100,
-             "pending": pendingPanelVolumes[app.id] != nil || canonicalRoutingVolumes?[app.id] != nil]
+             "pending": pendingPanelVolumes[app.id] != nil || pendingPlayback?.id == app.id]
         }
         let value: [String: Any] = ["applications": apps, "truncated": snapshot.applications.count > apps.count]
         let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])

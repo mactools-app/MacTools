@@ -138,6 +138,14 @@ final class MacSettingsPluginTests: XCTestCase {
         XCTAssertEqual(executionResult, .succeeded())
         XCTAssertEqual(adapter.value, .boolean(true))
         XCTAssertEqual(controller.rowStates[record.id]?.verification, .verified)
+
+        for agrees in [true, false] {
+            adapter.verificationOverride = agrees ? .verified(.boolean(true)) : .mismatch(actual: .boolean(false))
+            let json = try await plugin.readVoiceQuery(id: "setting-toggles")
+            let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+            let row = try XCTUnwrap(rows.first { $0["setting-id"] as? String == "toggle" })
+            XCTAssertEqual(row["enabled"] as? Bool, agrees ? true : nil)
+        }
     }
 
     func testRuntimeReadFailureDisablesActionsAndFeaturePanelControls() async throws {

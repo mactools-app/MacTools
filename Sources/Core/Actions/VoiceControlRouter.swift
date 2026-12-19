@@ -290,7 +290,14 @@ final class VoiceControlRouter {
                 add(plugin, kind: .feature, title: plugin.metadata.title,
                     description: plugin.metadata.defaultDescription, operation: .feature)
             }
+            let typedActions = (plugin as? any PluginVoiceParameterizedActionProviding)?.voiceParameterizedActionIDs ?? []
+            let hasPrivateQuery = (plugin as? any PluginVoiceQueryProviding)?.voiceQueries.contains {
+                $0.includesPrivateContent
+            } == true
             for entry in registry.catalogEntries where entry.reference.key.providerID == pluginID {
+                // A device-local preset title can disclose the very target protected by the query.
+                if hasPrivateQuery, typedActions.contains(entry.reference.key.actionID),
+                   registry.portability(of: entry.reference) != .portable { continue }
                 guard selfActions?.contains(entry.reference.key.actionID) ?? true else { continue }
                 guard let definition = registry.definition(for: entry.reference.key),
                       registry.exposurePolicy(for: entry.reference, on: surface) != .excluded else { continue }

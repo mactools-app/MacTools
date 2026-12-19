@@ -158,7 +158,7 @@ extension AIUsagePlugin: PluginVoiceQueryProviding {
             let state = model.states[provider] ?? AIUsageProviderState()
             guard let snapshot = state.snapshot else { return ["provider": provider.title, "available": false] }
             let windows = snapshot.windows.prefix(12).map { window -> [String: Any] in
-                var result: [String: Any] = ["remainingPercent": window.remainingPercent]
+                var result: [String: Any] = ["id": window.id, "remainingPercent": window.remainingPercent]
                 result["resetsAt"] = window.resetsAt?.ISO8601Format()
                 result["durationSeconds"] = window.duration
                 return result

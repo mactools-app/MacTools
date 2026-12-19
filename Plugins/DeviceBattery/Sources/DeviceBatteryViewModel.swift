@@ -708,6 +708,10 @@ final class DeviceBatteryViewModel: ObservableObject {
         return max(0, interval - referenceDate.timeIntervalSince(lastUpdateDate))
     }
 
+    var isSamplingEnabled: Bool {
+        isStarted && hasSamplingDemand && activityState.allowsBackgroundWork
+    }
+
     private var hasSamplingDemand: Bool {
         isComponentPanelVisible || isLowBatteryMonitoringEnabled
     }
@@ -855,7 +859,7 @@ final class DeviceBatteryViewModel: ObservableObject {
                     || vendorHIDSnapshot.accessState == .waitingForReport
             ))
         if hasPendingInitialRead {
-            return isStarted && hasSamplingDemand && activityState.allowsBackgroundWork ? .scanning : .idle
+            return isSamplingEnabled ? .scanning : .idle
         }
         if vendorHIDSnapshot.accessState == .permissionDenied {
             return .permissionDenied

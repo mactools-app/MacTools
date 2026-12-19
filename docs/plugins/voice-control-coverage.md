@@ -88,9 +88,9 @@ The table lists 137 static commands across 69 plugins. The host determines which
 
 ## Acceptance priorities
 
-Direct commands remain available for Window Layouts, appearance, Keep Awake presets, Night Shift, system mute, and named Apple Shortcuts. Read-only voice questions now cover seven providers.
+Direct commands remain available for Window Layouts, appearance, Keep Awake presets, Night Shift, system mute, and named Apple Shortcuts. Check the state queries in the table above, including quota windows, battery sample freshness and unavailable sensor readings.
 
-System Mute can set the current audio output to any percentage from 0 to 100, including fractional values. App Volume offers fixed presets for individual running apps. Other per-app percentages, custom window geometry, and unsupported parameter combinations require a dedicated adapter.
+System Mute can set the current audio output to any percentage from 0 to 100, including fractional values. For App Volume, ask for 37% on a playing app. Verify that discovery keeps names private, the audio-apps lookup prompts in Ask First and Direct Control follows its saved policy. Check the resulting gain of 0.37. Stop playback during System Audio authorization and confirm the change is cancelled. Custom window geometry still requires a dedicated adapter.
 
 The host's Applications entry opens or activates matching apps from standard application folders and running apps elsewhere. Say “Open Google Chrome,” “Switch to Safari,” or “Open TextEdit”; no hotkey assignment, App Hotkeys entry, or Launchpad installation is required. The host revalidates the selected bundle before opening and uses native activation rather than App Hotkeys' visibility toggle. Multiple matches require clarification. App-specific operations such as creating a browser tab remain separate capabilities.
 

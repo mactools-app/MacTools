@@ -1270,6 +1270,7 @@ extension SystemStatusPlugin: PluginVoiceQueryProviding {
             await sampler.setDemand([.processes])
             let processes = await sampler.collectTopProcesses(limit: 3)
             try Task.checkCancellation()
+            guard !processes.isEmpty else { throw CocoaError(.featureUnsupported) }
             let rows = processes.prefix(3).map { process -> [String: Any] in
                 ["name": String(process.displayName.prefix(100)), "cpuPercent": process.cpuPercent]
             }
