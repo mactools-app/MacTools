@@ -36,6 +36,17 @@ final class RightClickCopyTargetResolverTests: XCTestCase {
         XCTAssertNil(RightClickCopyTargetResolver.selectedItems([], targetedURL: targetedURL))
     }
 
+    func testUnavailableSelectionDoesNotRedirectCreationToParent() throws {
+        let parent = FileManager.default.temporaryDirectory
+        let item = parent.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: item, options: .withoutOverwriting)
+        let target = RightClickTargetResolver.targetDirectory(selectedURLs: [item], targetedURL: parent)
+        try FileManager.default.removeItem(at: item)
+        XCTAssertEqual(target?.path, parent.path)
+        XCTAssertNil(RightClickTargetResolver.targetDirectory(selectedURLs: [item], targetedURL: parent))
+        XCTAssertNil(RightClickCopyTargetResolver.currentDirectory(targetedURL: item))
+    }
+
     func testCurrentDirectoryUsesTargetedDirectoryAsCopyTarget() {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
 
