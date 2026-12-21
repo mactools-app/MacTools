@@ -184,6 +184,8 @@ final class VoiceControlRouterTests: XCTestCase {
         let reply = await context.request(.search(""), sessionID: session)
         let command = try XCTUnwrap(reply.capabilities.first { $0.kind == .action })
         fixture.plugin.unavailableReason = "Fixture requires a narrower observation"
+        let updated = await context.request(.search("fixture"), sessionID: session)
+        XCTAssertTrue(updated.capabilities.contains { $0.description.contains("Fixture requires a narrower observation") })
         let result = await context.request(.perform(capabilityID: command.id, parameters: .empty), sessionID: session)
         XCTAssertEqual(result.status, "unavailable")
         XCTAssertEqual(result.message, fixture.plugin.unavailableReason)
@@ -304,6 +306,46 @@ final class VoiceControlRouterTests: XCTestCase {
         let reused = await context.request(.perform(capabilityID: app.id, parameters: .empty), sessionID: excluded)
         XCTAssertEqual(reused.status, "staleCapability")
         XCTAssertEqual(fixture.applications.opened.count, 1)
+    }
+
+    func testRepeatedCrowdedSearchRetainsNativeResultsAndReusesBindings() async throws {
+        let fixture = Fixture()
+        fixture.applications.targets = (0..<28).map { i in
+            .init(name: "Fixture \(i)", url: URL(fileURLWithPath: "/Applications/Fixture\(i).app"), bundleIdentifier: nil)
+        }
+        let context = fixture.router.context(owner: "voice-control")
+        let session = try XCTUnwrap(context.beginSession())
+        let first = await context.request(.search("fixture"), sessionID: session)
+        let action = try XCTUnwrap(first.capabilities.first { $0.title == "Change fixture" })
+        XCTAssertTrue(first.capabilities.contains { $0.kind == .query })
+        XCTAssertTrue(first.capabilities.contains { $0.title.contains("Fixture 1") })
+        for _ in 0..<42 {
+            let next = await context.request(.search("fixture"), sessionID: session)
+            XCTAssertTrue(next.capabilities.contains { $0.id == action.id })
+        }
+        fixture.plugin.confirmAction = true
+        fixture.register()
+        let changed = await context.request(.search("fixture"), sessionID: session)
+        XCTAssertFalse(changed.capabilities.contains { $0.id == action.id })
+        XCTAssertTrue(changed.capabilities.contains { $0.requiresConfirmation })
+    }
+
+    func testExactAppNameSurvivesCrowdedNativeAndApplicationResults() async throws {
+        let fixture = Fixture()
+        fixture.plugin.additionalQueries = (0..<16).map {
+            .init(id: "setting-\($0)", title: "Open Setting \($0)", description: "Settings")
+        }
+        fixture.applications.targets = (0..<12).map {
+            .init(name: "A Mail \($0)", url: URL(fileURLWithPath: "/Applications/A Mail \($0).app"), bundleIdentifier: nil)
+        } + [.init(name: "Mail", url: URL(fileURLWithPath: "/Applications/Mail.app"), bundleIdentifier: nil)]
+        let context = fixture.router.context(owner: "voice-control")
+        let session = try XCTUnwrap(context.beginSession())
+        let reply = await context.request(.search("open Mail"), sessionID: session)
+        XCTAssertEqual(reply.capabilities.count, 25)
+        XCTAssertTrue(reply.capabilities.contains { $0.kind == .query })
+        let target = try XCTUnwrap(reply.capabilities.first)
+        _ = await context.request(.perform(capabilityID: target.id, parameters: .empty), sessionID: session)
+        XCTAssertEqual(fixture.applications.opened.map(\.name), ["Mail"])
     }
 
     func testApplicationNameRemainsDiscoverableAmongGenericSearchMatches() async throws {
@@ -481,8 +523,9 @@ private class VoiceFixturePlugin: MacToolsPlugin, PluginActionProviding,
     var actionCatalogEntries: [ActionCatalogEntry] {
         parameterized ? [] : [.init(reference: .init(key: actionDefinitions[0].key), title: "Change fixture")]
     }
+    var additionalQueries: [PluginVoiceQuery] = []
     var voiceQueries: [PluginVoiceQuery] {
-        [.init(id: "state", title: "Fixture state", description: "Current value",
+        additionalQueries + [.init(id: "state", title: "Fixture state", description: "Current value",
                includesPrivateContent: privateQuery, confirmation: privateQuery ? prompt : nil)]
     }
     var prompt: ActionConfirmation { .init(title: "Review", message: "Allow?", confirmButtonTitle: "Allow") }

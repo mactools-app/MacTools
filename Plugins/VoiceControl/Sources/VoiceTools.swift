@@ -8,6 +8,7 @@ final class VoiceTools {
     static let backendModelID = "gpt-6-luna"
     private let context: PluginVoiceControlHostContext
     private let sessionID: UUID
+    private let directControl: Bool
     private var discovered: [String: PluginVoiceCapability] = [:]
     private var initialCapabilities: [PluginVoiceCapability] = []
     private var directTools: [String: PluginVoiceCapability] = [:]
@@ -16,7 +17,8 @@ final class VoiceTools {
     private(set) var lastOperationStatus: String?
     var onActivity: ((String?) -> Void)?
 
-    init(context: PluginVoiceControlHostContext, sessionID: UUID) {
+    init(context: PluginVoiceControlHostContext, sessionID: UUID, directControl: Bool = false) {
+        self.directControl = directControl
         self.context = context; self.sessionID = sessionID
     }
     func stop() { active = false; context.endSession(sessionID); discovered.removeAll(); initialCapabilities.removeAll(); directTools.removeAll() }
@@ -158,10 +160,24 @@ final class VoiceTools {
         if operation { lastOperationStatus = reply.status }
         guard active else { return Self.error("sessionEnded") }
         for capability in reply.capabilities { discovered[capability.id] = capability }
-        guard let data = try? JSONEncoder().encode(reply), let text = String(data: data, encoding: .utf8) else {
+        guard let data = try? JSONEncoder().encode(plannerReply(reply)), let text = String(data: data, encoding: .utf8) else {
             return Self.error("failedOrUncertain")
         }
         return text
+    }
+
+    // The host alone authorizes execution. Adjust the planner's hint only for commands
+    // explicitly marked eligible by the host, leaving older hosts and setup decisions intact.
+    private func plannerReply(_ reply: PluginVoiceReply) -> PluginVoiceReply {
+        guard directControl, !reply.capabilities.isEmpty, let payload = reply.payload,
+              let metadata = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
+              let eligible = metadata["directControlEligible"] as? [String] else { return reply }
+        let capabilities = reply.capabilities.map { item -> PluginVoiceCapability in
+            guard item.requiresConfirmation, eligible.contains(item.id) else { return item }
+            return .init(id: item.id, kind: item.kind, title: item.title, pluginTitle: item.pluginTitle,
+                         description: item.description, parameters: item.parameters)
+        }
+        return .init(capabilities: capabilities, status: reply.status, message: reply.message, payload: reply.payload)
     }
 
     private static func error(_ value: String) -> String { "{\"status\":\"\(value)\"}" }
@@ -179,6 +195,9 @@ final class VoiceTools {
     Use fresh read-only queries before relative calculations. Unknown current values require clarification.
     Complete each part of a multi-part request, or explain which part is unavailable; do not stop after the first result.
     Never calculate relative brightness from a missing observation or an observation marked pending.
+    When a command is unavailable, explain its blocker. Never use another route to bypass a denial.
+    Ask for missing targets or values only. For a clear request, call the tool without a second verbal
+    confirmation. Only announce an approval when the host reports a pending card.
     Never manufacture permission or confirmation. The host applies the user's saved Direct control or Ask first
     mode. Only local settings/buttons can change that mode or approve a waiting card; voice cannot do so.
     Choose a capability that performs the requested effect. A feature capability opens an interface, and some

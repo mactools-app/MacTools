@@ -32,6 +32,21 @@ final class VoiceToolsTests: XCTestCase {
         XCTAssertEqual(performed, ["two"])
     }
 
+    func testDirectControlOnlyUpdatesExplicitlyEligibleApprovalHints() async throws {
+        let capabilities = ["routine", "setup"].map {
+            PluginVoiceCapability(id: $0, kind: .action, title: $0, pluginTitle: "Test", description: "", requiresConfirmation: true)
+        }
+        let context = PluginVoiceControlHostContext(begin: { _ in UUID() }, end: { _ in }, request: { _, _ in
+            .init(capabilities: capabilities, payload: #"{"directControlEligible":["routine"]}"#)
+        })
+        for direct in [false, true] {
+            let tools = VoiceTools(context: context, sessionID: UUID(), directControl: direct)
+            let json = await tools.call(name: "discover_capabilities", arguments: #"{"query":"test"}"#)
+            let reply = try JSONDecoder().decode(PluginVoiceReply.self, from: Data(json.utf8))
+            XCTAssertEqual(reply.capabilities.map(\.requiresConfirmation), [!direct, true])
+        }
+    }
+
     func testInterfaceCannotBePerformedAsAnAppOperation() async throws {
         let picker = PluginVoiceCapability(id: "picker", kind: .feature, title: "Choose apps", pluginTitle: "Fixture", description: "Show a chooser")
         let action = PluginVoiceCapability(id: "action", kind: .action, title: "Change fixture", pluginTitle: "Fixture", description: "A real action")

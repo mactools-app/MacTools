@@ -12,8 +12,8 @@ final class VoiceControlRouter {
         let expires: ContinuousClock.Instant
         var issued: [String: Binding] = [:]
     }
-    private struct Binding {
-        enum Operation {
+    private struct Binding: Equatable {
+        enum Operation: Equatable {
             case application(VoiceApplicationTarget)
             case action(ActionReference, ActionDefinition, parameterized: Bool)
             case query(PluginVoiceQuery)
@@ -137,6 +137,10 @@ final class VoiceControlRouter {
             : registry.catalogEntries.contains { $0.reference == reference }
     }
 
+    private func needsButton(_ key: ActionKey, owner: String) -> Bool {
+        key.providerID == owner && key.actionID == "automatic-plugin-access-on"
+    }
+
     private func confirmationService(sessionID: UUID) -> any ActionConfirmationRequesting {
         VoiceSessionConfirmation { [weak self] request in
             guard let self, valid(sessionID), let grant = grants[sessionID],
@@ -144,8 +148,7 @@ final class VoiceControlRouter {
             let approved: Bool
             if let presenter = owner as? any PluginVoiceConfirmationPresenting {
                 // Changing future plugin access remains an explicit in-app button decision.
-                let changesAccess = request.reference.key.providerID == grant.owner
-                    && request.reference.key.actionID == "automatic-plugin-access-on"
+                let changesAccess = needsButton(request.reference.key, owner: grant.owner)
                 approved = await presenter.confirmVoiceAction(.init(title: request.confirmation.title,
                     message: request.confirmation.message, confirmButtonTitle: request.confirmation.confirmButtonTitle,
                     allowsDirectControl: !changesAccess))
@@ -255,14 +258,14 @@ final class VoiceControlRouter {
 
     private func discover(_ query: String, sessionID: UUID) async -> PluginVoiceReply {
         guard query.utf8.count <= 256, let grant = grants[sessionID] else { return .init(status: "invalidRequest") }
-        let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        let search = VoiceDiscoverySearch(query)
+        let terms = search.terms
         var candidates: [(PluginVoiceCapability, Binding, Int)] = []
         var functionNames: [String: String] = [:]
         func add(_ plugin: any MacToolsPlugin, kind: PluginVoiceCapability.Kind,
                  title: String, description: String, parameters: [ActionParameterDefinition] = [],
                  confirm: Bool = false, functionName: String? = nil, operation: Binding.Operation) {
-            let text = "\(title) \(plugin.metadata.title) \(description) \(plugin.metadata.id)".lowercased()
-            let score = terms.reduce(0) { $0 + (text.contains($1) ? 1 : 0) }
+            let score = search.score(title: title, details: "\(plugin.metadata.title) \(description) \(plugin.metadata.id)")
             guard terms.isEmpty || score > 0 else { return }
             let capability = PluginVoiceCapability(id: UUID().uuidString, kind: kind, title: title,
                 pluginTitle: plugin.metadata.title, description: description,
@@ -297,7 +300,7 @@ final class VoiceControlRouter {
                 let interface = definition.capabilities.contains(.opensInterface)
                 add(plugin, kind: interface ? .feature : .action, title: entry.title,
                     description: (interface ? "Interface only; opens controls without completing an application operation. " : "") + definition.description + " " + definition.keywords.joined(separator: " "),
-                    confirm: definition.confirmation != nil || definition.risk == .confirmationRequired,
+                    confirm: definition.risk == .confirmationRequired,
                     functionName: interface ? nil : functionName(for: definition.key.actionID),
                     operation: .action(entry.reference, definition, parameterized: false))
             }
@@ -312,7 +315,7 @@ final class VoiceControlRouter {
                     add(plugin, kind: interface ? .feature : .action, title: definition.title,
                         description: (interface ? "Interface only; opens controls without completing an application operation. " : "") + definition.description + " " + definition.keywords.joined(separator: " "),
                         parameters: definition.parameters,
-                        confirm: definition.confirmation != nil || definition.risk == .confirmationRequired,
+                        confirm: definition.risk == .confirmationRequired,
                         functionName: interface ? nil : functionName(for: definition.key.actionID),
                         operation: .action(reference, definition, parameterized: true))
                 }
@@ -328,11 +331,14 @@ final class VoiceControlRouter {
         if !terms.isEmpty, grant.allowedPluginIDs.contains(Self.applicationProviderID) {
             let apps = await applications.applications()
             guard valid(sessionID) else { return .init(status: "sessionEnded") }
-            let intentWords: Set<String> = ["open", "launch", "activate", "switch", "to", "the", "app", "apps", "application", "applications", "browser", "or", "and", "please", "again", "now"]
-            let appTerms = terms.filter { !intentWords.contains($0) }
+            let appTerms = search.appTerms
+            let exactNames = [appTerms, search.terms].map { $0.joined(separator: " ") }
             for app in apps {
-                let name = "\(app.name) \(app.url.deletingPathExtension().lastPathComponent)".lowercased()
-                let score = appTerms.reduce(0) { total, term in
+                let displayName = app.name.lowercased()
+                let filename = app.url.deletingPathExtension().lastPathComponent.lowercased()
+                let name = displayName + " " + filename
+                let exact = exactNames.contains(displayName) || exactNames.contains(filename)
+                let score = exact ? 1000 : appTerms.reduce(0) { total, term in
                     total + (name.contains(term) ? 10 : app.searchText.contains(term) ? 1 : 0)
                 }
                 guard appTerms.isEmpty || score > 0 else { continue }
@@ -344,18 +350,66 @@ final class VoiceControlRouter {
                     identity: ObjectIdentifier(applications), operation: .application(app)), score))
             }
         }
-        let selected = candidates.sorted { left, right in
+        let ranked = candidates.sorted { left, right in
             if left.2 != right.2 { return left.2 > right.2 }
             let order: [PluginVoiceCapability.Kind] = [.action, .query, .feature]
             if left.0.kind != right.0.kind { return order.firstIndex(of: left.0.kind)! < order.firstIndex(of: right.0.kind)! }
             return left.0.title.localizedStandardCompare(right.0.title) == .orderedAscending
-        }.prefix(25)
+        }
+        // Reserve room for both result families without wasting slots on sparse searches.
+        let appCount = ranked.lazy.filter { $0.1.pluginID == Self.applicationProviderID }.count
+        let appLimit = 25 - min(15, ranked.count - appCount)
+        let nativeLimit = 25 - min(5, appCount)
+        var appSlots = appLimit
+        var nativeSlots = nativeLimit
         guard valid(sessionID), let current = grants[sessionID] else { return .init(status: "sessionEnded") }
-        guard current.issued.count + selected.count <= 1_024 else { return .init(status: "discoveryLimit") }
-        for (capability, binding, _) in selected { grants[sessionID]?.issued[capability.id] = binding }
-        let names = functionNames.filter { id, _ in selected.contains { $0.0.id == id } }
-        let metadata = names.isEmpty ? nil : try? JSONSerialization.data(withJSONObject: ["voiceFunctions": names])
-        return .init(capabilities: selected.map(\.0), payload: metadata.map { String(decoding: $0, as: UTF8.self) })
+        var issued = current.issued
+        var results: [PluginVoiceCapability] = []
+        var names: [String: String] = [:]
+        var directEligible: [String] = []
+        for (candidate, binding, _) in ranked {
+            if results.count == 25 { break }
+            if binding.pluginID == Self.applicationProviderID {
+                guard appSlots > 0 else { continue }
+                appSlots -= 1
+            } else {
+                guard nativeSlots > 0 else { continue }
+                nativeSlots -= 1
+            }
+            // Full binding equality includes the provider instance, action schema, target and policy.
+            let id = issued.first(where: { $0.value == binding })?.key ?? candidate.id
+            issued[id] = binding
+            guard issued.count <= 1_024 else {
+                return .init(status: "discoveryLimit", message: "Start a new conversation to discover more commands.")
+            }
+            names[id] = functionNames[candidate.id]
+            var details = candidate.description
+            if case let .action(reference, _, parameterized) = binding.operation {
+                if candidate.requiresConfirmation && !needsButton(reference.key, owner: current.owner) {
+                    directEligible.append(id)
+                }
+                // Typed writes require their actual target and parameters before preflight.
+                if !parameterized {
+                    let availability = registry.availability(for: reference)
+                    if !availability.isAvailable {
+                        let reason = availability.reason ?? "Check the plugin and its permissions."
+                        details = "Currently unavailable. \(reason.prefix(240)) " + details
+                    }
+                }
+            } else if case .query = binding.operation, candidate.requiresConfirmation {
+                directEligible.append(id)
+            }
+            results.append(.init(id: id, kind: candidate.kind, title: candidate.title,
+                pluginTitle: candidate.pluginTitle, description: details, parameters: candidate.parameters,
+                requiresConfirmation: candidate.requiresConfirmation))
+        }
+        guard valid(sessionID) else { return .init(status: "sessionEnded") }
+        grants[sessionID]?.issued = issued
+        var extra: [String: Any] = [:]
+        if !names.isEmpty { extra["voiceFunctions"] = names }
+        if !directEligible.isEmpty { extra["directControlEligible"] = directEligible }
+        let metadata = extra.isEmpty ? nil : try? JSONSerialization.data(withJSONObject: extra)
+        return .init(capabilities: results, payload: metadata.map { String(decoding: $0, as: UTF8.self) })
     }
 }
 
