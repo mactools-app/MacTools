@@ -122,9 +122,13 @@ final class WebMaskPageView: NSView {
         )
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        // Public AppKit API keeps the web view transparent so the desktop shows
-        // through gaps in the page; no private KVC key is used.
+        // Keep the web view transparent so the desktop shows through gaps in
+        // the page. `underPageBackgroundColor` covers the area behind the
+        // document, but WebKit still draws an opaque canvas unless its
+        // `drawsBackground` property is disabled; that property is exposed to
+        // Objective-C/KVC even though Swift does not expose a setter.
         webView.underPageBackgroundColor = .clear
+        webView.setValue(false, forKey: "drawsBackground")
 
         self.webView = webView
         super.init(frame: frame)
