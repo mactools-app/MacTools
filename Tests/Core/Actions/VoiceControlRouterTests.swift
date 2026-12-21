@@ -67,6 +67,14 @@ final class VoiceControlRouterTests: XCTestCase {
     }
 
     func testDelayedRestoreSurvivesUnrelatedToggleTitleUpdate() async throws {
+        try await checkDelayedRestore(actions: ["on", "off"])
+    }
+
+    func testDelayedToggleSurvivesItsOwnTitleUpdate() async throws {
+        try await checkDelayedRestore(actions: ["toggle", "toggle"])
+    }
+
+    private func checkDelayedRestore(actions: [String]) async throws {
         let suite = "VoiceRestore.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -79,7 +87,8 @@ final class VoiceControlRouterTests: XCTestCase {
                                               registry: fixture.registry, executor: executor)
         let root = try XCTUnwrap(controller.createWorkflow())
         controller.renameWorkflow(id: root.id, name: "Restore")
-        for entry in plugin.actionCatalogEntries.prefix(2) {
+        for id in actions {
+            let entry = try XCTUnwrap(plugin.actionCatalogEntries.first { $0.reference.key.actionID == id })
             controller.addStep(workflowID: root.id, reference: entry.reference)
         }
         let restore = try XCTUnwrap(controller.workflows.first?.steps.last)
@@ -105,6 +114,28 @@ final class VoiceControlRouterTests: XCTestCase {
         let stale = await context.request(.perform(capabilityID: run.id, parameters: .empty), sessionID: session)
         XCTAssertEqual(stale.status, "staleCapability")
         XCTAssertEqual(plugin.writes.count, 2)
+    }
+
+    func testRenamedPresetInvalidatesDiscoveredWorkflow() async throws {
+        let fixture = Fixture()
+        fixture.plugin.parameterized = true
+        let reference = ActionReference(key: fixture.plugin.actionDefinitions[0].key,
+                                        parameters: try ActionParameterSet(["value": .integer(35)]))
+        fixture.plugin.presets = [.init(reference: reference, title: "Desk")]
+        fixture.register()
+        let saved = WorkflowDefinition(name: "Morning", steps: [WorkflowStep(reference: reference)])
+        let catalog = VoiceWorkflowCatalog(registry: fixture.registry, workflows: { [saved] }, open: { _ in false })
+        var run: VoiceWorkflowTarget?
+        catalog.discover(terms: ["workflow"], allowed: ["fixture"], timeRemaining: .seconds(600)) { _, target, _ in
+            if case .run = target { run = target }
+        }
+        fixture.plugin.presets = [.init(reference: reference, title: "Living room")]
+        fixture.register()
+        let result = await catalog.perform(try XCTUnwrap(run), allowed: ["fixture"],
+                                           executor: ActionExecutor(registry: fixture.registry),
+                                           confirmation: fixture.confirmation, timeRemaining: { .seconds(600) },
+                                           valid: { true })
+        XCTAssertEqual(result.status, "staleCapability")
     }
 
     func testWorkflowPickerAndNestedDelayBudget() async throws {
@@ -655,7 +686,8 @@ private final class VoiceToggleFixture: VoiceFixturePlugin {
         }
     }
     func execute(_ reference: ActionReference) {
-        writes.append(reference.key.actionID == "on")
+        let id = reference.key.actionID
+        writes.append(id == "toggle" ? !(writes.last ?? false) : id == "on")
         didExecute?()
     }
 }
@@ -675,6 +707,7 @@ private class VoiceFixturePlugin: MacToolsPlugin, PluginActionProviding,
     var unavailableReason: String?
     var excluded = false
     var parameterized = false
+    var presets: [ActionCatalogEntry] = []
     var allowsParameterizedVoice = true
     var confirmAction = false
     var interfaceOnly = false
@@ -697,7 +730,7 @@ private class VoiceFixturePlugin: MacToolsPlugin, PluginActionProviding,
                capabilities: interfaceOnly ? [.foregroundInteractive, .opensInterface] : [.foregroundInteractive])]
     }
     var actionCatalogEntries: [ActionCatalogEntry] {
-        parameterized ? [] : [.init(reference: .init(key: actionDefinitions[0].key), title: "Change fixture")]
+        parameterized ? presets : [.init(reference: .init(key: actionDefinitions[0].key), title: "Change fixture")]
     }
     var voiceQueries: [PluginVoiceQuery] {
         [.init(id: "state", title: "Fixture state", description: "Current value",

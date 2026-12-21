@@ -14,7 +14,8 @@ struct VoiceWorkflowAction: Equatable {
     let provider: ObjectIdentifier
     let definition: ActionDefinition
     let executionRevision: UInt64
-    let title: String
+    // A toggle can change its own label. Keep checking names for parameterized presets.
+    let presetTitle: String?
 
     var opensInterface: Bool { definition.capabilities.contains(.opensInterface) }
     var requiresConfirmation: Bool { definition.risk == .confirmationRequired }
@@ -33,7 +34,8 @@ struct VoiceWorkflowPlan: Equatable {
 
 @MainActor
 final class VoiceWorkflowCatalog {
-    let provider = PluginVoiceProvider(id: "host:workflows", title: FeatureL10n.string("工作流"))
+    static let providerID = "host:workflows"
+    var provider: PluginVoiceProvider { .init(id: Self.providerID, title: FeatureL10n.string("工作流")) }
     private let registry: ActionRegistry
     private let workflows: () -> [WorkflowDefinition]
     private let open: (UUID) -> Bool
@@ -50,9 +52,10 @@ final class VoiceWorkflowCatalog {
         let keywords: Set<String> = ["workflow", "workflows", "automation", "工作流", "自动化"]
         let generic = terms.contains(where: keywords.contains)
         let phrases = [terms, terms.filter { !keywords.contains($0) }].map { $0.joined(separator: " ") }
+        let providerTitle = provider.title
         func emit(_ target: VoiceWorkflowTarget, _ kind: PluginVoiceCapability.Kind, _ title: String,
                   _ description: String, _ score: Int, confirmation: Bool = false) {
-            add(.init(id: UUID().uuidString, kind: kind, title: title, pluginTitle: provider.title,
+            add(.init(id: UUID().uuidString, kind: kind, title: title, pluginTitle: providerTitle,
                       description: description, requiresConfirmation: confirmation), target, score)
         }
         if generic || terms.isEmpty {
@@ -107,8 +110,11 @@ final class VoiceWorkflowCatalog {
                     describe?("Unavailable or excluded step", ancestors.count, step, false, nil)
                     continue
                 }
-                let command = VoiceWorkflowAction(provider: provider, definition: action.definition,
-                                                  executionRevision: action.providerExecutionRevision, title: entry.title)
+                let command = VoiceWorkflowAction(
+                    provider: provider, definition: action.definition,
+                    executionRevision: action.providerExecutionRevision,
+                    presetTitle: reference.parameters.entries.isEmpty ? nil : entry.title
+                )
                 plan.actions[reference] = command
                 if let describe {
                     let title = registry.portability(of: reference) == .portable ? entry.title : action.definition.title
@@ -170,7 +176,16 @@ final class VoiceWorkflowCatalog {
             case .completed(.succeeded):
                 return .init(status: admission.interfaces > 0 ? "interfaceOpened" : "ok", message: counts)
             case .completed(.cancelled): return .init(status: "cancelled", message: counts)
-            case .rejected: return .init(status: "unavailable", message: counts)
+            case let .rejected(rejection):
+                // Only the host workflow provider's startup errors are safe to relay verbatim.
+                let reason = switch rejection {
+                case .actionAlreadyRunning: "This workflow is already running."
+                case let .providerFailure(message): message
+                case .unavailable: "The workflow or one of its steps is unavailable."
+                case .providerChanged, .unknownAction: "The workflow changed. Rediscover it before running."
+                default: "The host declined to start the workflow."
+                }
+                return .init(status: "unavailable", message: "\(reason) \(counts)")
             case .completed(.failed): return .init(status: "failedOrUncertain", message: counts + " Check run history before retrying.")
             }
         }

@@ -88,7 +88,7 @@ final class VoiceControlRouter {
             let allowed = Set(self.plugins().filter {
                 $0.metadata.id != owner || self.hasSelfActions($0)
             }.map(\.metadata.id)).union([Self.applicationProviderID])
-                .union(self.workflowCatalog.map { [$0.provider.id] } ?? []).subtracting(excluded)
+                .union(self.workflowCatalog == nil ? [] : [VoiceWorkflowCatalog.providerID]).subtracting(excluded)
             self.grants[id] = Grant(owner: owner, ownerIdentity: identity, contextID: contextID, allowedPluginIDs: allowed,
                                     expires: self.now().advanced(by: .seconds(600)))
             return id
@@ -171,7 +171,7 @@ final class VoiceControlRouter {
                 guard parameters.entries.isEmpty else { return .init(status: "invalidParameters") }
                 guard let workflowCatalog, let grant = grants[sessionID],
                       binding.identity == ObjectIdentifier(workflowCatalog),
-                      grant.allowedPluginIDs.contains(workflowCatalog.provider.id) else { return .init(status: "unavailable") }
+                      grant.allowedPluginIDs.contains(VoiceWorkflowCatalog.providerID) else { return .init(status: "unavailable") }
                 let reply = await workflowCatalog.perform(target, allowed: grant.allowedPluginIDs.subtracting([grant.owner]),
                     executor: executor, confirmation: confirmationService(sessionID: sessionID),
                     timeRemaining: { [now] in now().duration(to: grant.workflowDeadline) },
@@ -349,10 +349,10 @@ final class VoiceControlRouter {
                 }
             }
         }
-        if !toolsOnly, let workflowCatalog, grant.allowedPluginIDs.contains(workflowCatalog.provider.id) {
+        if !toolsOnly, let workflowCatalog, grant.allowedPluginIDs.contains(VoiceWorkflowCatalog.providerID) {
             workflowCatalog.discover(terms: terms, allowed: grant.allowedPluginIDs.subtracting([grant.owner]),
                                      timeRemaining: now().duration(to: grant.workflowDeadline)) { item, target, score in
-                candidates.append((item, Binding(pluginID: workflowCatalog.provider.id,
+                candidates.append((item, Binding(pluginID: VoiceWorkflowCatalog.providerID,
                     identity: ObjectIdentifier(workflowCatalog), operation: .workflow(target)), score))
             }
         }
