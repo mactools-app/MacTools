@@ -26909,6 +26909,389 @@
     },
     {
       "capabilities": {
+        "panelItems": [
+          "widget"
+        ],
+        "settings": "form"
+      },
+      "category": "display",
+      "displayName": "网页遮罩",
+      "id": "web-mask",
+      "localizedMetadata": {
+        "ar": {
+          "displayName": "قناع الويب",
+          "summary": "اعرض محتوى صفحة ويب محلية أو بعيدة فوق سطح المكتب، مع إمكانية التفاعل والترتيب."
+        },
+        "de": {
+          "displayName": "Web-Maske",
+          "summary": "Lokalen oder entfernten Webseiteninhalt auf der Desktop-Ebene anzeigen, interaktiv und sortierbar."
+        },
+        "en": {
+          "displayName": "Web Mask",
+          "summary": "Show local or remote web content on the desktop layer, interactive and reorderable."
+        },
+        "es": {
+          "displayName": "Máscara web",
+          "summary": "Muestra contenido web local o remoto en la capa del escritorio, interactivo y reordenable."
+        },
+        "fr": {
+          "displayName": "Masque web",
+          "summary": "Affichez du contenu web local ou distant sur la couche du bureau, interactif et réorganisable."
+        },
+        "ja": {
+          "displayName": "ウェブマスク",
+          "summary": "デスクトップレイヤーにローカルまたはリモートのウェブコンテンツを表示し、操作と並べ替えが可能です。"
+        },
+        "ko": {
+          "displayName": "웹 마스크",
+          "summary": "데스크톱 레이어에 로컬 또는 원격 웹 콘텐츠를 표시하고 조작 및 재정렬할 수 있습니다."
+        },
+        "pt": {
+          "displayName": "Máscara web",
+          "summary": "Mostre conteúdo da web local ou remoto na camada da área de trabalho, interativo e reordenável."
+        },
+        "ru": {
+          "displayName": "Веб-маска",
+          "summary": "Показывайте локальное или удалённое веб-содержимое на уровне рабочего стола, интерактивно и с сортировкой."
+        },
+        "tr": {
+          "displayName": "Web Maskesi",
+          "summary": "Yerel veya uzak web içeriğini masaüstü katmanında gösterin, etkileşimli ve yeniden sıralanabilir."
+        },
+        "zh-Hans": {
+          "displayName": "网页遮罩",
+          "summary": "在桌面层显示本地或远程网页内容，可拖动、可排序"
+        },
+        "zh-Hant": {
+          "displayName": "網頁遮罩",
+          "summary": "在桌面層顯示本機或遠端網頁內容，可互動、可排序"
+        }
+      },
+      "openInMacToolsURL": "mactools://app/settings/plugins/marketplace/web-mask",
+      "product": {
+        "actions": {
+          "providers": [
+            {
+              "dynamicTemplates": [],
+              "id": "web-mask",
+              "kind": "static",
+              "staticActions": [
+                {
+                  "automaticEligible": true,
+                  "description": {
+                    "ar": "بدّل حالة «قناع الويب» بين التشغيل والإيقاف.",
+                    "de": "Schaltet „Web-Maske“ ein oder aus.",
+                    "en": "Switch Web Mask between on and off.",
+                    "es": "Activa o desactiva Máscara web.",
+                    "fr": "Active ou désactive Masque web.",
+                    "ja": "ウェブマスクのオン／オフを切り替えます。",
+                    "ko": "웹 마스크을(를) 켜거나 끕니다.",
+                    "pt": "Ativa ou desativa Máscara web.",
+                    "ru": "Включает или выключает функцию «Веб-маска».",
+                    "tr": "Web Maskesi özelliğini açar veya kapatır.",
+                    "zh-Hans": "在开启和关闭之间切换网页遮罩。",
+                    "zh-Hant": "在開啟和關閉之間切換網頁遮罩。"
+                  },
+                  "externalInvocation": "allowed",
+                  "id": "toggle",
+                  "keywords": [
+                    "网页遮罩",
+                    "在桌面层显示本地或远程网页内容，可拖动、可排序",
+                    "web",
+                    "mask",
+                    "toggle"
+                  ],
+                  "parameters": [],
+                  "permissionIDs": [],
+                  "risk": "safe",
+                  "surfaces": [
+                    "unified-search",
+                    "global-shortcut",
+                    "run-link",
+                    "workflow",
+                    "automatic-rule",
+                    "action-grid",
+                    "trackpad-gesture",
+                    "app-intent",
+                    "manual"
+                  ],
+                  "systemImage": "rectangle.on.rectangle",
+                  "title": {
+                    "ar": "تبديل حالة قناع الويب",
+                    "de": "Web-Maske umschalten",
+                    "en": "Toggle Web Mask",
+                    "es": "Alternar Máscara web",
+                    "fr": "Activer ou désactiver Masque web",
+                    "ja": "ウェブマスクを切り替える",
+                    "ko": "웹 마스크 전환",
+                    "pt": "Alternar Máscara web",
+                    "ru": "Переключить «Веб-маска»",
+                    "tr": "Web Maskesi Durumunu Değiştir",
+                    "zh-Hans": "切换网页遮罩",
+                    "zh-Hant": "切換網頁遮罩"
+                  }
+                },
+                {
+                  "automaticEligible": true,
+                  "description": {
+                    "ar": "عيّن ما إذا كان «قناع الويب» مفعّلًا.",
+                    "de": "Legt fest, ob „Web-Maske“ aktiviert ist.",
+                    "en": "Set whether Web Mask is enabled.",
+                    "es": "Define si Máscara web está activado.",
+                    "fr": "Définit si Masque web est activé.",
+                    "ja": "ウェブマスクを有効にするかどうかを設定します。",
+                    "ko": "웹 마스크의 활성화 여부를 설정합니다.",
+                    "pt": "Define se Máscara web está ativado.",
+                    "ru": "Определяет, включена ли функция «Веб-маска».",
+                    "tr": "Web Maskesi özelliğinin etkin olup olmadığını ayarlar.",
+                    "zh-Hans": "设置是否启用网页遮罩。",
+                    "zh-Hant": "設定是否啟用網頁遮罩。"
+                  },
+                  "externalInvocation": "allowed",
+                  "id": "set-enabled",
+                  "keywords": [
+                    "网页遮罩",
+                    "在桌面层显示本地或远程网页内容，可拖动、可排序",
+                    "web",
+                    "mask",
+                    "set",
+                    "enabled"
+                  ],
+                  "parameterSummary": {
+                    "ar": "عيّن ما إذا كان «قناع الويب» مفعّلًا.",
+                    "de": "Legt fest, ob „Web-Maske“ aktiviert ist.",
+                    "en": "Set whether Web Mask is enabled.",
+                    "es": "Define si Máscara web está activado.",
+                    "fr": "Définit si Masque web est activé.",
+                    "ja": "ウェブマスクを有効にするかどうかを設定します。",
+                    "ko": "웹 마스크의 활성화 여부를 설정합니다.",
+                    "pt": "Define se Máscara web está ativado.",
+                    "ru": "Определяет, включена ли функция «Веб-маска».",
+                    "tr": "Web Maskesi özelliğinin etkin olup olmadığını ayarlar.",
+                    "zh-Hans": "设置是否启用网页遮罩。",
+                    "zh-Hant": "設定是否啟用網頁遮罩。"
+                  },
+                  "parameters": [
+                    {
+                      "id": "enabled",
+                      "isRequired": true,
+                      "kind": "boolean",
+                      "portability": "portable"
+                    }
+                  ],
+                  "permissionIDs": [],
+                  "risk": "safe",
+                  "surfaces": [
+                    "unified-search",
+                    "global-shortcut",
+                    "run-link",
+                    "workflow",
+                    "automatic-rule",
+                    "action-grid",
+                    "trackpad-gesture",
+                    "app-intent",
+                    "manual"
+                  ],
+                  "systemImage": "rectangle.on.rectangle",
+                  "title": {
+                    "ar": "تعيين حالة قناع الويب",
+                    "de": "Web-Maske-Status festlegen",
+                    "en": "Set Web Mask State",
+                    "es": "Definir estado de Máscara web",
+                    "fr": "Définir l’état de Masque web",
+                    "ja": "ウェブマスクの状態を設定",
+                    "ko": "웹 마스크 상태 설정",
+                    "pt": "Definir estado de Máscara web",
+                    "ru": "Задать состояние «Веб-маска»",
+                    "tr": "Web Maskesi Durumunu Ayarla",
+                    "zh-Hans": "设置网页遮罩状态",
+                    "zh-Hant": "設定網頁遮罩狀態"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "discovery": {
+          "alternativePluginIDs": [],
+          "goalCategories": [
+            "display"
+          ],
+          "keywords": [
+            "web",
+            "mask",
+            "wallpaper",
+            "desktop",
+            "overlay",
+            "html",
+            "region",
+            "region overlay"
+          ],
+          "localizedSynonyms": {
+            "ar": [
+              "قناع الويب",
+              "خلفية الويب"
+            ],
+            "de": [
+              "Web-Maske",
+              "Web-Hintergrund"
+            ],
+            "en": [
+              "Web Wallpaper",
+              "Web Mask",
+              "Desktop Overlay"
+            ],
+            "es": [
+              "Máscara web",
+              "Fondo web"
+            ],
+            "fr": [
+              "Masque web",
+              "Fond d'écran web"
+            ],
+            "ja": [
+              "ウェブマスク",
+              "ウェブ壁紙"
+            ],
+            "ko": [
+              "웹 마스크",
+              "웹 배경"
+            ],
+            "pt": [
+              "Máscara web",
+              "Papel de parede web"
+            ],
+            "ru": [
+              "Веб-маска",
+              "Веб-обои"
+            ],
+            "tr": [
+              "Web Maskesi",
+              "Web Duvar Kağıdı"
+            ],
+            "zh-Hans": [
+              "网页遮罩",
+              "网页壁纸",
+              "桌面悬浮窗",
+              "网页悬浮"
+            ],
+            "zh-Hant": [
+              "網頁遮罩",
+              "網頁桌布",
+              "桌面懸浮窗"
+            ]
+          },
+          "relatedPluginIDs": [],
+          "useCases": [
+            {
+              "id": "primary-use",
+              "title": {
+                "ar": "قناع الويب",
+                "de": "Web-Maske",
+                "en": "Web Mask",
+                "es": "Máscara web",
+                "fr": "Masque web",
+                "ja": "ウェブマスク",
+                "ko": "웹 마스크",
+                "pt": "Máscara web",
+                "ru": "Веб-маска",
+                "tr": "Web Maskesi",
+                "zh-Hans": "网页遮罩",
+                "zh-Hant": "網頁遮罩"
+              }
+            }
+          ]
+        },
+        "presentation": {
+          "documentationURL": "https://github.com/ggbond268/MacTools#plugins-and-settings",
+          "examples": [
+            {
+              "id": "primary-use",
+              "text": {
+                "ar": "اعرض محتوى صفحة ويب محلية أو بعيدة فوق سطح المكتب، مع إمكانية التفاعل والترتيب.",
+                "de": "Lokalen oder entfernten Webseiteninhalt auf der Desktop-Ebene anzeigen, interaktiv und sortierbar.",
+                "en": "Show local or remote web content on the desktop layer, interactive and reorderable.",
+                "es": "Muestra contenido web local o remoto en la capa del escritorio, interactivo y reordenable.",
+                "fr": "Affichez du contenu web local ou distant sur la couche du bureau, interactif et réorganisable.",
+                "ja": "デスクトップレイヤーにローカルまたはリモートのウェブコンテンツを表示し、操作と並べ替えが可能です。",
+                "ko": "데스크톱 레이어에 로컬 또는 원격 웹 콘텐츠를 표시하고 조작 및 재정렬할 수 있습니다.",
+                "pt": "Mostre conteúdo da web local ou remoto na camada da área de trabalho, interativo e reordenável.",
+                "ru": "Показывайте локальное или удалённое веб-содержимое на уровне рабочего стола, интерактивно и с сортировкой.",
+                "tr": "Yerel veya uzak web içeriğini masaüstü katmanında gösterin, etkileşimli ve yeniden sıralanabilir.",
+                "zh-Hans": "在桌面层显示本地或远程网页内容，可拖动、可排序",
+                "zh-Hant": "在桌面層顯示本機或遠端網頁內容，可互動、可排序"
+              }
+            }
+          ],
+          "license": "GPL-3.0-only",
+          "longDescription": {
+            "ar": "اعرض محتوى صفحة ويب محلية أو بعيدة فوق سطح المكتب، مع إمكانية التفاعل والترتيب.",
+            "de": "Lokalen oder entfernten Webseiteninhalt auf der Desktop-Ebene anzeigen, interaktiv und sortierbar.",
+            "en": "Show local or remote web content on the desktop layer, interactive and reorderable.",
+            "es": "Muestra contenido web local o remoto en la capa del escritorio, interactivo y reordenable.",
+            "fr": "Affichez du contenu web local ou distant sur la couche du bureau, interactif et réorganisable.",
+            "ja": "デスクトップレイヤーにローカルまたはリモートのウェブコンテンツを表示し、操作と並べ替えが可能です。",
+            "ko": "데스크톱 레이어에 로컬 또는 원격 웹 콘텐츠를 표시하고 조작 및 재정렬할 수 있습니다.",
+            "pt": "Mostre conteúdo da web local ou remoto na camada da área de trabalho, interativo e reordenável.",
+            "ru": "Показывайте локальное или удалённое веб-содержимое на уровне рабочего стола, интерактивно и с сортировкой.",
+            "tr": "Yerel veya uzak web içeriğini masaüstü katmanında gösterin, etkileşimli ve yeniden sıralanabilir.",
+            "zh-Hans": "在桌面层显示本地或远程网页内容，可拖动、可排序",
+            "zh-Hant": "在桌面層顯示本機或遠端網頁內容，可互動、可排序"
+          },
+          "publisher": "MacTools",
+          "screenshots": [],
+          "supportURL": "https://github.com/ggbond268/MacTools/issues"
+        },
+        "privacy": {
+          "allowsUserConfiguredDomains": true,
+          "dataObserved": [
+            "display-state",
+            "user-selected-web-content"
+          ],
+          "dataPersisted": [
+            "plugin-configuration"
+          ],
+          "diagnosticExportsContainUserData": false,
+          "networkDomains": [],
+          "networkUse": "optional",
+          "processesSensitiveUserContent": false,
+          "retention": {
+            "policy": "user-controlled"
+          },
+          "telemetry": "none"
+        },
+        "relationships": {
+          "includedPackIDs": [],
+          "relatedPluginIDs": [],
+          "suggestedRecipeIDs": [],
+          "supersedesPluginIDs": []
+        },
+        "requirements": {
+          "applications": [],
+          "architectures": [
+            "arm64",
+            "x86_64"
+          ],
+          "executables": [],
+          "hardware": [],
+          "minimumMacOSVersion": "14.0",
+          "permissionIDs": [],
+          "requiresRelaunch": false,
+          "setupComplexity": "simple"
+        },
+        "setup": {
+          "optionalSurfaces": [],
+          "steps": []
+        }
+      },
+      "releaseChannel": null,
+      "releaseNotesURL": null,
+      "route": "/plugins/web-mask/",
+      "summary": "在桌面层显示本地或远程网页内容，可拖动、可排序",
+      "version": "1.0.0"
+    },
+    {
+      "capabilities": {
         "panelItems": [],
         "settings": "form"
       },

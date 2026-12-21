@@ -18,6 +18,7 @@ Start with the [English README](../README.md) or [Chinese README](../README.zh-C
 | Keyboard, mouse, and gesture mappings | [Input remapping](plugins/input-remapping.md) |
 | macOS settings and reusable profiles | [Mac Settings](plugins/mac-settings.md) |
 | Menu bar customization | [Hide Menu Bar Icons](plugins/menu-bar-hidden.md) · [Custom icons](plugins/menu-bar-icons.md) · [Dynamic Island Hover Panel](plugins/notch-hover-panel.md) |
+| Desktop web content | [Web Mask](plugins/web-mask.md) |
 | Audio controls | [App Volume](plugins/app-volume.md) · [Display Volume](plugins/display-volume.md) |
 | Monitoring | [Device Battery](plugins/device-battery.md) · [Duo Status](plugins/duo-status.md) · [AI Usage](plugins/ai-usage.md) |
 | Siri | [Usage and limitations](plugins/siri.md) |
