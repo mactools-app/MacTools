@@ -809,3 +809,29 @@ private extension FanWriteError {
         return false
     }
 }
+
+@MainActor
+extension FanControlPlugin: PluginVoiceQueryProviding {
+    var voiceQueries: [PluginVoiceQuery] {
+        [.init(id: "fan-speed", title: metadata.title,
+               description: "Read current fan RPM (null means unavailable), available CPU temperature and selected fan preset. The selected preset is a preference, not proof of fan speed.")]
+    }
+
+    func readVoiceQuery(id: String) async throws -> String {
+        guard id == "fan-speed" else { throw CocoaError(.featureUnsupported) }
+        let snapshot = smcReader.readSnapshot()
+        guard snapshot.countAvailable else { throw CocoaError(.featureUnsupported) }
+        let rpm: [Int?] = (0..<snapshot.fanCount).map { index in
+            guard snapshot.fanSpeeds.indices.contains(index),
+                  !snapshot.unavailableSpeedIndices.contains(index) else { return nil }
+            return snapshot.fanSpeeds[index]
+        }
+        var value: [String: Any] = [
+            "fanCount": snapshot.fanCount, "rpm": rpm,
+            "selectedPreset": String(presetStore.activePreset.displayName(localization: localization).prefix(120))
+        ]
+        value["cpuTemperatureCelsius"] = snapshot.cpuTemperature
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+}

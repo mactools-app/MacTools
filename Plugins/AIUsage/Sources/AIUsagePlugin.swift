@@ -137,3 +137,36 @@ extension AIUsagePlugin: PluginPortablePreferencesProviding, PluginPortablePrefe
         return true
     }
 }
+
+@MainActor
+extension AIUsagePlugin: PluginVoiceQueryProviding {
+    var voiceQueries: [PluginVoiceQuery] {
+        [.init(id: "quota-summary", title: metadata.title,
+               description: "Cached Codex and Claude Code quota windows and reset times. Report stale samples as historical. No credentials or plan details.",
+               includesPrivateContent: true,
+               confirmation: .init(
+                   title: metadata.title,
+                   message: strings.localization.string("voice.share.message", defaultValue: "将已缓存的用量和重置时间发送至 OpenAI？"),
+                   confirmButtonTitle: strings.localization.string("voice.share.button", defaultValue: "允许")
+               ))]
+    }
+
+    func readVoiceQuery(id: String) async throws -> String {
+        guard id == "quota-summary" else { throw CocoaError(.featureUnsupported) }
+        let now = Date()
+        let value = model.preferences.queryableProviders.map { provider -> [String: Any] in
+            let state = model.states[provider] ?? AIUsageProviderState()
+            guard let snapshot = state.snapshot else { return ["provider": provider.title, "available": false] }
+            let windows = snapshot.windows.prefix(12).map { window -> [String: Any] in
+                var result: [String: Any] = ["id": window.id, "remainingPercent": window.remainingPercent]
+                result["resetsAt"] = window.resetsAt?.ISO8601Format()
+                result["durationSeconds"] = window.duration
+                return result
+            }
+            return ["provider": provider.title, "windows": windows, "fetchedAt": snapshot.fetchedAt.ISO8601Format(),
+                    "stale": state.isStale(at: now, interval: TimeInterval(model.preferences.refreshInterval))]
+        }
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+}

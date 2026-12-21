@@ -37,19 +37,21 @@ enum SystemOutputVolumeError: Error {
 
 protocol SystemAudioControlling {
     func readMuteState() -> Bool
-    func observedMuteState() -> Bool?
+    func observedOutputState() -> (muted: Bool?, volumePercent: Double?)
     func setMuteState(_ muted: Bool) -> Bool
     @MainActor func setVolumePercent(_ percent: Double) async throws -> Double
 }
 
-extension SystemAudioControlling {
-    func observedMuteState() -> Bool? { readMuteState() }
-}
-
 struct CoreAudioSystemOutputController: SystemAudioControlling {
-    func observedMuteState() -> Bool? {
-        guard let deviceID = Self.defaultOutputDeviceID() else { return nil }
-        return Self.getMuteState(deviceID: deviceID)
+    func observedOutputState() -> (muted: Bool?, volumePercent: Double?) {
+        guard let device = Self.defaultOutputDeviceID() else { return (nil, nil) }
+        let muted = Self.getMuteState(deviceID: device)
+        var percent: Double?
+        if var address = Self.volumeAddress(deviceID: device, requireWritable: false) {
+            percent = Self.readVolumePercent(deviceID: device, address: &address)
+        }
+        guard Self.defaultOutputDeviceID() == device else { return (nil, nil) }
+        return (muted, percent)
     }
 
     func readMuteState() -> Bool {
@@ -65,7 +67,7 @@ struct CoreAudioSystemOutputController: SystemAudioControlling {
     @MainActor func setVolumePercent(_ percent: Double) async throws -> Double {
         try Task.checkCancellation()
         guard let deviceID = Self.defaultOutputDeviceID(),
-              var address = Self.writableVolumeAddress(deviceID: deviceID) else {
+              var address = Self.volumeAddress(deviceID: deviceID, requireWritable: true) else {
             throw SystemOutputVolumeError.unavailable
         }
         guard Self.defaultOutputDeviceID() == deviceID else {
@@ -100,7 +102,7 @@ struct CoreAudioSystemOutputController: SystemAudioControlling {
         return observed
     }
 
-    private static func writableVolumeAddress(deviceID: AudioDeviceID) -> AudioObjectPropertyAddress? {
+    private static func volumeAddress(deviceID: AudioDeviceID, requireWritable: Bool) -> AudioObjectPropertyAddress? {
         // Virtual main volume preserves balance on devices with separate channel controls.
         for selector in [kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyVolumeScalar] {
             var address = AudioObjectPropertyAddress(
@@ -109,8 +111,9 @@ struct CoreAudioSystemOutputController: SystemAudioControlling {
                 mElement: kAudioObjectPropertyElementMain
             )
             var settable = DarwinBoolean(false)
-            if AudioObjectIsPropertySettable(deviceID, &address, &settable) == noErr,
-               settable.boolValue, readVolumePercent(deviceID: deviceID, address: &address) != nil {
+            if requireWritable && (AudioObjectIsPropertySettable(deviceID, &address, &settable) != noErr
+                || !settable.boolValue) { continue }
+            if readVolumePercent(deviceID: deviceID, address: &address) != nil {
                 return address
             }
         }
@@ -484,12 +487,15 @@ extension SystemMutePlugin: PluginVoiceQueryProviding, PluginVoiceParameterizedA
     var voiceParameterizedActionIDs: Set<String> { [ActionID.setVolume] }
 
     var voiceQueries: [PluginVoiceQuery] {
-        [.init(id: "system-output-state", title: metadata.title, description: "Fresh mute state of the default system output. Unsupported devices are reported as unavailable.")]
+        [.init(id: "system-output-state", title: metadata.title, description: "Fresh speaker mute and volume percent for the default output. Missing fields are unavailable, never infer zero.")]
     }
     func readVoiceQuery(id: String) async throws -> String {
         guard id == "system-output-state" else { throw CocoaError(.featureUnsupported) }
-        guard let muted = controller.observedMuteState() else { throw CocoaError(.featureUnsupported) }
-        let value: [String: Any] = ["sampledAt": Date.now.ISO8601Format(), "muted": muted]
+        let (muted, volume) = controller.observedOutputState()
+        guard muted != nil || volume != nil else { throw CocoaError(.featureUnsupported) }
+        var value: [String: Any] = ["sampledAt": Date.now.ISO8601Format()]
+        value["muted"] = muted
+        value["volumePercent"] = volume
         return String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self)
     }
 }

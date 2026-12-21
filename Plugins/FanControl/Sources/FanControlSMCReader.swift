@@ -101,15 +101,16 @@ final class FanControlSMCReader: FanControlSMCReading {
     func readSnapshot() -> FanSnapshot {
         guard connection != 0 else { return .empty }
 
-        let count = readFanCount()
-        guard count > 0 else { return .empty }
-
+        guard let count = readFanCount() else { return .empty }
+        var unavailable: Set<Int> = []
         var speeds: [Int] = []
         var minSpeeds: [Int] = []
         var maxSpeeds: [Int] = []
 
         for i in 0..<count {
-            speeds.append(readFanRPM(key: String(format: "F%dAc", i)) ?? 0)
+            let speed = readFanRPM(key: String(format: "F%dAc", i))
+            if speed == nil { unavailable.insert(i) }
+            speeds.append(speed ?? 0)
             minSpeeds.append(readFanRPM(key: String(format: "F%dMn", i)) ?? FanRPMLimits.fallbackMin)
             maxSpeeds.append(readFanRPM(key: String(format: "F%dMx", i)) ?? -1)
         }
@@ -133,19 +134,20 @@ final class FanControlSMCReader: FanControlSMCReading {
             fanSpeeds: speeds,
             fanMinSpeeds: minSpeeds,
             fanMaxSpeeds: maxSpeeds,
-            cpuTemperature: cpuTemp
+            cpuTemperature: cpuTemp,
+            unavailableSpeedIndices: unavailable
         )
     }
 
     // MARK: - Helpers
 
-    private func readFanCount() -> Int {
-        guard let raw = readSMCDouble(key: "FNum"), raw > 0 else { return 0 }
-        return Int(raw)
+    private func readFanCount() -> Int? {
+        guard let raw = readSMCDouble(key: "FNum"), let count = UInt8(exactly: raw) else { return nil }
+        return Int(count)
     }
 
     private func readFanRPM(key: String) -> Int? {
-        guard let val = readSMCDouble(key: key), val >= 0 else { return nil }
+        guard let val = readSMCDouble(key: key), val >= 0, val < Double(Int.max) else { return nil }
         return Int(val)
     }
 

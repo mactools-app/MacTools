@@ -53,6 +53,8 @@ struct FanSnapshot: Equatable {
     var fanMinSpeeds: [Int]
     var fanMaxSpeeds: [Int]
     var cpuTemperature: Double?
+    var countAvailable = true
+    var unavailableSpeedIndices: Set<Int> = []
 
     var averageSpeed: Int? {
         guard !fanSpeeds.isEmpty else { return nil }
@@ -68,7 +70,8 @@ struct FanSnapshot: Equatable {
         fanSpeeds: [],
         fanMinSpeeds: [],
         fanMaxSpeeds: [],
-        cpuTemperature: nil
+        cpuTemperature: nil,
+        countAvailable: false
     )
 
     func isMeaningfullyEquivalent(

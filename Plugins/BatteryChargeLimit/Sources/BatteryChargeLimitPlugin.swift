@@ -1123,3 +1123,27 @@ extension BatteryChargeLimitPlugin: PluginPortablePreferencesProviding, PluginPo
         return true
     }
 }
+
+@MainActor
+extension BatteryChargeLimitPlugin: PluginVoiceQueryProviding, PluginVoiceParameterizedActionProviding {
+    var voiceParameterizedActionIDs: Set<String> { [ActionID.setLimit] }
+
+    var voiceQueries: [PluginVoiceQuery] {
+        [.init(id: "charge-policy", title: metadata.title,
+               description: "Check the configured battery limit, control mode, helper availability and observed battery level. The limit parameter accepts integers from \(BatteryChargeLimits.minimumPercent) to \(BatteryChargeLimits.maximumPercent).")]
+    }
+
+    func readVoiceQuery(id: String) async throws -> String {
+        guard id == "charge-policy" else { throw CocoaError(.featureUnsupported) }
+        let battery = reader.readSnapshot()
+        guard battery.hasBattery else { throw CocoaError(.featureUnsupported) }
+        var value: [String: Any] = [
+            "enabled": store.isEnabled, "limitPercent": store.limitPercent,
+            "helperAvailable": writer.isHelperAvailable
+        ]
+        if store.isEnabled { value["configuredMode"] = store.mode.rawValue }
+        value["batteryPercent"] = battery.levelPercent
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+}

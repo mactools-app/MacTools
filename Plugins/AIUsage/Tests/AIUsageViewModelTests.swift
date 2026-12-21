@@ -6,6 +6,28 @@ import XCTest
 
 @MainActor
 final class AIUsageViewModelTests: XCTestCase {
+    func testVoiceReadsCachedQuotaWithoutAccountDetailsOrAnotherFetch() async throws {
+        let client = AIUsageTestClient()
+        let model = makeModel(client)
+        enable(model)
+        defer { model.stop() }
+        await settle(model)
+        let plugin = AIUsagePlugin(context: .init(pluginID: "ai-usage"), model: model)
+        let query = try XCTUnwrap(plugin.voiceQueries.first)
+        XCTAssertTrue(query.includesPrivateContent)
+        XCTAssertNotNil(query.confirmation)
+        let payload = try await plugin.readVoiceQuery(id: query.id)
+        let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [[String: Any]])
+        let windows = try XCTUnwrap(rows.first?["windows"] as? [[String: Any]])
+        XCTAssertEqual(try XCTUnwrap(windows.first?["remainingPercent"] as? Double), 66, accuracy: 0.001)
+        XCTAssertNotNil(windows.first?["resetsAt"])
+        XCTAssertEqual(windows.compactMap { $0["id"] as? String }, ["session", "weekly"])
+        XCTAssertFalse(payload.contains("test-account"))
+        XCTAssertFalse(payload.contains("plus"))
+        let count = await client.count
+        XCTAssertEqual(count, 1)
+    }
+
     func testPortableSettingsKeepConsentLocalAndDoNotFetchDuringRestore() async throws {
         let source = makeModel(AIUsageTestClient())
         source.updatePreferences { $0.codexEnabled = false; $0.refreshInterval = 900; $0.showsMenuBar = true; $0.allowsCredentialAccess = true }

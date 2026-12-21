@@ -4,6 +4,20 @@ import MacToolsPluginKit
 
 @MainActor
 final class DeviceBatteryPluginTests: XCTestCase {
+    func testEmptyVoiceSamplesDistinguishMissingReadingsFromCompletedScan() throws {
+        let states: [DeviceBatteryAccessState] = [.idle, .scanning, .permissionDenied, .failed("private detail"), .noDevices]
+        let statuses = try states.map { state in
+            var sample = DeviceBatterySnapshot.idle
+            sample.accessState = state
+            if state == .noDevices { sample.lastUpdated = .now }
+            let json = try DeviceBatteryPlugin.voiceSample(sample, sampling: state != .idle)
+            XCTAssertFalse(json.contains("private detail"))
+            let row = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            return try XCTUnwrap(row["status"] as? String)
+        }
+        XCTAssertEqual(Set(statuses).count, states.count)
+    }
+
     func testPortableSettingsRetainLocalDeviceState() throws {
         let source = DeviceBatteryStore(storage: DeviceBatteryMemoryStorage())
         source.setLayoutMode(.list)

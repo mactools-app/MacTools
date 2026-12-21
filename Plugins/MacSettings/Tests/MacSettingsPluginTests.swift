@@ -106,8 +106,9 @@ final class MacSettingsPluginTests: XCTestCase {
     func testParameterizedBooleanActionUsesSameVerifiedAdapterPath() async throws {
         let adapter = DeterministicSystemSettingAdapter(value: .boolean(false))
         let record = makeTestRecord(id: "toggle", title: "Toggle", adapter: adapter)
+        let delegated = makeTestRecord(id: "other", title: "Other", executionClass: .existingPluginProvider, adapter: adapter)
         let controller = MacSettingsController(
-            catalog: makeTestCatalog([record]),
+            catalog: makeTestCatalog([record, delegated]),
             storage: MacSettingsTestStorage(),
             historyStore: InMemorySystemSettingChangeHistoryStore(),
             profileStore: InMemorySystemSettingsProfileStore()
@@ -121,6 +122,12 @@ final class MacSettingsPluginTests: XCTestCase {
             ])
         )
         XCTAssertEqual(plugin.actionAvailability(for: reference), .available)
+        let surface = ActionExposureSurface(rawValue: "voice-control")
+        XCTAssertEqual(plugin.exposurePolicy(for: reference, on: surface), .automatic)
+        let indirect = ActionReference(key: reference.key, parameters: try ActionParameterSet([
+            "setting-id": .string("other"), "enabled": .boolean(true)
+        ]))
+        XCTAssertEqual(plugin.exposurePolicy(for: indirect, on: surface), .excluded)
 
         let result = try plugin.beginAction(.init(
             reference: reference,
@@ -131,6 +138,14 @@ final class MacSettingsPluginTests: XCTestCase {
         XCTAssertEqual(executionResult, .succeeded())
         XCTAssertEqual(adapter.value, .boolean(true))
         XCTAssertEqual(controller.rowStates[record.id]?.verification, .verified)
+
+        for agrees in [true, false] {
+            adapter.verificationOverride = agrees ? .verified(.boolean(true)) : .mismatch(actual: .boolean(false))
+            let json = try await plugin.readVoiceQuery(id: "setting-toggles")
+            let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+            let row = try XCTUnwrap(rows.first { $0["setting-id"] as? String == "toggle" })
+            XCTAssertEqual(row["enabled"] as? Bool, agrees ? true : nil)
+        }
     }
 
     func testRuntimeReadFailureDisablesActionsAndFeaturePanelControls() async throws {

@@ -384,6 +384,21 @@ final class VoiceControlRouterTests: XCTestCase {
         XCTAssertTrue(fixture.applications.opened.isEmpty)
     }
 
+    func testPrivateTargetIsAbsentFromDiscoveryWhileTypedActionRemainsAvailable() async throws {
+        let fixture = Fixture()
+        fixture.plugin = LocalTargetPlugin()
+        fixture.plugin.privateQuery = true
+        fixture.plugin.parameterized = true
+        fixture.register()
+        let context = fixture.router.context(owner: "voice-control")
+        let session = try XCTUnwrap(context.beginSession())
+        let reply = await context.request(.search("fixture"), sessionID: session)
+        XCTAssertFalse(reply.capabilities.contains { $0.title.contains("Secret") })
+        XCTAssertTrue(reply.capabilities.contains { $0.kind == .query && $0.requiresConfirmation })
+        XCTAssertTrue(reply.capabilities.contains { $0.kind == .action && !$0.parameters.isEmpty })
+        XCTAssertEqual(fixture.plugin.reads, 0)
+    }
+
     func testParameterizedOwnerActionsNeedSeparateOptInAndCanBeRevokedDuringApproval() async throws {
         let fixture = Fixture()
         fixture.owner.parameterized = true
@@ -532,6 +547,20 @@ private class VoiceFixturePlugin: MacToolsPlugin, PluginActionProviding,
     func readVoiceQuery(id: String) async throws -> String { reads += 1; return "{\"value\":35}" }
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
         .init { self.executions += 1; return .succeeded() }
+    }
+}
+
+@MainActor
+private final class LocalTargetPlugin: VoiceFixturePlugin {
+    override var actionDefinitions: [ActionDefinition] {
+        [.init(key: .init(providerID: metadata.id, actionID: actionID), title: "Change fixture",
+               description: "A fixture command", systemImage: "bolt",
+               parameters: [.init(id: "value", title: "Value", kind: .string, portability: .localOnly)],
+               capabilities: [.foregroundInteractive])]
+    }
+    override var actionCatalogEntries: [ActionCatalogEntry] {
+        let parameters = try! ActionParameterSet(["value": .string("Secret")])
+        return [.init(reference: .init(key: actionDefinitions[0].key, parameters: parameters), title: "Secret fixture")]
     }
 }
 
