@@ -10,11 +10,14 @@ final class VoiceControlRouter {
         let contextID: UUID
         let allowedPluginIDs: Set<String>
         let expires: ContinuousClock.Instant
+        // VoiceConversation ends at 570 seconds, before the 600-second host grant expires.
+        var workflowDeadline: ContinuousClock.Instant { expires.advanced(by: .seconds(-30)) }
         var issued: [String: Binding] = [:]
     }
     private struct Binding: Equatable {
         enum Operation: Equatable {
             case application(VoiceApplicationTarget)
+            case workflow(VoiceWorkflowTarget)
             case action(ActionReference, ActionDefinition, parameterized: Bool)
             case query(PluginVoiceQuery)
             case feature
@@ -29,6 +32,7 @@ final class VoiceControlRouter {
     private let plugins: () -> [any MacToolsPlugin]
     private let openFeature: (String) -> Void
     private let applications: any VoiceApplicationControlling
+    private let workflowCatalog: VoiceWorkflowCatalog?
     private let now: () -> ContinuousClock.Instant
     // A colon cannot occur in an installable plugin ID, so this host entry cannot collide.
     static let applicationProviderID = "host:applications"
@@ -53,10 +57,12 @@ final class VoiceControlRouter {
          confirmation: any ActionConfirmationRequesting,
          plugins: @escaping () -> [any MacToolsPlugin], openFeature: @escaping (String) -> Void,
          applications: (any VoiceApplicationControlling)? = nil,
+         workflowCatalog: VoiceWorkflowCatalog? = nil,
          now: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.registry = registry; self.executor = executor; self.confirmation = confirmation
         self.plugins = plugins; self.openFeature = openFeature
         self.applications = applications ?? SystemVoiceApplicationController()
+        self.workflowCatalog = workflowCatalog
         self.now = now
     }
 
@@ -72,7 +78,7 @@ final class VoiceControlRouter {
             }.map {
                 PluginVoiceProvider(id: $0.metadata.id, title: $0.metadata.title)
             } + [.init(id: Self.applicationProviderID,
-                       title: AppL10n.feature("voice.applications.title", defaultValue: "应用"))]
+                       title: AppL10n.feature("voice.applications.title", defaultValue: "应用"))] + (self.workflowCatalog.map { [$0.provider] } ?? [])
         }, begin: { [weak self] excluded in
             guard let self, owner == "voice-control", let identity,
                   self.contexts[owner] == contextID,
@@ -81,7 +87,8 @@ final class VoiceControlRouter {
             let id = UUID()
             let allowed = Set(self.plugins().filter {
                 $0.metadata.id != owner || self.hasSelfActions($0)
-            }.map(\.metadata.id)).union([Self.applicationProviderID]).subtracting(excluded)
+            }.map(\.metadata.id)).union([Self.applicationProviderID])
+                .union(self.workflowCatalog == nil ? [] : [VoiceWorkflowCatalog.providerID]).subtracting(excluded)
             self.grants[id] = Grant(owner: owner, ownerIdentity: identity, contextID: contextID, allowedPluginIDs: allowed,
                                     expires: self.now().advanced(by: .seconds(600)))
             return id
@@ -163,6 +170,17 @@ final class VoiceControlRouter {
         case let .search(query): return await discover(query, sessionID: sessionID)
         case let .perform(id, parameters):
             guard let binding = grants[sessionID]?.issued[id] else { return .init(status: "staleCapability") }
+            if case let .workflow(target) = binding.operation {
+                guard parameters.entries.isEmpty else { return .init(status: "invalidParameters") }
+                guard let workflowCatalog, let grant = grants[sessionID],
+                      binding.identity == ObjectIdentifier(workflowCatalog),
+                      grant.allowedPluginIDs.contains(VoiceWorkflowCatalog.providerID) else { return .init(status: "unavailable") }
+                let reply = await workflowCatalog.perform(target, allowed: grant.allowedPluginIDs.subtracting([grant.owner]),
+                    executor: executor, confirmation: confirmationService(sessionID: sessionID),
+                    timeRemaining: { [now] in now().duration(to: grant.workflowDeadline) },
+                    valid: { [weak self] in self?.valid(sessionID) == true })
+                return valid(sessionID) ? reply : .init(status: "sessionEnded")
+            }
             if case let .application(target) = binding.operation {
                 guard parameters.entries.isEmpty else { return .init(status: "invalidParameters") }
                 guard binding.pluginID == Self.applicationProviderID,
@@ -182,7 +200,7 @@ final class VoiceControlRouter {
             guard let plugin = plugins().first(where: { $0.metadata.id == binding.pluginID }),
                   ObjectIdentifier(plugin) == binding.identity else { return .init(status: "staleCapability") }
             switch binding.operation {
-            case .application: return .init(status: "unavailable")
+            case .application, .workflow: return .init(status: "unavailable")
             case let .action(reference, expected, parameterized):
                 if binding.pluginID == grants[sessionID]?.owner {
                     guard allowsSelfAction(plugin, id: reference.key.actionID, parameterized: parameterized) else {
@@ -256,7 +274,11 @@ final class VoiceControlRouter {
         }
     }
 
-    private func discover(_ query: String, sessionID: UUID) async -> PluginVoiceReply {
+    private func discover(_ request: String, sessionID: UUID) async -> PluginVoiceReply {
+        // VoiceTools registers the owner's named tools before the conversation starts.
+        // Discover those by identity, independently of localized search text and workflow names.
+        let toolsOnly = request == "computer task"
+        let query = toolsOnly ? "" : request
         guard query.utf8.count <= 256, let grant = grants[sessionID] else { return .init(status: "invalidRequest") }
         let search = VoiceDiscoverySearch(query)
         let terms = search.terms
@@ -267,6 +289,7 @@ final class VoiceControlRouter {
                  confirm: Bool = false, functionName: String? = nil, operation: Binding.Operation) {
             let score = search.score(title: title, details: "\(plugin.metadata.title) \(description) \(plugin.metadata.id)")
             guard terms.isEmpty || score > 0 else { return }
+            guard !toolsOnly || functionName != nil else { return }
             let capability = PluginVoiceCapability(id: UUID().uuidString, kind: kind, title: title,
                 pluginTitle: plugin.metadata.title, description: description,
                 parameters: parameters, requiresConfirmation: confirm)
@@ -276,6 +299,7 @@ final class VoiceControlRouter {
         }
         for plugin in plugins() where grant.allowedPluginIDs.contains(plugin.metadata.id) {
             let pluginID = plugin.metadata.id
+            if toolsOnly && pluginID != grant.owner { continue }
             let functions = (plugin as? any PluginVoiceFunctionProviding)?.voiceFunctions.filter(\.isValid) ?? []
             let functionGroups = Dictionary(grouping: functions, by: \.actionID)
             func functionName(for actionID: String) -> String? {
@@ -333,6 +357,13 @@ final class VoiceControlRouter {
                     add(plugin, kind: .query, title: query.title, description: query.description,
                         confirm: query.includesPrivateContent || query.confirmation != nil, operation: .query(query))
                 }
+            }
+        }
+        if !toolsOnly, let workflowCatalog, grant.allowedPluginIDs.contains(VoiceWorkflowCatalog.providerID) {
+            workflowCatalog.discover(terms: terms, allowed: grant.allowedPluginIDs.subtracting([grant.owner]),
+                                     timeRemaining: now().duration(to: grant.workflowDeadline)) { item, target, score in
+                candidates.append((item, Binding(pluginID: VoiceWorkflowCatalog.providerID,
+                    identity: ObjectIdentifier(workflowCatalog), operation: .workflow(target)), score))
             }
         }
         if !terms.isEmpty, grant.allowedPluginIDs.contains(Self.applicationProviderID) {

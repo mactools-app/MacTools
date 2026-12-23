@@ -251,6 +251,10 @@ final class ActionRegistry: ObservableObject {
         )
     }
 
+    func providerIdentity(for key: ActionKey) -> ObjectIdentifier? {
+        providers[key.providerID]?.registration.identity
+    }
+
     func definition(for key: ActionKey) -> ActionDefinition? {
         definitions[key]
     }

@@ -5,6 +5,226 @@ import XCTest
 
 @MainActor
 final class VoiceControlRouterTests: XCTestCase {
+    func testSavedWorkflowDiscoveryAndExecutionRespectNestedApprovalsAndScope() async throws {
+        let suite = "VoiceWorkflows.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = Fixture()
+        fixture.plugin.confirmAction = true
+        fixture.register()
+        let executor = ActionExecutor(registry: fixture.registry)
+        let controller = AutomationController(store: WorkflowStore(userDefaults: defaults),
+                                              registry: fixture.registry, executor: executor)
+        let child = try XCTUnwrap(controller.createWorkflow())
+        controller.renameWorkflow(id: child.id, name: "Child")
+        controller.addStep(workflowID: child.id, reference: fixture.plugin.actionCatalogEntries[0].reference)
+        fixture.register(extra: [controller.actionRegistration()])
+        let root = try XCTUnwrap(controller.createWorkflow())
+        controller.renameWorkflow(id: root.id, name: "Morning")
+        controller.addStep(workflowID: root.id, reference: child.actionReference)
+        let first = try XCTUnwrap(controller.workflows.first { $0.id == root.id }?.steps.first)
+        controller.updateStep(workflowID: root.id, stepID: first.id, label: "private notes", delaySeconds: 0, errorPolicy: .continueRunning)
+        controller.addStep(workflowID: root.id, reference: fixture.plugin.actionCatalogEntries[0].reference)
+        fixture.register(extra: [controller.actionRegistration()])
+        var opened: UUID?
+        let catalog = VoiceWorkflowCatalog(registry: fixture.registry, workflows: { controller.workflows },
+                                           open: { opened = $0; return true })
+        let router = VoiceControlRouter(registry: fixture.registry, executor: executor, confirmation: fixture.confirmation,
+            plugins: { [fixture.plugin, fixture.owner] }, openFeature: { _ in },
+            applications: fixture.applications, workflowCatalog: catalog)
+        let context = router.context(owner: "voice-control")
+        let excluded = try XCTUnwrap(context.beginSession(excludingPluginIDs: ["fixture"]))
+        let restricted = await context.request(.search("Morning"), sessionID: excluded)
+        XCTAssertFalse(restricted.capabilities.contains { $0.kind == .action })
+        let session = try XCTUnwrap(context.beginSession())
+        let reply = await context.request(.search("Morning"), sessionID: session)
+        let inspect = try XCTUnwrap(reply.capabilities.first { $0.kind == .query })
+        let view = try XCTUnwrap(reply.capabilities.first { $0.kind == .feature })
+        let run = try XCTUnwrap(reply.capabilities.first { $0.kind == .action })
+        let summary = await context.request(.perform(capabilityID: inspect.id, parameters: .empty), sessionID: session)
+        XCTAssertTrue(run.requiresConfirmation)
+        XCTAssertTrue(summary.payload?.contains("Change fixture") == true)
+        XCTAssertFalse(summary.payload?.contains("private notes") == true)
+        _ = await context.request(.perform(capabilityID: view.id, parameters: .empty), sessionID: session)
+        XCTAssertEqual(opened, root.id)
+        XCTAssertEqual(fixture.plugin.executions, 0)
+        let request = PluginVoiceRequest.perform(capabilityID: run.id, parameters: .empty)
+        fixture.confirmation.operation = { false }
+        let denied = await context.request(request, sessionID: session)
+        XCTAssertEqual(denied.status, "cancelled")
+        XCTAssertEqual(fixture.confirmation.requests, 1)
+        XCTAssertEqual(fixture.plugin.executions, 0)
+        fixture.confirmation.operation = { true }
+        let success = await context.request(request, sessionID: session)
+        XCTAssertEqual(success.status, "ok")
+        XCTAssertEqual(fixture.plugin.executions, 2)
+        fixture.confirmation.operation = { controller.renameWorkflow(id: child.id, name: "Edited"); return true }
+        let interrupted = await context.request(request, sessionID: session)
+        XCTAssertEqual(interrupted.status, "cancelled")
+        XCTAssertEqual(fixture.plugin.executions, 2)
+        let stale = await context.request(request, sessionID: session)
+        XCTAssertEqual(stale.status, "staleCapability")
+    }
+
+    func testDelayedRestoreSurvivesUnrelatedToggleTitleUpdate() async throws {
+        try await checkDelayedRestore(actions: ["on", "off"])
+    }
+
+    func testDelayedToggleSurvivesItsOwnTitleUpdate() async throws {
+        try await checkDelayedRestore(actions: ["toggle", "toggle"])
+    }
+
+    private func checkDelayedRestore(actions: [String]) async throws {
+        let suite = "VoiceRestore.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = Fixture()
+        let plugin = VoiceToggleFixture()
+        fixture.plugin = plugin
+        fixture.register()
+        let executor = ActionExecutor(registry: fixture.registry)
+        let controller = AutomationController(store: WorkflowStore(userDefaults: defaults),
+                                              registry: fixture.registry, executor: executor)
+        let root = try XCTUnwrap(controller.createWorkflow())
+        controller.renameWorkflow(id: root.id, name: "Restore")
+        for id in actions {
+            let entry = try XCTUnwrap(plugin.actionCatalogEntries.first { $0.reference.key.actionID == id })
+            controller.addStep(workflowID: root.id, reference: entry.reference)
+        }
+        let restore = try XCTUnwrap(controller.workflows.first?.steps.last)
+        controller.updateStep(workflowID: root.id, stepID: restore.id, label: nil,
+                              delaySeconds: 0.01, errorPolicy: .stop)
+        fixture.register(extra: [controller.actionRegistration()])
+        plugin.didExecute = { [weak fixture, weak controller] in
+            guard let controller else { return }
+            fixture?.register(extra: [controller.actionRegistration()])
+        }
+        let catalog = VoiceWorkflowCatalog(registry: fixture.registry, workflows: { controller.workflows }, open: { _ in false })
+        let router = VoiceControlRouter(registry: fixture.registry, executor: executor, confirmation: fixture.confirmation,
+            plugins: { [fixture.plugin, fixture.owner] }, openFeature: { _ in }, applications: fixture.applications,
+            workflowCatalog: catalog)
+        let context = router.context(owner: "voice-control")
+        let session = try XCTUnwrap(context.beginSession())
+        let reply = await context.request(.search("Restore"), sessionID: session)
+        let run = try XCTUnwrap(reply.capabilities.first { $0.kind == .action })
+        let result = await context.request(.perform(capabilityID: run.id, parameters: .empty), sessionID: session)
+        XCTAssertEqual(result.status, "ok")
+        XCTAssertEqual(plugin.writes, [true, false])
+        plugin.revision += 1
+        let stale = await context.request(.perform(capabilityID: run.id, parameters: .empty), sessionID: session)
+        XCTAssertEqual(stale.status, "staleCapability")
+        XCTAssertEqual(plugin.writes.count, 2)
+    }
+
+    func testRenamedPresetInvalidatesDiscoveredWorkflow() async throws {
+        let fixture = Fixture()
+        fixture.plugin.parameterized = true
+        let reference = ActionReference(key: fixture.plugin.actionDefinitions[0].key,
+                                        parameters: try ActionParameterSet(["value": .integer(35)]))
+        fixture.plugin.presets = [.init(reference: reference, title: "Desk")]
+        fixture.register()
+        let saved = WorkflowDefinition(name: "Morning", steps: [WorkflowStep(reference: reference)])
+        let catalog = VoiceWorkflowCatalog(registry: fixture.registry, workflows: { [saved] }, open: { _ in false })
+        var run: VoiceWorkflowTarget?
+        catalog.discover(terms: ["workflow"], allowed: ["fixture"], timeRemaining: .seconds(600)) { _, target, _ in
+            if case .run = target { run = target }
+        }
+        fixture.plugin.presets = [.init(reference: reference, title: "Living room")]
+        fixture.register()
+        let result = await catalog.perform(try XCTUnwrap(run), allowed: ["fixture"],
+                                           executor: ActionExecutor(registry: fixture.registry),
+                                           confirmation: fixture.confirmation, timeRemaining: { .seconds(600) },
+                                           valid: { true })
+        XCTAssertEqual(result.status, "staleCapability")
+    }
+
+    func testWorkflowPickerAndNestedDelayBudget() async throws {
+        let suite = "VoiceTime.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = Fixture()
+        fixture.plugin.confirmAction = true
+        fixture.plugin.interfaceOnly = true
+        fixture.register()
+        let executor = ActionExecutor(registry: fixture.registry)
+        let controller = AutomationController(store: WorkflowStore(userDefaults: defaults),
+                                              registry: fixture.registry, executor: executor)
+        let child = try XCTUnwrap(controller.createWorkflow())
+        controller.renameWorkflow(id: child.id, name: "Picker")
+        let reference = fixture.plugin.actionCatalogEntries[0].reference
+        controller.addStep(workflowID: child.id, reference: reference)
+        fixture.register(extra: [controller.actionRegistration()])
+        let catalog = VoiceWorkflowCatalog(registry: fixture.registry, workflows: { controller.workflows }, open: { _ in false })
+        let router = VoiceControlRouter(registry: fixture.registry, executor: executor, confirmation: fixture.confirmation,
+            plugins: { [fixture.plugin, fixture.owner] }, openFeature: { _ in }, applications: fixture.applications,
+            workflowCatalog: catalog, now: { fixture.now })
+        let context = router.context(owner: "voice-control")
+        let session = try XCTUnwrap(context.beginSession())
+        let picker = await context.request(.search("Picker"), sessionID: session)
+        let run = try XCTUnwrap(picker.capabilities.first { $0.kind == .action })
+        XCTAssertTrue(run.requiresConfirmation)
+        let opened = await context.request(.perform(capabilityID: run.id, parameters: .empty), sessionID: session)
+        XCTAssertEqual(opened.status, "interfaceOpened")
+        XCTAssertEqual(fixture.confirmation.requests, 1)
+
+        let root = try XCTUnwrap(controller.createWorkflow())
+        controller.renameWorkflow(id: root.id, name: "Later")
+        controller.addStep(workflowID: root.id, reference: reference)
+        controller.addStep(workflowID: root.id, reference: child.actionReference)
+        for id in [child.id, root.id] {
+            let delayed = try XCTUnwrap(controller.workflows.first { $0.id == id }?.steps.last)
+            controller.updateStep(workflowID: id, stepID: delayed.id, label: nil, delaySeconds: 2, errorPolicy: .stop)
+        }
+        fixture.register(extra: [controller.actionRegistration()])
+        let offered = await context.request(.search("Later"), sessionID: session)
+        let previous = try XCTUnwrap(offered.capabilities.first { $0.kind == .action })
+        fixture.now = fixture.now.advanced(by: .seconds(567))
+        let late = await context.request(.search("Later"), sessionID: session)
+        XCTAssertFalse(late.capabilities.contains { $0.kind == .action })
+        let inspect = try XCTUnwrap(late.capabilities.first { $0.kind == .query })
+        let reply = await context.request(.perform(capabilityID: inspect.id, parameters: .empty), sessionID: session)
+        let data = Data(try XCTUnwrap(reply.payload).utf8)
+        let preview = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(preview["canRun"] as? Bool, false)
+        XCTAssertEqual(preview["insufficientTime"] as? Bool, true)
+        XCTAssertEqual(preview["minimumDelaySeconds"] as? Double, 4)
+        let blocked = await context.request(.perform(capabilityID: previous.id, parameters: .empty), sessionID: session)
+        XCTAssertEqual(blocked.status, "unavailable")
+        XCTAssertEqual(fixture.plugin.executions, 1)
+    }
+
+    func testFullWorkflowCatalogPreservesExactMatchesAndComputerTools() async throws {
+        let fixture = Fixture()
+        fixture.owner.voiceSelfActionIDs = ["change"]
+        fixture.owner.voiceFunctions = [.init(actionID: "change", name: "task_begin")]
+        let step = WorkflowStep(reference: fixture.plugin.actionCatalogEntries[0].reference)
+        let saved = (1...127).map { WorkflowDefinition(name: "A \($0) Meeting Task", steps: [step]) }
+            + [WorkflowDefinition(name: "Meeting", steps: [step])]
+        let catalog = VoiceWorkflowCatalog(registry: fixture.registry, workflows: { saved }, open: { _ in false })
+        let router = VoiceControlRouter(registry: fixture.registry, executor: ActionExecutor(registry: fixture.registry),
+            confirmation: fixture.confirmation, plugins: { [fixture.plugin, fixture.owner] }, openFeature: { _ in },
+            applications: fixture.applications, workflowCatalog: catalog)
+        let context = router.context(owner: "voice-control")
+        let session = try XCTUnwrap(context.beginSession())
+        let tasks = await context.request(.search("computer task"), sessionID: session)
+        let tool = try XCTUnwrap(tasks.capabilities.first)
+        let metadata = try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(tasks.payload).utf8)) as? [String: Any]
+        XCTAssertEqual(metadata?["voiceFunctions"] as? [String: String], [tool.id: "task_begin"])
+        XCTAssertEqual(tasks.capabilities.count, 1)
+        XCTAssertEqual(fixture.applications.reads, 0)
+        fixture.owner.voiceSelfActionIDs = []
+        let revoked = await context.request(.search("computer task"), sessionID: session)
+        XCTAssertTrue(revoked.capabilities.isEmpty)
+        let matched = await context.request(.search("Meeting"), sessionID: session)
+        XCTAssertEqual(matched.capabilities.filter { $0.title.hasSuffix(": Meeting") }.count, 3)
+        let lookup = await context.request(.search("workflows"), sessionID: session)
+        let list = try XCTUnwrap(lookup.capabilities.first { $0.kind == .query })
+        let reply = await context.request(.perform(capabilityID: list.id, parameters: .empty), sessionID: session)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(reply.payload).utf8)) as? [String: Any])
+        let items = try XCTUnwrap(json["workflows"] as? [[String: Any]])
+        XCTAssertEqual(items.compactMap { $0["name"] as? String }, saved.map(\.name))
+    }
+
     func testInterfaceActionsAreDistinctAndCannotReportAnOperationCompleted() async throws {
         let fixture = Fixture()
         fixture.plugin.interfaceOnly = true; fixture.register()
@@ -490,12 +710,42 @@ private final class Fixture {
         confirmation: confirmation, plugins: { [unowned self] in [plugin, owner] }, openFeature: { _ in },
         applications: applications, now: { [unowned self] in now })
     init(owner: VoiceFixturePlugin? = nil) { self.owner = owner ?? VoiceFixturePlugin(id: "voice-control"); register() }
-    func register() {
+    func register(extra: [ActionProviderRegistration] = []) {
         registry.synchronize([plugin, owner].map { provider in .init(providerID: provider.metadata.id, identity: ObjectIdentifier(provider),
             definitions: provider.actionDefinitions, catalogEntries: provider.actionCatalogEntries,
+            executionRevision: { (provider as? VoiceToggleFixture)?.revision ?? 0 },
             availability: { _ in provider.unavailableReason.map { .unavailable($0) } ?? .available }, exposurePolicy: { _, _ in provider.excluded ? .excluded : .automatic }, begin: { invocation in
-                .success(ActionExecutionHandle { provider.executions += 1; return .succeeded() })
-            }) })
+                .success(ActionExecutionHandle {
+                    provider.executions += 1
+                    (provider as? VoiceToggleFixture)?.execute(invocation.reference)
+                    return .succeeded()
+                })
+            }) } + extra)
+    }
+}
+
+@MainActor
+private final class VoiceToggleFixture: VoiceFixturePlugin {
+    var writes: [Bool] = []
+    var didExecute: (() -> Void)?
+    var revision: UInt64 = 0
+    override var actionDefinitions: [ActionDefinition] {
+        ["on", "off", "toggle"].map {
+            .init(key: .init(providerID: metadata.id, actionID: $0), title: $0,
+                  description: "Mute", systemImage: "speaker", capabilities: [.foregroundInteractive])
+        }
+    }
+    override var actionCatalogEntries: [ActionCatalogEntry] {
+        actionDefinitions.map { definition in
+            let toggleTitle = writes.last == true ? "Unmute" : "Mute"
+            return .init(reference: .init(key: definition.key),
+                         title: definition.key.actionID == "toggle" ? toggleTitle : definition.title)
+        }
+    }
+    func execute(_ reference: ActionReference) {
+        let id = reference.key.actionID
+        writes.append(id == "toggle" ? !(writes.last ?? false) : id == "on")
+        didExecute?()
     }
 }
 
@@ -514,6 +764,7 @@ private class VoiceFixturePlugin: MacToolsPlugin, PluginActionProviding,
     var unavailableReason: String?
     var excluded = false
     var parameterized = false
+    var presets: [ActionCatalogEntry] = []
     var allowsParameterizedVoice = true
     var confirmAction = false
     var interfaceOnly = false
@@ -536,7 +787,7 @@ private class VoiceFixturePlugin: MacToolsPlugin, PluginActionProviding,
                capabilities: interfaceOnly ? [.foregroundInteractive, .opensInterface] : [.foregroundInteractive])]
     }
     var actionCatalogEntries: [ActionCatalogEntry] {
-        parameterized ? [] : [.init(reference: .init(key: actionDefinitions[0].key), title: "Change fixture")]
+        parameterized ? presets : [.init(reference: .init(key: actionDefinitions[0].key), title: "Change fixture")]
     }
     var additionalQueries: [PluginVoiceQuery] = []
     var voiceQueries: [PluginVoiceQuery] {

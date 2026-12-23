@@ -4346,7 +4346,14 @@ final class PluginHost: ObservableObject {
         plugins: { [weak self] in self?.activePlugins ?? [] },
         openFeature: { [weak self] id in
             self?.makePluginActionExecutionHostContext().openProviderSettings(providerID: id)
-        }
+        },
+        workflowCatalog: VoiceWorkflowCatalog(registry: actionRegistry,
+            workflows: { [weak self] in self?.automationController.workflows ?? [] },
+            open: { [weak self] id in
+                guard let present = self?.appPresentationHandler else { return false }
+                present(.settings(.automationWorkflow(id)))
+                return true
+            })
     )
 
     private func makePluginActionExecutionHostContext() -> PluginActionExecutionHostContext {
