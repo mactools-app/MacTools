@@ -10,6 +10,7 @@ Two host surfaces cover the cases:
 
 - **Non-interactive pages** share one passive container sized to the display. It ignores mouse events, so clicks fall through to whatever is underneath, and several pages on the same display render inside it.
 - **Interactive pages** get one borderless window sized exactly to the page, which makes the region draggable without first activating anything.
+- **Transparent by default.** The WKWebView canvas is transparent, so gaps in the page show the desktop. Keep `html`/`body` (and any full-size container) transparent when a floating widget look is wanted; setting an opaque background color there will paint that color instead.
 
 Position is stored as the bottom-left origin in screen coordinates (`offsetX`, `offsetY`) plus width and height. Choosing a preset writes those values once; afterwards dragging, nudging, and resizing never snap back to the anchor. Geometry is clamped inside the target display. A stable `screenID` remembers which display a page belongs to across hot-plug and relaunch.
 
