@@ -256,7 +256,7 @@ final class TranslatorCoordinator {
             }
             panelController?.update(snapshot: snapshot)
         case .openEngineSelection:
-            guard let engineSelector else { return }
+            guard snapshot.mode == .translation, let engineSelector else { return }
             let options = engineSelector.engineOptions()
             snapshot.engineOptions = options
             snapshot.configuredServiceIDs = options.map(\.id)
@@ -307,7 +307,9 @@ final class TranslatorCoordinator {
         let capturedText = result.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !capturedText.isEmpty else {
             let permissionMessage = TranslatorPanelError.permissionRequired.message(localization: localization)
-            let notice: TranslatorPanelNotice? = result.failureReason == permissionMessage
+            let isPermissionError = result.failureKind == .permissionRequired
+                || result.failureReason == permissionMessage
+            let notice: TranslatorPanelNotice? = isPermissionError
                 ? TranslatorPanelNotice(
                     error: .permissionRequired,
                     message: permissionMessage,
@@ -433,7 +435,7 @@ final class TranslatorCoordinator {
                     panelController?.show(snapshot: snapshot, focusSource: false, placement: .preserveCurrent)
                 } else {
                     snapshot.activity = .ready
-                    snapshot.isPinned = wasPinned
+                    snapshot.isPinned = false
                 }
                 return
             }
@@ -471,6 +473,7 @@ final class TranslatorCoordinator {
             let recognitionResult = try await ocrTextRecognizer.recognizeText(in: screenshot)
             guard !Task.isCancelled, captureToken == currentCaptureToken else { return }
             captureTask = nil
+            let currentIsPinned = snapshot.isPinned
 
             let recognizedText = recognitionResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !recognizedText.isEmpty else {
@@ -478,7 +481,7 @@ final class TranslatorCoordinator {
                     .missingOCRText,
                     recovery: .recaptureRegion,
                     mode: mode,
-                    wasPinned: wasPinned,
+                    wasPinned: currentIsPinned,
                     shouldShowPanel: false,
                     placement: placement
                 )
@@ -499,7 +502,7 @@ final class TranslatorCoordinator {
                 notice: nil,
                 engineOptions: nil,
                 engineSelectionError: nil,
-                isPinned: wasPinned
+                isPinned: currentIsPinned
             )
 
             switch mode {
@@ -511,12 +514,13 @@ final class TranslatorCoordinator {
         } catch {
             guard !Task.isCancelled, captureToken == currentCaptureToken else { return }
             captureTask = nil
+            let currentIsPinned = snapshot.isPinned
             let panelError = Self.panelError(forOCR: error, localization: localization)
             showScreenshotError(
                 panelError,
                 recovery: .recaptureRegion,
                 mode: mode,
-                wasPinned: wasPinned,
+                wasPinned: currentIsPinned,
                 shouldShowPanel: false,
                 placement: placement
             )
@@ -730,10 +734,10 @@ final class TranslatorCoordinator {
 
     private func handleSelectTarget(_ target: TranslatorLanguage) {
         let previousTarget = snapshot.targetLanguage
-        targetOverride = target
-        let languages = resolveLanguages(for: snapshot.sourceText)
+        let languages = resolveLanguages(for: snapshot.sourceText, candidateTargetOverride: target)
         guard languages.target != previousTarget else { return }
 
+        targetOverride = target
         cancelAllTranslationTasks()
         snapshot.sourceLanguage = languages.source
         snapshot.targetLanguage = languages.target
@@ -751,7 +755,7 @@ final class TranslatorCoordinator {
     }
 
     private func handleApplyEngineSelection(ids: Set<String>, translate: Bool) {
-        guard let engineSelector else { return }
+        guard snapshot.mode == .translation, let engineSelector else { return }
 
         let currentOptions = engineSelector.engineOptions()
         let currentSelectedIDs = Set(currentOptions.filter(\.isSelected).map(\.id))
@@ -859,7 +863,7 @@ final class TranslatorCoordinator {
                 return
             } catch {
                 TranslatorLog.provider.error("translation failed")
-                let message = Self.userFacingMessage(for: error, localization: localization)
+                let message = TranslatorErrorFormatting.userFacingMessage(for: error, localization: localization)
                 self?.finishProviderTask(
                     providerID: providerID,
                     batchToken: currentBatchToken,
@@ -925,23 +929,26 @@ final class TranslatorCoordinator {
         engineSelector?.configuredServiceIDs() ?? []
     }
 
-    private func resolveLanguages(for text: String) -> TranslatorLanguageSelection {
+    private func resolveLanguages(
+        for text: String,
+        candidateTargetOverride: TranslatorLanguage? = nil
+    ) -> TranslatorLanguageSelection {
         let preferredPair = languagePreferenceStore.loadPair()
         let automatic = AutomaticLanguageSelector(
             detector: languageDetector,
             preferredPair: preferredPair
         ).select(text: text)
 
-        if let targetOverride, automatic.source != targetOverride {
-            return TranslatorLanguageSelection(source: automatic.source, target: targetOverride)
+        let effectiveOverride = candidateTargetOverride ?? targetOverride
+        if let effectiveOverride, automatic.source != effectiveOverride {
+            return TranslatorLanguageSelection(source: automatic.source, target: effectiveOverride)
         }
         return automatic
     }
 
     private func idleResultsForTranslationMode() -> [TranslatorProviderResult] {
         guard let engineSelector else { return [] }
-        return engineSelector.engineOptions()
-            .filter(\.isSelected)
+        return engineSelector.enabledEngines()
             .map {
                 TranslatorProviderResult(
                     id: $0.id,
@@ -955,9 +962,7 @@ final class TranslatorCoordinator {
 
     private func currentEnabledEnginesForRebuild() -> [(id: String, title: String)] {
         if let engineSelector {
-            return engineSelector.engineOptions()
-                .filter(\.isSelected)
-                .map { ($0.id, $0.title) }
+            return engineSelector.enabledEngines()
         }
         return providerFactory().map { ($0.id, $0.title) }
     }
@@ -1015,28 +1020,6 @@ final class TranslatorCoordinator {
             return localization.string("ocr.error.emptyResult", defaultValue: "截图中没有识别到文字。")
         }
         return message
-    }
-
-    nonisolated private static func userFacingMessage(
-        for error: Error,
-        localization: PluginLocalization
-    ) -> String {
-        if let error = error as? OpenAICompatibleClientError {
-            return error.errorDescription(localization: localization)
-        }
-        if let error = error as? OpenAICompatibleConfigurationError {
-            return error.errorDescription(localization: localization)
-        }
-        if let error = error as? TranslationPromptRendererError {
-            return error.errorDescription(localization: localization)
-        }
-        if let error = error as? OpenAICompatibleSecretStoreError {
-            return error.errorDescription(localization: localization)
-        }
-        if let error = error as? TranslatorProviderProfileValidationError {
-            return error.errorDescription(localization: localization)
-        }
-        return error.localizedDescription
     }
 
     private func copy(_ text: String?) {

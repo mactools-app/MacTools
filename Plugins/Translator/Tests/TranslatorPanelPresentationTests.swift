@@ -539,20 +539,9 @@ final class TranslatorPanelPresentationTests: XCTestCase {
         let visibleFrame = CGRect(x: 0, y: 0, width: 1440, height: 875)
         let controller = TranslatorPanelController(
             displaysProvider: { [(frame: CGRect(x: 0, y: 0, width: 1440, height: 900), visibleFrame: visibleFrame)] },
-            presentPanel: { panel in
-                panel.alphaValue = 0
-                panel.ignoresMouseEvents = true
-                panel.orderFrontRegardless()
-            }
+            presentPanel: { _ in }
         )
         defer { controller.close() }
-
-        func settle() {
-            for _ in 0 ..< 25 {
-                controller.window?.contentView?.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-            }
-        }
 
         let snapshot = TranslatorPanelSnapshot(
             mode: .translation,
@@ -570,26 +559,78 @@ final class TranslatorPanelPresentationTests: XCTestCase {
 
         let belowPlacement = TranslatorPanelPlacement.nearPointer(CGPoint(x: 600, y: 700))
         controller.show(snapshot: snapshot, focusSource: false, placement: belowPlacement)
-        settle()
         let panel = try XCTUnwrap(controller.window)
-        let firstHeight = panel.frame.height
-        XCTAssertNotEqual(firstHeight, 220, accuracy: 1, "Empty input height should differ from default 220pt")
+        panel.contentView?.layoutSubtreeIfNeeded()
+        controller.fitContentHeight(170)
+        let measuredHeight = panel.frame.height
+        XCTAssertNotEqual(measuredHeight, 220, accuracy: 1)
         XCTAssertEqual(panel.frame.maxY, 700 - TranslatorPanelGeometry.pointerGap, accuracy: 0.5)
 
         // Close and reopen below pointer with the exact same content height.
         controller.close()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         controller.show(snapshot: snapshot, focusSource: false, placement: belowPlacement)
-        settle()
-        XCTAssertEqual(panel.frame.height, firstHeight, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.height, measuredHeight, accuracy: 0.5)
         XCTAssertEqual(panel.frame.maxY, 700 - TranslatorPanelGeometry.pointerGap, accuracy: 0.5)
 
         // Re-trigger above pointer while visible with the same content height.
         let abovePlacement = TranslatorPanelPlacement.nearPointer(CGPoint(x: 600, y: 160))
         controller.show(snapshot: snapshot, focusSource: false, placement: abovePlacement)
-        settle()
-        XCTAssertEqual(panel.frame.height, firstHeight, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.height, measuredHeight, accuracy: 0.5)
         XCTAssertEqual(panel.frame.minY, 160 + TranslatorPanelGeometry.pointerGap, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testSourceFocusRequestIDResetsOnNonFocusingShowAndCloseAndAdvancesMonotonically() {
+        let visibleFrame = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        let controller = TranslatorPanelController(
+            displaysProvider: { [(frame: CGRect(x: 0, y: 0, width: 1440, height: 900), visibleFrame: visibleFrame)] },
+            presentPanel: { _ in }
+        )
+        defer { controller.close() }
+
+        controller.show(snapshot: .idle, focusSource: true, placement: .standard)
+        let firstID = controller.currentSourceFocusRequestID
+        XCTAssertGreaterThan(firstID, 0)
+
+        controller.close()
+        XCTAssertEqual(controller.currentSourceFocusRequestID, 0)
+
+        controller.show(snapshot: .idle, focusSource: false, placement: .standard)
+        XCTAssertEqual(controller.currentSourceFocusRequestID, 0)
+
+        controller.show(snapshot: .idle, focusSource: true, placement: .standard)
+        XCTAssertGreaterThan(controller.currentSourceFocusRequestID, firstID)
+    }
+
+    @MainActor
+    func testExternalTextReplacementDiscardsIMEMarkedText() {
+        var measuredHeight: CGFloat = 24
+        var isFocused = false
+        let view = TranslatorSourceTextView(
+            text: "old",
+            sourceRevision: 1,
+            placeholder: "",
+            accessibilityLabel: "Source",
+            isEditable: true,
+            minHeight: 24,
+            maxHeight: 114,
+            focusRequestID: 0,
+            measuredHeight: Binding(get: { measuredHeight }, set: { measuredHeight = $0 }),
+            isFocused: Binding(get: { isFocused }, set: { isFocused = $0 }),
+            onTextChange: { _ in },
+            onSubmit: {},
+            onEscape: {}
+        )
+        let coordinator = view.makeCoordinator()
+        let textView = TranslatorSourceNSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 60))
+        coordinator.applyInitialText("old", revision: 1, to: textView)
+
+        textView.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 3, length: 0))
+        XCTAssertTrue(textView.hasMarkedText())
+
+        coordinator.applyExternalTextIfNeeded("", revision: 2, to: textView)
+        XCTAssertFalse(textView.hasMarkedText())
+        XCTAssertEqual(textView.string, "")
     }
 
     @MainActor

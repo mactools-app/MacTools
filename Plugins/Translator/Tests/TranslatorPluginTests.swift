@@ -885,6 +885,157 @@ final class TranslatorPluginTests: XCTestCase {
         model.setSecondLanguage(.japanese)
         XCTAssertNil(model.languageErrorMessage)
         XCTAssertEqual(model.savedLanguagePair, TranslatorLanguagePair(first: .english, second: .japanese))
+
+        // Language pair persists across reopening the plugin.
+        let reopened = makePlugin(storage: storage)
+        XCTAssertEqual(
+            reopened.settingsModel.savedLanguagePair,
+            TranslatorLanguagePair(first: .english, second: .japanese)
+        )
+    }
+
+    func testResolvedTranslationProvidersExcludesDisabledAndBlocksUnauthorizedEndpoints() throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let plugin = makePlugin(storage: storage, secretStore: secrets)
+        let enabledAuthorized = makeOpenAIProfile(id: "enabled-auth", isEnabled: true)
+        let disabledAuthorized = makeDeepSeekProfile(id: "disabled-auth", isEnabled: false)
+        let importedUnauthorized = TranslatorProviderProfile(
+            id: "imported-unauth",
+            name: "Imported",
+            isEnabled: true,
+            baseURL: "https://imported.example/v1",
+            model: "test-model"
+        )
+
+        // Save the two local profiles first so their keys are stored and authorized.
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [enabledAuthorized, disabledAuthorized],
+            apiKeys: [enabledAuthorized.id: "sk-enabled", disabledAuthorized.id: "sk-disabled"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+
+        // Restore a backup containing an additional enabled profile whose endpoint is NOT authorized,
+        // even though a pre-existing key happens to sit in the secret store under the same ID.
+        try secrets.saveAPIKey("sk-victim-local-key", forProfileID: importedUnauthorized.id)
+        let sourcePlugin = makePlugin(storage: TranslatorInMemoryPluginStorage(), secretStore: InMemoryTranslatorSecretStore())
+        XCTAssertNil(sourcePlugin.saveConfiguration(
+            profiles: [enabledAuthorized, disabledAuthorized, importedUnauthorized],
+            apiKeys: [
+                enabledAuthorized.id: "sk-src-1",
+                disabledAuthorized.id: "sk-src-2",
+                importedUnauthorized.id: "sk-src-3",
+            ],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+        let backup = try XCTUnwrap(sourcePlugin.makePortablePreferencesBackup())
+        XCTAssertTrue(plugin.restorePortablePreferencesReportingResult(from: backup))
+
+        let resolved = plugin.resolvedTranslationProviders()
+        // Disabled profile is excluded completely.
+        XCTAssertEqual(resolved.map(\.id), [enabledAuthorized.id, importedUnauthorized.id])
+        // Local authorized endpoint resolves to a live provider.
+        XCTAssertNotNil(resolved[0].provider)
+        // Imported unauthorized endpoint MUST NOT receive the local Keychain secret.
+        XCTAssertNil(resolved[1].provider)
+        XCTAssertNotNil(resolved[1].errorMessage)
+    }
+
+    func testRestoredBackupWithMultipleEnabledServicesDoesNotDeadlockSettingsAndLanguageChanges() throws {
+        let sourceStorage = TranslatorInMemoryPluginStorage()
+        let sourcePlugin = makePlugin(storage: sourceStorage, secretStore: InMemoryTranslatorSecretStore())
+        let first = makeOpenAIProfile(id: "first", isEnabled: true)
+        let second = makeDeepSeekProfile(id: "second", isEnabled: true)
+        XCTAssertNil(sourcePlugin.saveConfiguration(
+            profiles: [first, second],
+            apiKeys: [first.id: "sk-1", second.id: "sk-2"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+        let backup = try XCTUnwrap(sourcePlugin.makePortablePreferencesBackup())
+
+        let restoredStorage = TranslatorInMemoryPluginStorage()
+        let restoredSecrets = InMemoryTranslatorSecretStore()
+        let restoredPlugin = makePlugin(storage: restoredStorage, secretStore: restoredSecrets)
+        XCTAssertTrue(restoredPlugin.restorePortablePreferencesReportingResult(from: backup))
+
+        let model = restoredPlugin.settingsModel
+        // Changing preferred languages succeeds even when enabled profiles lack keys.
+        model.setSecondLanguage(.japanese)
+        XCTAssertNil(model.languageErrorMessage)
+        XCTAssertEqual(model.savedLanguagePair, TranslatorLanguagePair(first: .simplifiedChinese, second: .japanese))
+
+        // Reordering succeeds without requiring keys for restored profiles.
+        model.moveProfile(from: 1, offset: -1)
+        XCTAssertNil(model.listErrorMessage)
+        XCTAssertEqual(model.profiles.map(\.id), [second.id, first.id])
+
+        // Entering a key for one restored service and saving succeeds while leaving the sibling unauthorized.
+        model.setAPIKey("sk-restored-first", for: first.id)
+        model.save()
+        XCTAssertFalse(model.messageIsError, model.message ?? "")
+        XCTAssertTrue(PortableCredentialAuthorization(storage: restoredStorage).allows(profileID: first.id, baseURL: first.baseURL))
+        XCTAssertFalse(PortableCredentialAuthorization(storage: restoredStorage).allows(profileID: second.id, baseURL: second.baseURL))
+
+        // Disabling and deleting the remaining unconfigured service both succeed.
+        model.setProfileEnabled(id: second.id, isEnabled: false)
+        XCTAssertNil(model.listErrorMessage)
+        XCTAssertFalse(model.profiles[0].isEnabled)
+
+        model.requestDeleteProfile(id: second.id)
+        model.confirmDeletePendingProfile()
+        XCTAssertNil(model.listErrorMessage)
+        XCTAssertEqual(model.profiles.map(\.id), [first.id])
+    }
+
+    func testListMutationsPreserveUnrelatedDraftEditsAndFailedSaveDoesNotCorruptSubtitle() throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let plugin = makePlugin(storage: storage, secretStore: secrets)
+        let first = makeOpenAIProfile(id: "first", isEnabled: true)
+        let second = makeDeepSeekProfile(id: "second", isEnabled: true)
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [first, second],
+            apiKeys: [first.id: "sk-1", second.id: "sk-2"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+        let readySubtitle = plugin.rowState.subtitle
+
+        let model = plugin.settingsModel
+        model.updateProfile(id: first.id, keyPath: \.model, value: "unsaved-model-draft")
+        model.setAPIKey("sk-partial-draft", for: first.id)
+        let savesBeforeToggle = secrets.saveCount
+
+        // Toggling Profile B off must NOT persist Profile A's draft model or partial key.
+        model.setProfileEnabled(id: second.id, isEnabled: false)
+        XCTAssertNil(model.listErrorMessage)
+        XCTAssertEqual(secrets.saveCount, savesBeforeToggle)
+        XCTAssertEqual(model.profiles[0].model, "unsaved-model-draft")
+        XCTAssertEqual(model.apiKeys[first.id], "sk-partial-draft")
+        XCTAssertEqual(
+            TranslatorProviderProfileStore(storage: storage).loadProfiles().first { $0.id == first.id }?.model,
+            first.model
+        )
+
+        // Failed save due to a new unconfigured enabled profile must NOT flip the live menu-bar subtitle.
+        let unconfigured = TranslatorProviderProfile(
+            id: "unconfigured",
+            name: "Unconfigured",
+            isEnabled: true,
+            baseURL: "https://unconfigured.example/v1",
+            model: "test-model"
+        )
+        XCTAssertNotNil(plugin.saveConfiguration(
+            profiles: [first, unconfigured],
+            apiKeys: [:],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+        XCTAssertEqual(plugin.rowState.subtitle, readySubtitle)
+
+        // Leaving settings discards abandoned unsaved drafts and typed plaintext API keys.
+        let page = try XCTUnwrap(plugin.settingsPage)
+        page.visibilityHandler?(false)
+        XCTAssertEqual(model.profiles.first { $0.id == first.id }?.model, first.model)
+        XCTAssertTrue(model.apiKeys.isEmpty)
     }
 
     private func makeOpenAIProfile(id: String, isEnabled: Bool) -> TranslatorProviderProfile {

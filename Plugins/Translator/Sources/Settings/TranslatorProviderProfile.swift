@@ -146,7 +146,8 @@ struct TranslatorProviderProfileStore {
             return []
         }
 
-        return profiles
+        var seenIDs = Set<String>()
+        return profiles.filter { seenIDs.insert($0.id).inserted }
     }
 
     func saveProfiles(_ profiles: [TranslatorProviderProfile]) throws {

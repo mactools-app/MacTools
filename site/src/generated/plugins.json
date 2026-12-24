@@ -25642,7 +25642,7 @@
       "releaseNotesURL": null,
       "route": "/plugins/translator/",
       "summary": "划词、截图与输入翻译，支持多引擎对比和本机文字提取",
-      "version": "1.2.1"
+      "version": "2.0.0"
     },
     {
       "capabilities": {

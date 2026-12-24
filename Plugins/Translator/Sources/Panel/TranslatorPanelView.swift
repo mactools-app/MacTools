@@ -70,11 +70,29 @@ struct TranslatorPanelView: View {
     @FocusState private var focusedSpeakTarget: SpeakFocusTarget?
 
     let snapshot: TranslatorPanelSnapshot
+    let presentation: TranslatorPanelPresentation
     let sourceFocusRequestID: UInt
     let maxPanelHeight: CGFloat
     let localization: PluginLocalization
     let onCopyFeedback: () -> Void
     let onAction: (TranslatorPanelAction) -> Void
+
+    init(
+        snapshot: TranslatorPanelSnapshot,
+        sourceFocusRequestID: UInt,
+        maxPanelHeight: CGFloat,
+        localization: PluginLocalization,
+        onCopyFeedback: @escaping () -> Void,
+        onAction: @escaping (TranslatorPanelAction) -> Void
+    ) {
+        self.snapshot = snapshot
+        self.presentation = TranslatorPanelPresentation(snapshot: snapshot)
+        self.sourceFocusRequestID = sourceFocusRequestID
+        self.maxPanelHeight = maxPanelHeight
+        self.localization = localization
+        self.onCopyFeedback = onCopyFeedback
+        self.onAction = onAction
+    }
 
     @State private var sourceHeight: CGFloat = 24
     @State private var headerHeight: CGFloat = 44
@@ -94,10 +112,6 @@ struct TranslatorPanelView: View {
     @State private var checklistDraft = TranslatorEngineChecklistState(options: [])
     @State private var activeCopyFeedback: CopyTarget?
     @State private var copyFeedbackTask: Task<Void, Never>?
-
-    private var presentation: TranslatorPanelPresentation {
-        TranslatorPanelPresentation(snapshot: snapshot)
-    }
 
     private func text(_ key: String, _ defaultValue: String) -> String {
         localization.string(key, defaultValue: defaultValue)
@@ -1006,16 +1020,24 @@ struct TranslatorPanelView: View {
                 insetGroupDivider
 
                 ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
-                            if index > 0 {
-                                insetGroupDivider
+                    if options.isEmpty {
+                        Text(text("settings.empty.title", "尚未添加翻译服务"))
+                            .font(PluginTypography.detail.font)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                            .padding(.horizontal, Layout.groupInnerPadding)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                                if index > 0 {
+                                    insetGroupDivider
+                                }
+                                checklistRow(option: option, index: index)
                             }
-                            checklistRow(option: option, index: index)
                         }
-                    }
-                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                        checklistContentHeight = height
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                            checklistContentHeight = height
+                        }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)

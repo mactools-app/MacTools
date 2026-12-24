@@ -43,7 +43,12 @@ final class TranslatorSettingsModel: ObservableObject {
         [String: String],
         TranslatorLanguagePair
     ) -> TranslatorSettingsSaveOutcome
-    private let onSaveLanguagePair: (TranslatorLanguagePair) -> TranslatorSettingsSaveOutcome
+    private let onSaveLanguagePair: ((TranslatorLanguagePair) -> TranslatorSettingsSaveOutcome)?
+    private let onSetProfileEnabled: (
+        (String, Bool, TranslatorProviderProfile, String?) -> TranslatorSettingsSaveOutcome
+    )?
+    private let onReorderProfiles: (([TranslatorProviderProfile]) -> TranslatorSettingsSaveOutcome)?
+    private let onDeleteProfile: ((String) -> TranslatorSettingsSaveOutcome)?
     private let onMakeProfile: (TranslatorServicePreset, [TranslatorProviderProfile]) -> TranslatorProviderProfile
     private let onStructureChange: () -> Void
 
@@ -59,6 +64,11 @@ final class TranslatorSettingsModel: ObservableObject {
             TranslatorLanguagePair
         ) -> TranslatorSettingsSaveOutcome,
         onSaveLanguagePair: ((TranslatorLanguagePair) -> TranslatorSettingsSaveOutcome)? = nil,
+        onSetProfileEnabled: (
+            (String, Bool, TranslatorProviderProfile, String?) -> TranslatorSettingsSaveOutcome
+        )? = nil,
+        onReorderProfiles: (([TranslatorProviderProfile]) -> TranslatorSettingsSaveOutcome)? = nil,
+        onDeleteProfile: ((String) -> TranslatorSettingsSaveOutcome)? = nil,
         onMakeProfile: @escaping (TranslatorServicePreset, [TranslatorProviderProfile]) -> TranslatorProviderProfile,
         onStructureChange: @escaping () -> Void = {}
     ) {
@@ -73,9 +83,10 @@ final class TranslatorSettingsModel: ObservableObject {
         self.localization = localization
         self.isEndpointAuthorized = isEndpointAuthorized
         self.onSave = onSave
-        self.onSaveLanguagePair = onSaveLanguagePair ?? { pair in
-            onSave(profiles, [:], pair)
-        }
+        self.onSaveLanguagePair = onSaveLanguagePair
+        self.onSetProfileEnabled = onSetProfileEnabled
+        self.onReorderProfiles = onReorderProfiles
+        self.onDeleteProfile = onDeleteProfile
         self.onMakeProfile = onMakeProfile
         self.onStructureChange = onStructureChange
     }
@@ -145,6 +156,36 @@ final class TranslatorSettingsModel: ObservableObject {
         message = nil
         messageIsError = false
         listErrorMessage = nil
+
+        if let onSetProfileEnabled {
+            let candidate = profiles[index]
+            let typedKey = apiKeys[id]
+            switch onSetProfileEnabled(id, isEnabled, candidate, typedKey) {
+            case let .saved(savedProfiles, _, savedStoredKeyIDs):
+                if isEnabled, let persisted = savedProfiles.first(where: { $0.id == id }) {
+                    profiles[index] = persisted
+                    if typedKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                        apiKeys.removeValue(forKey: id)
+                    }
+                    newlyAddedProfileIDs.remove(id)
+                }
+                storedKeyProfileIDs = savedStoredKeyIDs
+                hasLoadedCredentialStatuses = true
+                message = localization.string("settings.message.saved", defaultValue: "已保存")
+                messageIsError = false
+                listErrorMessage = nil
+            case let .failed(errorMessage):
+                restoreProviderListState(previousState)
+                if candidate.validationError != nil {
+                    revealValidationFailure(for: candidate)
+                } else if profiles.contains(where: { $0.id == id }) {
+                    selectedProfileID = id
+                }
+                listErrorMessage = errorMessage
+            }
+            return
+        }
+
         persistProviderListChange(
             previousState: previousState,
             preferredSelectionID: selectedProfileID,
@@ -160,11 +201,32 @@ final class TranslatorSettingsModel: ObservableObject {
 
         let previousState = providerListState()
         profiles.swapAt(index, target)
-        let movedID = profiles[target].id
+        let movedProfile = profiles[target]
+        let movedID = movedProfile.id
+        let selectionChanged = selectedProfileID != movedID
         selectedProfileID = movedID
+        if selectionChanged {
+            isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: movedProfile)
+        }
         message = nil
         messageIsError = false
         listErrorMessage = nil
+
+        if let onReorderProfiles {
+            switch onReorderProfiles(profiles) {
+            case let .saved(_, _, savedStoredKeyIDs):
+                storedKeyProfileIDs = savedStoredKeyIDs
+                hasLoadedCredentialStatuses = true
+                message = localization.string("settings.message.saved", defaultValue: "已保存")
+                messageIsError = false
+                listErrorMessage = nil
+            case let .failed(errorMessage):
+                restoreProviderListState(previousState)
+                listErrorMessage = errorMessage
+            }
+            return
+        }
+
         persistProviderListChange(
             previousState: previousState,
             preferredSelectionID: movedID,
@@ -190,14 +252,45 @@ final class TranslatorSettingsModel: ObservableObject {
 
         pendingDeletionProfile = nil
         let previousState = providerListState()
+        let wasEmpty = profiles.isEmpty
         let deletedID = profiles[index].id
         profiles.remove(at: index)
         apiKeys.removeValue(forKey: deletedID)
+        newlyAddedProfileIDs.remove(deletedID)
         let nextSelectionID = profiles.indices.contains(index) ? profiles[index].id : profiles.last?.id
+        let selectionChanged = selectedProfileID != nextSelectionID
         selectedProfileID = nextSelectionID
+        if selectionChanged {
+            if let nextSelected = selectedProfile {
+                isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: nextSelected)
+            } else {
+                isAdvancedExpanded = false
+            }
+        }
         message = nil
         messageIsError = false
         listErrorMessage = nil
+
+        if let onDeleteProfile {
+            switch onDeleteProfile(deletedID) {
+            case let .saved(_, _, savedStoredKeyIDs):
+                storedKeyProfileIDs = savedStoredKeyIDs
+                hasLoadedCredentialStatuses = true
+                message = profiles.isEmpty
+                    ? nil
+                    : localization.string("settings.message.saved", defaultValue: "已保存")
+                messageIsError = false
+                listErrorMessage = nil
+                if wasEmpty != profiles.isEmpty {
+                    onStructureChange()
+                }
+            case let .failed(errorMessage):
+                restoreProviderListState(previousState)
+                listErrorMessage = errorMessage
+            }
+            return
+        }
+
         persistProviderListChange(
             previousState: previousState,
             preferredSelectionID: nextSelectionID,
@@ -206,15 +299,24 @@ final class TranslatorSettingsModel: ObservableObject {
     }
 
     func updateProfile<Value>(
+        id: String,
+        keyPath: WritableKeyPath<TranslatorProviderProfile, Value>,
+        value: Value
+    ) {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[index][keyPath: keyPath] = value
+        message = nil
+        messageIsError = false
+        listErrorMessage = nil
+    }
+
+    func updateProfile<Value>(
         at index: Int,
         keyPath: WritableKeyPath<TranslatorProviderProfile, Value>,
         value: Value
     ) {
         guard profiles.indices.contains(index) else { return }
-        profiles[index][keyPath: keyPath] = value
-        message = nil
-        messageIsError = false
-        listErrorMessage = nil
+        updateProfile(id: profiles[index].id, keyPath: keyPath, value: value)
     }
 
     func setAPIKey(_ key: String, for profileID: String) {
@@ -241,6 +343,7 @@ final class TranslatorSettingsModel: ObservableObject {
             ? TranslatorLanguagePair(first: firstLanguage, second: secondLanguage)
             : savedLanguagePair
         let failingProfile = firstValidationFailingProfile(in: profiles, apiKeys: apiKeys)
+            ?? firstCredentialFailingProfile(in: profiles, apiKeys: apiKeys)
 
         switch onSave(profiles, apiKeys, languagePair) {
         case let .saved(savedProfiles, savedPair, savedStoredKeyIDs):
@@ -339,6 +442,7 @@ final class TranslatorSettingsModel: ObservableObject {
     private struct ProviderListState {
         var profiles: [TranslatorProviderProfile]
         var apiKeys: [String: String]
+        var newlyAddedProfileIDs: Set<String>
         var selectedProfileID: String?
         var isAdvancedExpanded: Bool
     }
@@ -347,9 +451,18 @@ final class TranslatorSettingsModel: ObservableObject {
         ProviderListState(
             profiles: profiles,
             apiKeys: apiKeys,
+            newlyAddedProfileIDs: newlyAddedProfileIDs,
             selectedProfileID: selectedProfileID,
             isAdvancedExpanded: isAdvancedExpanded
         )
+    }
+
+    private func restoreProviderListState(_ state: ProviderListState) {
+        profiles = state.profiles
+        apiKeys = state.apiKeys
+        newlyAddedProfileIDs = state.newlyAddedProfileIDs
+        selectedProfileID = state.selectedProfileID
+        isAdvancedExpanded = state.isAdvancedExpanded
     }
 
     private func persistLanguagePairChange() {
@@ -363,12 +476,15 @@ final class TranslatorSettingsModel: ObservableObject {
         }
 
         languageErrorMessage = nil
-        switch onSaveLanguagePair(pair) {
+        let outcome = onSaveLanguagePair?(pair) ?? onSave(profiles, [:], pair)
+        switch outcome {
         case let .saved(_, savedPair, _):
             savedLanguagePair = savedPair
             firstLanguage = savedPair.first
             secondLanguage = savedPair.second
         case let .failed(errorMessage):
+            firstLanguage = savedLanguagePair.first
+            secondLanguage = savedLanguagePair.second
             languageErrorMessage = errorMessage
         }
     }
@@ -390,10 +506,7 @@ final class TranslatorSettingsModel: ObservableObject {
                 showSavedMessage: true
             )
         case let .failed(errorMessage):
-            profiles = previousState.profiles
-            apiKeys = previousState.apiKeys
-            selectedProfileID = previousState.selectedProfileID
-            isAdvancedExpanded = previousState.isAdvancedExpanded
+            restoreProviderListState(previousState)
 
             if let failingProfile {
                 revealValidationFailure(for: failingProfile)
@@ -412,7 +525,6 @@ final class TranslatorSettingsModel: ObservableObject {
         preferredSelectionID: String?,
         showSavedMessage: Bool
     ) {
-        let wasEmpty = profiles.isEmpty
         profiles = savedProfiles
         firstLanguage = savedPair.first
         secondLanguage = savedPair.second
@@ -438,9 +550,6 @@ final class TranslatorSettingsModel: ObservableObject {
         messageIsError = false
         listErrorMessage = nil
         languageErrorMessage = nil
-        if wasEmpty != savedProfiles.isEmpty {
-            onStructureChange()
-        }
     }
 
     private func firstValidationFailingProfile(
@@ -452,6 +561,21 @@ final class TranslatorSettingsModel: ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty == false
             return (profile.isEnabled || hasTypedKey) && profile.validationError != nil
+        }
+    }
+
+    private func firstCredentialFailingProfile(
+        in candidateProfiles: [TranslatorProviderProfile],
+        apiKeys candidateKeys: [String: String]
+    ) -> TranslatorProviderProfile? {
+        candidateProfiles.first { profile in
+            guard profile.isEnabled else { return false }
+            let hasTypedKey = candidateKeys[profile.id]?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty == false
+            guard !hasTypedKey else { return false }
+            let status = credentialStatus(for: profile)
+            return status == .missing || status == .needsReauthorization
         }
     }
 
@@ -540,17 +664,7 @@ struct TranslatorSettingsView: View {
 
                     if let listErrorMessage = model.listErrorMessage {
                         PluginSettingsListDivider()
-                        HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(PluginSettingsTheme.Typography.statusBadge)
-                                .foregroundStyle(.red)
-                            Text(listErrorMessage)
-                                .font(PluginSettingsTheme.Typography.rowDescription)
-                                .foregroundStyle(.red)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                        }
-                        .pluginSettingsListRowPadding()
+                        errorBannerRow(listErrorMessage)
                     }
                 }
             }
@@ -671,6 +785,7 @@ struct TranslatorSettingsView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             HStack(spacing: 2) {
                 iconButton(
@@ -719,7 +834,8 @@ struct TranslatorSettingsView: View {
                 text: validationError.errorDescription(localization: localization),
                 systemImage: "exclamationmark.triangle.fill",
                 foreground: .orange,
-                background: Color.orange.opacity(0.14)
+                background: Color.orange.opacity(0.14),
+                allowsTruncation: true
             )
         } else {
             switch credentialStatus {
@@ -757,23 +873,26 @@ struct TranslatorSettingsView: View {
 
     @ViewBuilder
     private var serviceDetailSection: some View {
-        if let index = model.selectedProfileIndex {
-            let profile = model.profiles[index]
+        if let profile = model.selectedProfile {
             let credentialStatus = model.credentialStatus(for: profile)
+            let nameTitle = localization.string("settings.provider.name.title", defaultValue: "名称")
+            let modelTitle = localization.string("settings.provider.model.title", defaultValue: "模型")
 
             VStack(spacing: 0) {
                 fieldRow(
-                    title: localization.string("settings.provider.name.title", defaultValue: "名称"),
+                    title: nameTitle,
                     description: localization.string("settings.provider.name.description", defaultValue: "显示在翻译结果卡片上。")
                 ) {
                     TextField(
                         "",
-                        text: profileBinding(for: index, keyPath: \.name),
+                        text: profileBinding(for: profile.id, keyPath: \.name),
                         prompt: Text("OpenAI")
                     )
+                    .id(profile.id)
                     .labelsHidden()
+                    .accessibilityLabel(nameTitle)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 320)
+                    .frame(minWidth: 180, idealWidth: 240, maxWidth: 320)
                 }
 
                 PluginSettingsListDivider()
@@ -783,22 +902,24 @@ struct TranslatorSettingsView: View {
                 PluginSettingsListDivider()
 
                 fieldRow(
-                    title: localization.string("settings.provider.model.title", defaultValue: "模型"),
+                    title: modelTitle,
                     description: localization.string("settings.provider.model.description", defaultValue: "用于翻译的模型名称。")
                 ) {
                     TextField(
                         "",
-                        text: profileBinding(for: index, keyPath: \.model),
+                        text: profileBinding(for: profile.id, keyPath: \.model),
                         prompt: Text(TranslatorServicePreset.openAI.model)
                     )
+                    .id(profile.id)
                     .labelsHidden()
+                    .accessibilityLabel(modelTitle)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 320)
+                    .frame(minWidth: 180, idealWidth: 240, maxWidth: 320)
                 }
 
                 PluginSettingsListDivider()
 
-                advancedDisclosure(index: index, credentialStatus: credentialStatus)
+                advancedDisclosure(profileID: profile.id, credentialStatus: credentialStatus)
 
                 PluginSettingsListDivider()
 
@@ -855,6 +976,7 @@ struct TranslatorSettingsView: View {
 
             Spacer(minLength: PluginSettingsTheme.Spacing.rowContentControl)
 
+            let apiKeyTitle = localization.string("settings.provider.apiKey.title", defaultValue: "API 密钥")
             SecureField(
                 "",
                 text: Binding(
@@ -863,9 +985,11 @@ struct TranslatorSettingsView: View {
                 ),
                 prompt: Text(placeholder)
             )
+            .id(profile.id)
             .labelsHidden()
+            .accessibilityLabel(apiKeyTitle)
             .textFieldStyle(.roundedBorder)
-            .frame(width: 320)
+            .frame(minWidth: 180, idealWidth: 240, maxWidth: 320)
         }
         .pluginSettingsListRowPadding(interactive: true)
     }
@@ -903,10 +1027,11 @@ struct TranslatorSettingsView: View {
     }
 
     private func advancedDisclosure(
-        index: Int,
+        profileID: String,
         credentialStatus: TranslatorCredentialStatus
     ) -> some View {
-        VStack(spacing: 0) {
+        let baseURLTitle = localization.string("settings.provider.baseURL.title", defaultValue: "Base URL")
+        return VStack(spacing: 0) {
             Button {
                 if accessibilityReduceMotion {
                     model.isAdvancedExpanded.toggle()
@@ -921,7 +1046,7 @@ struct TranslatorSettingsView: View {
                         .font(PluginSettingsTheme.Typography.rowTitle)
                     Spacer(minLength: PluginSettingsTheme.Spacing.rowContentControl)
                     Image(systemName: "chevron.forward")
-                        .font(.caption.weight(.semibold))
+                        .font(PluginSettingsTheme.Typography.rowIcon)
                         .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(model.isAdvancedExpanded
                             ? (layoutDirection == .rightToLeft ? -90 : 90)
@@ -930,13 +1055,14 @@ struct TranslatorSettingsView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(model.isAdvancedExpanded ? .isSelected : [])
             .pluginSettingsListRowPadding()
 
             if model.isAdvancedExpanded {
                 PluginSettingsListDivider()
 
                 fieldRow(
-                    title: localization.string("settings.provider.baseURL.title", defaultValue: "Base URL"),
+                    title: baseURLTitle,
                     description: localization.string(
                         "settings.provider.baseURL.description",
                         defaultValue: "OpenAI 或兼容网关地址。"
@@ -950,24 +1076,27 @@ struct TranslatorSettingsView: View {
                 ) {
                     TextField(
                         "",
-                        text: profileBinding(for: index, keyPath: \.baseURL),
+                        text: profileBinding(for: profileID, keyPath: \.baseURL),
                         prompt: Text(TranslatorServicePreset.openAI.baseURL)
                     )
+                    .id(profileID)
                     .labelsHidden()
+                    .accessibilityLabel(baseURLTitle)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 320)
+                    .frame(minWidth: 180, idealWidth: 240, maxWidth: 320)
                 }
 
                 PluginSettingsListDivider()
 
-                promptEditor(index: index)
+                promptEditor(profileID: profileID)
             }
         }
     }
 
-    private func promptEditor(index: Int) -> some View {
-        VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
-            Text(localization.string("settings.prompt.template.title", defaultValue: "模板"))
+    private func promptEditor(profileID: String) -> some View {
+        let promptTitle = localization.string("settings.prompt.template.title", defaultValue: "模板")
+        return VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
+            Text(promptTitle)
                 .font(PluginSettingsTheme.Typography.rowTitle)
             Text(localization.string(
                 "settings.prompt.template.description",
@@ -977,7 +1106,9 @@ struct TranslatorSettingsView: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
 
-            TextEditor(text: profileBinding(for: index, keyPath: \.promptTemplate))
+            TextEditor(text: profileBinding(for: profileID, keyPath: \.promptTemplate))
+                .id(profileID)
+                .accessibilityLabel(promptTitle)
                 .font(PluginSettingsTheme.Typography.monospacedValue)
                 .scrollContentBackground(.hidden)
                 .padding(8)
@@ -1030,15 +1161,18 @@ struct TranslatorSettingsView: View {
     // MARK: - Languages Section
 
     private var languagesSection: some View {
-        VStack(spacing: 0) {
+        let firstTitle = localization.string("settings.language.first.title", defaultValue: "第一语言")
+        let secondTitle = localization.string("settings.language.second.title", defaultValue: "第二语言")
+        return VStack(spacing: 0) {
             fieldRow(
-                title: localization.string("settings.language.first.title", defaultValue: "第一语言"),
+                title: firstTitle,
                 description: localization.string(
                     "settings.language.first.description",
                     defaultValue: "自动识别为其他语言时翻译到这里。"
                 )
             ) {
                 languagePicker(
+                    accessibilityLabel: firstTitle,
                     selection: Binding(
                         get: { model.firstLanguage },
                         set: { model.setFirstLanguage($0) }
@@ -1049,13 +1183,14 @@ struct TranslatorSettingsView: View {
             PluginSettingsListDivider()
 
             fieldRow(
-                title: localization.string("settings.language.second.title", defaultValue: "第二语言"),
+                title: secondTitle,
                 description: localization.string(
                     "settings.language.second.description",
                     defaultValue: "识别为第一语言时翻译到这里。"
                 )
             ) {
                 languagePicker(
+                    accessibilityLabel: secondTitle,
                     selection: Binding(
                         get: { model.secondLanguage },
                         set: { model.setSecondLanguage($0) }
@@ -1065,19 +1200,23 @@ struct TranslatorSettingsView: View {
 
             if let languageErrorMessage = model.languageErrorMessage {
                 PluginSettingsListDivider()
-                HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(PluginSettingsTheme.Typography.statusBadge)
-                        .foregroundStyle(.red)
-                    Text(languageErrorMessage)
-                        .font(PluginSettingsTheme.Typography.rowDescription)
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .pluginSettingsListRowPadding()
+                errorBannerRow(languageErrorMessage)
             }
         }
+    }
+
+    private func errorBannerRow(_ message: String) -> some View {
+        HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(PluginSettingsTheme.Typography.statusBadge)
+                .foregroundStyle(.red)
+            Text(message)
+                .font(PluginSettingsTheme.Typography.rowDescription)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .pluginSettingsListRowPadding()
     }
 
     // MARK: - Shared Row Components
@@ -1112,7 +1251,10 @@ struct TranslatorSettingsView: View {
         .pluginSettingsListRowPadding(interactive: true)
     }
 
-    private func languagePicker(selection: Binding<TranslatorLanguage>) -> some View {
+    private func languagePicker(
+        accessibilityLabel: String,
+        selection: Binding<TranslatorLanguage>
+    ) -> some View {
         Picker("", selection: selection) {
             ForEach(TranslatorLanguage.allCases) { language in
                 Text("\(language.flag) \(language.displayName(localization: localization))")
@@ -1120,16 +1262,19 @@ struct TranslatorSettingsView: View {
             }
         }
         .labelsHidden()
+        .accessibilityLabel(accessibilityLabel)
         .frame(minWidth: 160, idealWidth: 200, maxWidth: 240, alignment: .trailing)
     }
 
+    @ViewBuilder
     private func statusPill(
         text: String,
         systemImage: String?,
         foreground: Color,
-        background: Color
+        background: Color,
+        allowsTruncation: Bool = false
     ) -> some View {
-        HStack(spacing: 4) {
+        let pill = HStack(spacing: 4) {
             if let systemImage {
                 Image(systemName: systemImage)
                     .font(.system(size: 10, weight: .semibold))
@@ -1137,12 +1282,21 @@ struct TranslatorSettingsView: View {
             Text(text)
                 .font(PluginSettingsTheme.Typography.statusBadge)
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
         .foregroundStyle(foreground)
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
         .background(Capsule().fill(background))
-        .fixedSize(horizontal: true, vertical: false)
+
+        if allowsTruncation {
+            pill
+                .frame(maxWidth: 180, alignment: .trailing)
+                .help(text)
+        } else {
+            pill
+                .fixedSize(horizontal: true, vertical: false)
+        }
     }
 
     private func iconButton(
@@ -1164,18 +1318,18 @@ struct TranslatorSettingsView: View {
     }
 
     private func profileBinding<Value>(
-        for index: Int,
+        for profileID: String,
         keyPath: WritableKeyPath<TranslatorProviderProfile, Value>
     ) -> Binding<Value> {
         Binding(
             get: {
-                guard model.profiles.indices.contains(index) else {
+                guard let profile = model.profiles.first(where: { $0.id == profileID }) else {
                     return TranslatorProviderProfile(name: "")[keyPath: keyPath]
                 }
-                return model.profiles[index][keyPath: keyPath]
+                return profile[keyPath: keyPath]
             },
             set: { newValue in
-                model.updateProfile(at: index, keyPath: keyPath, value: newValue)
+                model.updateProfile(id: profileID, keyPath: keyPath, value: newValue)
             }
         )
     }

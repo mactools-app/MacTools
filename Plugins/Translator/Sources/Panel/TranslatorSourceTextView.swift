@@ -142,9 +142,12 @@ struct TranslatorSourceTextView: NSViewRepresentable {
 
         func applyExternalTextIfNeeded(_ text: String, revision: Int, to textView: TranslatorSourceNSTextView) {
             guard revision != lastAppliedRevision else { return }
-            guard !textView.hasMarkedText() else { return }
 
             isApplyingExternalText = true
+            if textView.hasMarkedText() {
+                textView.inputContext?.discardMarkedText()
+                textView.unmarkText()
+            }
             textView.string = text
             let length = (text as NSString).length
             textView.setSelectedRange(NSRange(location: length, length: 0))

@@ -17,6 +17,7 @@ final class TranslatorPanelController: NSObject, TranslatorPanelControlling, NSW
     private var isPositioning = false
     private var isSuspendedForSettings = false
     private var lastMeasuredHeight: CGFloat = 220
+    private var nextSourceFocusRequestID: UInt = 0
     private let model = TranslatorPanelModel()
     private let dismissalMonitor = PluginPanelDismissalMonitor()
     private let localization: PluginLocalization
@@ -39,6 +40,10 @@ final class TranslatorPanelController: NSObject, TranslatorPanelControlling, NSW
 
     var currentMaxPanelHeight: CGFloat {
         model.maxPanelHeight
+    }
+
+    var currentSourceFocusRequestID: UInt {
+        model.sourceFocusRequestID
     }
 
     init(
@@ -72,12 +77,13 @@ final class TranslatorPanelController: NSObject, TranslatorPanelControlling, NSW
 
         let anchor = resolveAnchor(for: placement, panel: panel, wasVisible: wasVisible)
         activeAnchor = anchor
-        model.maxPanelHeight = anchor.maxHeight
+        updateMaxPanelHeight(anchor.maxHeight)
 
         applyFrame(height: lastMeasuredHeight, to: panel, anchor: anchor)
 
         if snapshot.activity != .capturing {
             if !focusSource {
+                model.sourceFocusRequestID = 0
                 panel.makeFirstResponder(panel)
             }
             isPositioning = true
@@ -95,8 +101,13 @@ final class TranslatorPanelController: NSObject, TranslatorPanelControlling, NSW
                 startDismissalMonitor(for: panel)
             }
             if focusSource {
-                model.sourceFocusRequestID &+= 1
+                nextSourceFocusRequestID &+= 1
+                if nextSourceFocusRequestID == 0 {
+                    nextSourceFocusRequestID = 1
+                }
+                model.sourceFocusRequestID = nextSourceFocusRequestID
             } else {
+                model.sourceFocusRequestID = 0
                 panel.makeFirstResponder(panel)
             }
         }
@@ -111,6 +122,7 @@ final class TranslatorPanelController: NSObject, TranslatorPanelControlling, NSW
     func close() {
         dismissalMonitor.stop()
         isSuspendedForSettings = false
+        model.sourceFocusRequestID = 0
         guard let panelWindow else {
             isPresented = false
             activeAnchor = nil
@@ -140,7 +152,7 @@ final class TranslatorPanelController: NSObject, TranslatorPanelControlling, NSW
             visibleFrame: visibleFrame
         )
         activeAnchor = draggedAnchor
-        model.maxPanelHeight = draggedAnchor.maxHeight
+        updateMaxPanelHeight(draggedAnchor.maxHeight)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -209,8 +221,14 @@ final class TranslatorPanelController: NSObject, TranslatorPanelControlling, NSW
             activeAnchor = anchor
         }
 
-        model.maxPanelHeight = anchor.maxHeight
+        updateMaxPanelHeight(anchor.maxHeight)
         applyFrame(height: contentHeight, to: panelWindow, anchor: anchor)
+    }
+
+    private func updateMaxPanelHeight(_ height: CGFloat) {
+        if abs(model.maxPanelHeight - height) > 0.5 {
+            model.maxPanelHeight = height
+        }
     }
 
     private func applyFrame(height: CGFloat, to panel: NSPanel, anchor: TranslatorPanelAnchor) {

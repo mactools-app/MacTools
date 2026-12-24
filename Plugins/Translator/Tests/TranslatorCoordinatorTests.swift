@@ -33,7 +33,7 @@ final class TranslatorCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.snapshot.results.map(\.id), ["fast", "slow"])
         XCTAssertEqual(coordinator.snapshot.results.map(\.phase), [.translating, .translating])
 
-        fast.fail(index: 0, with: OpenAICompatibleClientError.timedOut)
+        await fast.fail(index: 0, with: OpenAICompatibleClientError.timedOut)
         await waitUntil { coordinator.snapshot.results[0].phase == .error }
 
         XCTAssertEqual(coordinator.snapshot.results.map(\.id), ["fast", "slow"])
@@ -42,7 +42,7 @@ final class TranslatorCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.snapshot.canSwap)
 
         let showCountBeforeReplies = panel.showCalls.count
-        slow.succeed(index: 0, text: "你好，世界")
+        await slow.succeed(index: 0, text: "你好，世界")
         await waitUntil { coordinator.snapshot.results[1].phase == .success }
 
         XCTAssertEqual(coordinator.snapshot.results.map(\.id), ["fast", "slow"])
@@ -71,7 +71,7 @@ final class TranslatorCoordinatorTests: XCTestCase {
         _ = await first.waitForRequest(index: 0)
         _ = await second.waitForRequest(index: 0)
 
-        first.fail(index: 0, with: OpenAICompatibleClientError.requestFailed)
+        await first.fail(index: 0, with: OpenAICompatibleClientError.requestFailed)
         await waitUntil { coordinator.snapshot.results[0].phase == .error }
         XCTAssertEqual(coordinator.snapshot.results[1].phase, .translating)
 
@@ -84,12 +84,12 @@ final class TranslatorCoordinatorTests: XCTestCase {
         XCTAssertEqual(secondCallCount, 1)
         XCTAssertEqual(coordinator.snapshot.results.map(\.phase), [.translating, .translating])
 
-        second.succeed(index: 0, text: "来自第二个引擎")
+        await second.succeed(index: 0, text: "来自第二个引擎")
         await waitUntil { coordinator.snapshot.results[1].phase == .success }
         XCTAssertEqual(coordinator.snapshot.results[1].translation?.text, "来自第二个引擎")
         XCTAssertEqual(coordinator.snapshot.results[0].phase, .translating)
 
-        first.succeed(index: 1, text: "重试成功")
+        await first.succeed(index: 1, text: "重试成功")
         await waitUntil { coordinator.snapshot.results[0].phase == .success }
         XCTAssertEqual(coordinator.snapshot.results[0].translation?.text, "重试成功")
         XCTAssertEqual(coordinator.snapshot.results[1].translation?.text, "来自第二个引擎")
@@ -114,7 +114,7 @@ final class TranslatorCoordinatorTests: XCTestCase {
             coordinator.handle(.sourceChanged("Hello again"))
             XCTAssertEqual(coordinator.snapshot.results[0].phase, .idle)
 
-            provider.succeed(index: 0, text: "陈旧结果")
+            await provider.succeedAndWait(index: 0, text: "陈旧结果")
             await drainMainActor()
 
             XCTAssertEqual(coordinator.snapshot.sourceText, "Hello again")
@@ -144,7 +144,7 @@ final class TranslatorCoordinatorTests: XCTestCase {
             await capture.waitForStart()
             XCTAssertFalse(panel.isVisible)
 
-            provider.succeed(index: 0, text: "陈旧结果")
+            await provider.succeedAndWait(index: 0, text: "陈旧结果")
             await drainMainActor()
 
             XCTAssertFalse(panel.isVisible)
@@ -187,7 +187,7 @@ final class TranslatorCoordinatorTests: XCTestCase {
             coordinator.handle(.openEngineSelection)
             coordinator.handle(.applyEngineSelection(ids: ["first", "second"], translate: false))
 
-            first.succeed(index: 0, text: "陈旧结果")
+            await first.succeedAndWait(index: 0, text: "陈旧结果")
             await drainMainActor()
 
             XCTAssertEqual(coordinator.snapshot.results.map(\.phase), [.idle, .idle])
@@ -214,7 +214,7 @@ final class TranslatorCoordinatorTests: XCTestCase {
             let showCountAfterClose = panel.showCalls.count
             let updateCountAfterClose = panel.updateSnapshots.count
 
-            provider.succeed(index: 0, text: "关闭后的陈旧结果")
+            await provider.succeedAndWait(index: 0, text: "关闭后的陈旧结果")
             await drainMainActor()
 
             XCTAssertFalse(panel.isVisible)
@@ -305,7 +305,7 @@ final class TranslatorCoordinatorTests: XCTestCase {
         coordinator.handle(.sourceChanged("Hello"))
         coordinator.handle(.submit)
         _ = await enabled.waitForRequest(index: 0)
-        enabled.succeed(index: 0, text: "你好")
+        await enabled.succeed(index: 0, text: "你好")
         await waitUntil { coordinator.snapshot.results[0].phase == .success }
 
         let disabledCallsInitial = await disabled.requestCount
@@ -373,8 +373,8 @@ final class TranslatorCoordinatorTests: XCTestCase {
         coordinator.handle(.submit)
         _ = await failed.waitForRequest(index: 0)
         _ = await succeeded.waitForRequest(index: 0)
-        failed.fail(index: 0, with: OpenAICompatibleClientError.requestFailed)
-        succeeded.succeed(index: 0, text: "你好世界")
+        await failed.fail(index: 0, with: OpenAICompatibleClientError.requestFailed)
+        await succeeded.succeed(index: 0, text: "你好世界")
         await waitUntil {
             coordinator.snapshot.results[0].phase == .error && coordinator.snapshot.results[1].phase == .success
         }
@@ -491,7 +491,7 @@ final class TranslatorCoordinatorTests: XCTestCase {
         screenshotCoordinator.handle(.submit)
         _ = await fast.waitForRequest(index: 0)
         _ = await slow.waitForRequest(index: 0)
-        fast.succeed(index: 0, text: "已置顶译文")
+        await fast.succeed(index: 0, text: "已置顶译文")
         await waitUntil { screenshotCoordinator.snapshot.results[0].phase == .success }
         XCTAssertEqual(screenshotCoordinator.snapshot.results[1].phase, .translating)
 
@@ -610,7 +610,7 @@ final class TranslatorCoordinatorTests: XCTestCase {
 
         // Provider reply updates without re-reading pointer or calling show().
         _ = await provider.waitForRequest(index: 0)
-        provider.succeed(index: 0, text: "你好")
+        await provider.succeed(index: 0, text: "你好")
         await waitUntil { coordinator.snapshot.results.first?.phase == .success }
         XCTAssertEqual(panel.showCalls.count, 2)
         XCTAssertEqual(pointer.reads, 2)
@@ -772,6 +772,194 @@ final class TranslatorCoordinatorTests: XCTestCase {
         capturer.finish(index: 4, with: .failure(.cancelled))
         await drainMainActor()
         XCTAssertFalse(panel.isVisible)
+        XCTAssertFalse(coordinator.snapshot.isPinned)
+    }
+
+    func testRowTokenIgnoresStaleReplyFromEarlierAttemptOnSameRow() async {
+        let first = ControllableTranslationProvider(title: "First", ignoresCancellation: true)
+        let second = ControllableTranslationProvider(title: "Second", ignoresCancellation: true)
+        let panel = SpyTranslatorPanelController()
+        let coordinator = makeCoordinator(
+            panel: panel,
+            providers: [
+                ResolvedTranslationProvider(id: "first", title: "First", provider: first),
+                ResolvedTranslationProvider(id: "second", title: "Second", provider: second),
+            ]
+        )
+
+        coordinator.startInputTranslation()
+        coordinator.handle(.sourceChanged("Hello"))
+        coordinator.handle(.submit)
+        _ = await first.waitForRequest(index: 0)
+        _ = await second.waitForRequest(index: 0)
+
+        // Retry row 0 while attempt 0 is still in flight; sibling row 1 stays untouched.
+        coordinator.handle(.retryProvider("first"))
+        _ = await first.waitForRequest(index: 1)
+
+        await first.succeedAndWait(index: 0, text: "旧尝试结果")
+        await drainMainActor()
+        XCTAssertEqual(coordinator.snapshot.results[0].phase, .translating)
+        XCTAssertNil(coordinator.snapshot.results[0].translation)
+
+        await first.succeed(index: 1, text: "新尝试结果")
+        await waitUntil { coordinator.snapshot.results[0].phase == .success }
+        XCTAssertEqual(coordinator.snapshot.results[0].translation?.text, "新尝试结果")
+        XCTAssertEqual(coordinator.snapshot.results[1].phase, .translating)
+    }
+
+    func testPinToggleDuringRecognizingSurvivesOCRAndTypedPermissionFailureWorksAcrossLocales() async {
+        let capturer = ControllableScreenshotCapturer()
+        let ocr = ControllableOCRRecognizer()
+        let panel = SpyTranslatorPanelController()
+        let captureStub = ControllableSelectedTextCapture()
+        let coordinator = TranslatorCoordinator(
+            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: [captureStub]),
+            screenshotRegionCapturer: capturer,
+            ocrTextRecognizer: ocr,
+            languagePreferenceStore: LanguagePreferenceStore(storage: TranslatorInMemoryPluginStorage()),
+            providerFactory: { [] },
+            panelController: panel
+        )
+
+        // Pin toggled while OCR is recognizing must survive OCR completion.
+        coordinator.startExtractText()
+        await capturer.waitForCall(index: 0)
+        capturer.finish(index: 0, with: .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero))
+        await ocr.waitForStart()
+        XCTAssertFalse(coordinator.snapshot.isPinned)
+        coordinator.handle(.togglePin)
+        XCTAssertTrue(coordinator.snapshot.isPinned)
+
+        ocr.finish(with: .success(OCRTextRecognitionResult(text: "Recognized", lines: [])))
+        await waitUntil { coordinator.snapshot.activity == .ready && coordinator.snapshot.sourceText == "Recognized" }
+        XCTAssertTrue(coordinator.snapshot.isPinned)
+
+        // Typed permission failure surfaces permission notice even if failureReason text differs across locales.
+        coordinator.startSelectTranslation()
+        await captureStub.waitForStart()
+        captureStub.finish(with: SelectedTextCaptureResult(
+            text: nil,
+            strategyID: .accessibility,
+            sourceApplicationBundleID: nil,
+            failureReason: "É necessária permissão de acessibilidade",
+            failureKind: .permissionRequired
+        ))
+        await waitUntil { coordinator.snapshot.notice?.error == .permissionRequired }
+        XCTAssertEqual(coordinator.snapshot.notice?.recovery, .openAccessibilitySettings)
+    }
+
+    func testSelectingSameTargetAsSourceDoesNotLeakOverrideAndRecapturePreservesMode() async {
+        let storage = TranslatorInMemoryPluginStorage()
+        LanguagePreferenceStore(storage: storage).savePair(.init(first: .simplifiedChinese, second: .english))
+        let capturer = StubScreenshotCapturer(results: [
+            .failure(.regionTooSmall),
+            .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero),
+            .failure(.regionTooSmall),
+            .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero),
+        ])
+        let ocr = StubOCRRecognizer(results: [
+            .success(OCRTextRecognitionResult(text: "Hello", lines: [])),
+            .success(OCRTextRecognitionResult(text: "Only OCR", lines: [])),
+        ])
+        let provider = ControllableTranslationProvider(title: "OpenAI")
+        let panel = SpyTranslatorPanelController()
+        let coordinator = TranslatorCoordinator(
+            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: []),
+            screenshotRegionCapturer: capturer,
+            ocrTextRecognizer: ocr,
+            languagePreferenceStore: LanguagePreferenceStore(storage: storage),
+            languageDetector: MapLanguageDetector([
+                "Hello": .english,
+                "Bonjour": .french,
+            ]),
+            providerFactory: { [ResolvedTranslationProvider(id: "openai", title: "OpenAI", provider: provider)] },
+            panelController: panel
+        )
+
+        // Selecting target == detected source must not persist a stale override for later text.
+        coordinator.startInputTranslation()
+        coordinator.handle(.sourceChanged("Hello"))
+        XCTAssertEqual(coordinator.snapshot.targetLanguage, .simplifiedChinese)
+        coordinator.handle(.selectTarget(.english))
+        XCTAssertEqual(coordinator.snapshot.targetLanguage, .simplifiedChinese)
+        coordinator.handle(.sourceChanged("Bonjour"))
+        XCTAssertEqual(coordinator.snapshot.targetLanguage, .simplifiedChinese)
+
+        // Screenshot translation recapture repeats .translation mode and auto-translates OCR text.
+        coordinator.startScreenshotTranslation()
+        await waitUntil { coordinator.snapshot.notice?.error == .screenshotRegionTooSmall }
+        coordinator.handle(.recover(.recaptureRegion))
+        _ = await provider.waitForRequest(index: 0)
+        await provider.succeed(index: 0, text: "你好")
+        await waitUntil { coordinator.snapshot.results.first?.phase == .success }
+        XCTAssertEqual(coordinator.snapshot.mode, .translation)
+        XCTAssertEqual(coordinator.snapshot.results.first?.translation?.text, "你好")
+
+        // Extraction recapture repeats .extraction mode and sends zero translation requests.
+        coordinator.startExtractText()
+        await waitUntil { coordinator.snapshot.notice?.error == .screenshotRegionTooSmall }
+        coordinator.handle(.recover(.recaptureRegion))
+        await waitUntil { coordinator.snapshot.activity == .ready && coordinator.snapshot.sourceText == "Only OCR" }
+        XCTAssertEqual(coordinator.snapshot.mode, .extraction)
+        let totalCalls = await provider.requestCount
+        XCTAssertEqual(totalCalls, 1)
+    }
+
+    func testProvidersDidChangeCancelsInFlightPreservesStillEnabledSuccessAndNoOpsWhenClosed() async {
+        let storage = TranslatorInMemoryPluginStorage()
+        let prefStore = LanguagePreferenceStore(storage: storage)
+        prefStore.savePair(.init(first: .simplifiedChinese, second: .english))
+        let first = ControllableTranslationProvider(title: "First", ignoresCancellation: true)
+        let second = ControllableTranslationProvider(title: "Second", ignoresCancellation: true)
+        let selector = FakeEngineSelector(options: [
+            .init(id: "first", title: "First", isSelected: true, isConfigured: true),
+            .init(id: "second", title: "Second", isSelected: true, isConfigured: true),
+        ])
+        let panel = SpyTranslatorPanelController()
+        let coordinator = TranslatorCoordinator(
+            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: []),
+            languagePreferenceStore: prefStore,
+            languageDetector: MapLanguageDetector(["Hello": .english]),
+            providerFactory: {
+                selector.options.filter(\.isSelected).map {
+                    ResolvedTranslationProvider(id: $0.id, title: $0.title, provider: $0.id == "first" ? first : second)
+                }
+            },
+            engineSelector: selector,
+            panelController: panel
+        )
+
+        // No-op when closed.
+        coordinator.providersDidChange()
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertTrue(panel.updateSnapshots.isEmpty)
+
+        coordinator.startInputTranslation()
+        coordinator.handle(.sourceChanged("Hello"))
+        coordinator.handle(.submit)
+        _ = await first.waitForRequest(index: 0)
+        _ = await second.waitForRequest(index: 0)
+        await first.succeed(index: 0, text: "你好")
+        await waitUntil { coordinator.snapshot.results[0].phase == .success }
+        XCTAssertEqual(coordinator.snapshot.results[1].phase, .translating)
+
+        // Same target language: preserves first's success and resets in-flight second to .idle.
+        coordinator.providersDidChange()
+        XCTAssertEqual(coordinator.snapshot.results[0].phase, .success)
+        XCTAssertEqual(coordinator.snapshot.results[0].translation?.text, "你好")
+        XCTAssertEqual(coordinator.snapshot.results[1].phase, .idle)
+
+        // Late reply from cancelled second must be ignored.
+        await second.succeedAndWait(index: 0, text: "过期结果")
+        await drainMainActor()
+        XCTAssertEqual(coordinator.snapshot.results[1].phase, .idle)
+
+        // Preferred target language changed: clears previous success too.
+        prefStore.savePair(.init(first: .japanese, second: .english))
+        coordinator.providersDidChange()
+        XCTAssertEqual(coordinator.snapshot.targetLanguage, .japanese)
+        XCTAssertEqual(coordinator.snapshot.results.map(\.phase), [.idle, .idle])
     }
 
     // MARK: - Helpers
@@ -799,9 +987,13 @@ final class TranslatorCoordinatorTests: XCTestCase {
         line: UInt = #line,
         condition: () -> Bool
     ) async {
-        for _ in 0 ..< maxTicks {
+        for tick in 0 ..< maxTicks {
             if condition() { return }
-            await Task.yield()
+            if tick < 20 {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
         }
         XCTFail("Condition was not satisfied", file: file, line: line)
     }
@@ -831,6 +1023,8 @@ private actor ControllableTranslationProvider: TranslationProviding {
     private var requestWaiters: [Int: CheckedContinuation<Request, Never>] = [:]
     private var responseContinuations: [Int: CheckedContinuation<TranslationResult, Error>] = [:]
     private var queuedResponses: [Int: Result<TranslationResult, Error>] = [:]
+    private var completedIndices: Set<Int> = []
+    private var completionWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
 
     init(title: String, ignoresCancellation: Bool = false) {
         self.title = title
@@ -848,6 +1042,12 @@ private actor ControllableTranslationProvider: TranslationProviding {
         requests.append(request)
         if let waiter = requestWaiters.removeValue(forKey: index) {
             waiter.resume(returning: request)
+        }
+        defer {
+            completedIndices.insert(index)
+            if let waiter = completionWaiters.removeValue(forKey: index) {
+                waiter.resume()
+            }
         }
 
         if let queued = queuedResponses.removeValue(forKey: index) {
@@ -878,16 +1078,26 @@ private actor ControllableTranslationProvider: TranslationProviding {
         }
     }
 
-    nonisolated func succeed(index: Int, text: String) {
-        Task {
-            await self.resolve(index: index, text: text)
+    func waitForCompletion(index: Int) async {
+        if completedIndices.contains(index) {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            completionWaiters[index] = continuation
         }
     }
 
-    nonisolated func fail(index: Int, with error: Error) {
-        Task {
-            await self.reject(index: index, error: error)
-        }
+    func succeed(index: Int, text: String) {
+        resolve(index: index, text: text)
+    }
+
+    func succeedAndWait(index: Int, text: String) async {
+        resolve(index: index, text: text)
+        await waitForCompletion(index: index)
+    }
+
+    func fail(index: Int, with error: Error) {
+        reject(index: index, error: error)
     }
 
     private func resolve(index: Int, text: String) {

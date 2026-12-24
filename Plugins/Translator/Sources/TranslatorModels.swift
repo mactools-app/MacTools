@@ -177,8 +177,17 @@ extension TranslatorPanelControlling {
 @MainActor
 protocol TranslatorEngineSelecting: AnyObject {
     func configuredServiceIDs() -> [String]
+    func enabledEngines() -> [(id: String, title: String)]
     func engineOptions() -> [TranslatorEngineOption]
     func applyEngineSelection(ids: Set<String>) -> String?   // localized error, nil on success
+}
+
+extension TranslatorEngineSelecting {
+    func enabledEngines() -> [(id: String, title: String)] {
+        engineOptions()
+            .filter(\.isSelected)
+            .map { ($0.id, $0.title) }
+    }
 }
 
 struct ResolvedTranslationProvider: Sendable {
@@ -207,5 +216,29 @@ struct ResolvedTranslationProvider: Sendable {
         self.title = title
         self.provider = nil
         self.errorMessage = errorMessage
+    }
+}
+
+enum TranslatorErrorFormatting {
+    nonisolated static func userFacingMessage(
+        for error: Error,
+        localization: PluginLocalization
+    ) -> String {
+        if let error = error as? OpenAICompatibleClientError {
+            return error.errorDescription(localization: localization)
+        }
+        if let error = error as? OpenAICompatibleConfigurationError {
+            return error.errorDescription(localization: localization)
+        }
+        if let error = error as? TranslationPromptRendererError {
+            return error.errorDescription(localization: localization)
+        }
+        if let error = error as? OpenAICompatibleSecretStoreError {
+            return error.errorDescription(localization: localization)
+        }
+        if let error = error as? TranslatorProviderProfileValidationError {
+            return error.errorDescription(localization: localization)
+        }
+        return error.localizedDescription
     }
 }
