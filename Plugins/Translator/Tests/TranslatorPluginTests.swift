@@ -611,7 +611,10 @@ final class TranslatorPluginTests: XCTestCase {
             apiKeys: [enabled.id: "sk-enabled", disabled.id: "sk-disabled"],
             languagePair: .init(first: .simplifiedChinese, second: .english)
         ))
+        let containsBeforeExtract = secrets.containsCount
         let loadsBeforeExtract = secrets.loadCount
+        let savesBeforeExtract = secrets.saveCount
+        let deletesBeforeExtract = secrets.deleteCount
 
         plugin.handleShortcutAction(id: TranslatorConstants.ActionID.extractText)
         for _ in 0 ..< 100 {
@@ -624,7 +627,10 @@ final class TranslatorPluginTests: XCTestCase {
         XCTAssertEqual(panel.latestSnapshot?.mode, .extraction)
         XCTAssertEqual(panel.latestSnapshot?.sourceText, "Extracted line")
         XCTAssertEqual(panel.latestSnapshot?.results, [])
+        XCTAssertEqual(secrets.containsCount, containsBeforeExtract)
         XCTAssertEqual(secrets.loadCount, loadsBeforeExtract)
+        XCTAssertEqual(secrets.saveCount, savesBeforeExtract)
+        XCTAssertEqual(secrets.deleteCount, deletesBeforeExtract)
     }
 
     func testPrimaryPanelTogglePersistsDisabledStateAndNotifies() {
@@ -713,13 +719,28 @@ final class TranslatorPluginTests: XCTestCase {
 
         let model = plugin.settingsModel
         model.selectProfile(id: first.id)
+        // Unsaved draft edits (changed endpoint + new typed key + newly added service) must stay intact.
+        let newEndpoint = "https://new.example.com"
+        model.updateProfile(at: 0, keyPath: \.baseURL, value: newEndpoint)
+        model.setAPIKey("sk-new-endpoint", for: first.id)
+        model.addProfile(preset: .gemini)
+        let addedID = try XCTUnwrap(model.profiles.last?.id)
         let loadsBefore = secrets.loadCount
 
         XCTAssertNil(plugin.applyEngineSelection(ids: [second.id]))
 
-        XCTAssertEqual(model.profiles.map(\.isEnabled), [false, true])
-        XCTAssertEqual(model.selectedProfileID, first.id)
+        XCTAssertEqual(model.profiles.map(\.isEnabled), [false, true, false])
+        XCTAssertEqual(model.profiles[0].baseURL, newEndpoint)
+        XCTAssertEqual(model.apiKeys[first.id], "sk-new-endpoint")
+        XCTAssertEqual(model.profiles.last?.id, addedID)
         XCTAssertEqual(secrets.loadCount, loadsBefore)
+
+        // Saving binds the typed key only to the new endpoint, never to the old endpoint.
+        model.save()
+        XCTAssertFalse(model.messageIsError, model.message ?? "")
+        let auth = PortableCredentialAuthorization(storage: storage)
+        XCTAssertTrue(auth.allows(profileID: first.id, baseURL: newEndpoint))
+        XCTAssertFalse(auth.allows(profileID: first.id, baseURL: first.baseURL))
     }
 
     func testReadingSettingsPageMakesNoSecretStoreCallsUntilVisibilityRefresh() throws {
@@ -919,6 +940,7 @@ private final class InMemoryTranslatorSecretStore: TranslatorSecretStoring, @unc
     private(set) var containsCount = 0
     private(set) var saveCount = 0
     private(set) var loadCount = 0
+    private(set) var deleteCount = 0
     var saveFailure: (changesKey: Bool, readFails: Bool)?
     var rejectedProfileID: String?
 
@@ -952,6 +974,7 @@ private final class InMemoryTranslatorSecretStore: TranslatorSecretStoring, @unc
     }
 
     func deleteAPIKey(forProfileID profileID: String) throws {
+        deleteCount += 1
         keys.removeValue(forKey: profileID)
     }
 }

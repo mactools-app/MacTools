@@ -262,11 +262,6 @@ final class TranslatorPanelController: NSObject, TranslatorPanelControlling, NSW
             return TranslatorPanelGeometry.topEdgeAnchor(topLeft: preservedTopLeft, visibleFrame: visibleFrame)
 
         case .standard:
-            if wasVisible {
-                let currentTopLeft = CGPoint(x: panel.frame.minX, y: panel.frame.maxY)
-                let visibleFrame = activeAnchor?.visibleFrame ?? visibleFrameForWindow(panel)
-                return TranslatorPanelGeometry.topEdgeAnchor(topLeft: currentTopLeft, visibleFrame: visibleFrame)
-            }
             let visibleFrame = visibleFrameForTopLeft(savedTopLeft, panel: panel)
             return TranslatorPanelGeometry.topEdgeAnchor(topLeft: savedTopLeft, visibleFrame: visibleFrame)
         }

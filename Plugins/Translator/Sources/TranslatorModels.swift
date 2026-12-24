@@ -98,6 +98,7 @@ struct TranslatorPanelSnapshot: Equatable, Sendable {
     var sourceLanguage: TranslatorLanguage?
     var targetLanguage: TranslatorLanguage
     var results: [TranslatorProviderResult]      // enabled engines, configured order; empty in extraction mode
+    var configuredServiceIDs: [String] = []      // all configured services in configured order (for consistent engine colors)
     var notice: TranslatorPanelNotice?
     var engineOptions: [TranslatorEngineOption]? // non-nil while the engine checklist is open
     var engineSelectionError: String?
@@ -175,6 +176,7 @@ extension TranslatorPanelControlling {
 
 @MainActor
 protocol TranslatorEngineSelecting: AnyObject {
+    func configuredServiceIDs() -> [String]
     func engineOptions() -> [TranslatorEngineOption]
     func applyEngineSelection(ids: Set<String>) -> String?   // localized error, nil on success
 }

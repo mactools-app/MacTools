@@ -245,6 +245,7 @@ final class TranslatorSourceNSTextView: NSTextView {
     var onEscape: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
     var onLayoutChange: (() -> Void)?
+    private var suppressEscapeDuringKeyDown = false
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -298,15 +299,28 @@ final class TranslatorSourceNSTextView: NSTextView {
         pasteAsPlainText(sender)
     }
 
+    override func keyDown(with event: NSEvent) {
+        if hasMarkedText() {
+            suppressEscapeDuringKeyDown = true
+            defer { suppressEscapeDuringKeyDown = false }
+            super.keyDown(with: event)
+            return
+        }
+        if TranslatorPanelWindow.isPlainEscape(event) {
+            onEscape?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
     override func cancelOperation(_ sender: Any?) {
-        guard !hasMarkedText() else { return }
+        guard !hasMarkedText(), !suppressEscapeDuringKeyDown else { return }
         onEscape?()
     }
 
     override func doCommand(by selector: Selector) {
-        if selector == #selector(NSResponder.cancelOperation(_:))
-            || selector == #selector(NSResponder.complete(_:)) {
-            guard !hasMarkedText() else { return }
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            guard !hasMarkedText(), !suppressEscapeDuringKeyDown else { return }
             onEscape?()
             return
         }

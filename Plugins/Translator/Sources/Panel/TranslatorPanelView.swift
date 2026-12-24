@@ -59,6 +59,7 @@ struct TranslatorPanelView: View {
         static let groupCornerRadius: CGFloat = PluginSettingsTheme.Radius.hostCard
         static let groupInnerPadding: CGFloat = 12
         static let groupInnerTrailingForControls: CGFloat = 8
+        static let sourceVerticalPadding: CGFloat = 12
         static let focusOutlineInset: CGFloat = 4
         static let focusOutlineCornerRadius: CGFloat = 8
     }
@@ -76,6 +77,13 @@ struct TranslatorPanelView: View {
     let onAction: (TranslatorPanelAction) -> Void
 
     @State private var sourceHeight: CGFloat = 24
+    @State private var headerHeight: CGFloat = 44
+    @State private var footerHeight: CGFloat = 46
+    @State private var noticeHeight: CGFloat = 44
+    @State private var singleNonTextResultHeight: CGFloat = 46
+    @State private var checklistHeaderHeight: CGFloat = 44
+    @State private var checklistExplanationHeight: CGFloat = 56
+    @State private var checklistFooterHeight: CGFloat = 46
     @State private var isSourceFocused = false
     @State private var isSourceHovered = false
     @State private var isSingleOutputHovered = false
@@ -125,11 +133,13 @@ struct TranslatorPanelView: View {
     // MARK: - Main Panel
 
     private var mainContent: some View {
-        VStack(spacing: 0) {
+        let layoutHeights = allocatedMainHeights()
+
+        return VStack(spacing: 0) {
             headerBar
 
             insetContentGroup {
-                sourceSection
+                sourceSection(allocatedHeight: layoutHeights.source)
                 if let notice = presentation.notice {
                     insetGroupDivider
                     noticeBar(notice)
@@ -139,15 +149,70 @@ struct TranslatorPanelView: View {
                     EmptyView()
                 case let .single(result):
                     insetGroupDivider
-                    singleResultSection(result)
+                    singleResultSection(result, allocatedHeight: layoutHeights.results)
                 case let .comparison(rows):
                     insetGroupDivider
-                    comparisonListSection(rows)
+                    comparisonListSection(rows, allocatedHeight: layoutHeights.results)
                 }
             }
 
             footerBar
         }
+    }
+
+    private func allocatedMainHeights() -> (source: CGFloat, results: CGFloat) {
+        let isEmptySource = snapshot.sourceText.isEmpty
+        let hasTrailingControls = presentation.showsSourceCopyButton || presentation.canSpeakSource
+        let minimumSource: CGFloat = hasTrailingControls ? 26 : 24
+        let minEditorHeight: CGFloat = presentation.isExtractionMode
+            ? (isEmptySource ? 76 : 26)
+            : (isEmptySource ? 46 : minimumSource)
+        let naturalMaxEditorHeight: CGFloat = presentation.isExtractionMode ? 272 : 114
+        let desiredSource = min(max(sourceHeight, minEditorHeight), naturalMaxEditorHeight)
+
+        let hasNotice = presentation.notice != nil
+        let hasResults: Bool
+        let hasNonTextSingleResult: Bool
+        let desiredResults: CGFloat
+        switch presentation.resultsDisplay {
+        case .hidden:
+            hasResults = false
+            hasNonTextSingleResult = false
+            desiredResults = 0
+        case let .single(result):
+            hasResults = true
+            if result.showsProgress || result.showsRetry {
+                hasNonTextSingleResult = true
+                desiredResults = 0
+            } else if result.text?.isEmpty == false {
+                hasNonTextSingleResult = false
+                desiredResults = min(max(singleOutputContentHeight, 24), 280)
+            } else {
+                hasNonTextSingleResult = false
+                desiredResults = 0
+            }
+        case .comparison:
+            hasResults = true
+            hasNonTextSingleResult = false
+            desiredResults = min(max(comparisonContentHeight, 48), 340)
+        }
+
+        let dividerCount = (hasNotice ? 1 : 0) + (hasResults ? 1 : 0)
+        let fixedChrome = headerHeight
+            + footerHeight
+            + (hasNotice ? noticeHeight : 0)
+            + (hasNonTextSingleResult ? singleNonTextResultHeight : 0)
+            + Layout.sourceVerticalPadding * 2
+            + CGFloat(dividerCount) * dividerHeight
+            + 2
+        let available = max(0, floor(maxPanelHeight - fixedChrome))
+
+        return TranslatorPanelGeometry.allocateTextHeights(
+            available: available,
+            desiredSource: desiredSource,
+            desiredResults: desiredResults,
+            minimumSource: minimumSource
+        )
     }
 
     // MARK: - Recognizing State
@@ -270,6 +335,10 @@ struct TranslatorPanelView: View {
         .padding(.top, 8)
         .padding(.bottom, 6)
         .frame(minHeight: 44)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+            if height > 0 { headerHeight = height }
+        }
     }
 
     private var languageControls: some View {
@@ -339,18 +408,17 @@ struct TranslatorPanelView: View {
 
     // MARK: - Source Section
 
-    private var sourceSection: some View {
+    private func sourceSection(allocatedHeight: CGFloat) -> some View {
         let isEmptySource = snapshot.sourceText.isEmpty
+        let hasTrailingControls = presentation.showsSourceCopyButton || presentation.canSpeakSource
+        let minimumSource: CGFloat = hasTrailingControls ? 26 : 24
         let minEditorHeight: CGFloat = presentation.isExtractionMode
             ? (isEmptySource ? 76 : 26)
-            : (isEmptySource ? 46 : 24)
-        let maxEditorHeight: CGFloat = presentation.isExtractionMode
-            ? min(272, max(160, maxPanelHeight - 190))
-            : min(114, max(48, maxPanelHeight - 220))
-        let effectiveHeight = min(max(sourceHeight, minEditorHeight), maxEditorHeight)
+            : (isEmptySource ? 46 : minimumSource)
+        let naturalMaxEditorHeight: CGFloat = presentation.isExtractionMode ? 272 : 114
+        let effectiveHeight = max(allocatedHeight, minimumSource)
         let showsSpeak = presentation.canSpeakSource
             && (isSourceHovered || isSourceFocused || focusedSpeakTarget == .source)
-        let hasTrailingControls = presentation.showsSourceCopyButton || presentation.canSpeakSource
 
         return HStack(alignment: .top, spacing: 6) {
             TranslatorSourceTextView(
@@ -362,7 +430,7 @@ struct TranslatorPanelView: View {
                     : text("panel.source.accessibilityLabel", "原文"),
                 isEditable: presentation.isSourceEditable,
                 minHeight: minEditorHeight,
-                maxHeight: maxEditorHeight,
+                maxHeight: naturalMaxEditorHeight,
                 focusRequestID: sourceFocusRequestID,
                 measuredHeight: $sourceHeight,
                 isFocused: $isSourceFocused,
@@ -420,7 +488,7 @@ struct TranslatorPanelView: View {
         }
         .padding(.leading, Layout.groupInnerPadding)
         .padding(.trailing, hasTrailingControls ? Layout.groupInnerTrailingForControls : Layout.groupInnerPadding)
-        .padding(.vertical, 12)
+        .padding(.vertical, Layout.sourceVerticalPadding)
         .overlay {
             if isSourceFocused && presentation.isSourceEditable {
                 RoundedRectangle(cornerRadius: Layout.focusOutlineCornerRadius, style: .continuous)
@@ -461,6 +529,10 @@ struct TranslatorPanelView: View {
         }
         .padding(.horizontal, Layout.groupInnerPadding)
         .padding(.vertical, 10)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+            if height > 0 { noticeHeight = height }
+        }
     }
 
     private func recoveryButtonTitle(_ kind: TranslatorPanelPresentation.RecoveryButtonKind) -> String {
@@ -476,10 +548,11 @@ struct TranslatorPanelView: View {
 
     // MARK: - Results (Single Engine)
 
-    private func singleResultSection(_ result: TranslatorPanelPresentation.SingleResult) -> some View {
-        let maxSingleHeight = min(280, max(74, maxPanelHeight - 220))
-
-        return Group {
+    private func singleResultSection(
+        _ result: TranslatorPanelPresentation.SingleResult,
+        allocatedHeight: CGFloat
+    ) -> some View {
+        Group {
             if result.showsProgress {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -491,6 +564,10 @@ struct TranslatorPanelView: View {
                 }
                 .padding(.horizontal, Layout.groupInnerPadding)
                 .padding(.vertical, 14)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                    if height > 0 { singleNonTextResultHeight = height }
+                }
             } else if result.showsRetry {
                 HStack(alignment: .top, spacing: 10) {
                     Text(result.errorMessage ?? text("openAIClient.error.requestFailed", "请求失败，请稍后重试"))
@@ -510,8 +587,13 @@ struct TranslatorPanelView: View {
                 }
                 .padding(.horizontal, Layout.groupInnerPadding)
                 .padding(.vertical, 12)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                    if height > 0 { singleNonTextResultHeight = height }
+                }
             } else if let translatedText = result.text, !translatedText.isEmpty {
                 let showsSpeak = isSingleOutputHovered || focusedSpeakTarget == .singleResult
+                let effectiveHeight = max(allocatedHeight, 26)
                 HStack(alignment: .top, spacing: 6) {
                     ScrollView {
                         Text(translatedText)
@@ -527,12 +609,7 @@ struct TranslatorPanelView: View {
                             }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(
-                        height: min(
-                            max(singleOutputContentHeight, 24),
-                            maxSingleHeight
-                        )
-                    )
+                    .frame(height: effectiveHeight)
 
                     let speakHelp = text("panel.result.speakHelp", "朗读译文")
                     Button {
@@ -544,7 +621,7 @@ struct TranslatorPanelView: View {
                     }
                     .buttonStyle(PluginPaletteToolbarControlStyle(size: CGSize(width: 26, height: 26)))
                     .focused($focusedSpeakTarget, equals: .singleResult)
-                    .padding(.top, 12)
+                    .padding(.top, min(12, max(0, (effectiveHeight - 26) / 2)))
                     .opacity(showsSpeak ? 1 : 0)
                     .allowsHitTesting(showsSpeak)
                     .help(speakHelp)
@@ -559,16 +636,17 @@ struct TranslatorPanelView: View {
 
     // MARK: - Results (Multiple Engines)
 
-    private func comparisonListSection(_ rows: [TranslatorPanelPresentation.ComparisonRow]) -> some View {
-        let maxListHeight = min(340, max(96, maxPanelHeight - 220))
-
-        return ScrollView {
+    private func comparisonListSection(
+        _ rows: [TranslatorPanelPresentation.ComparisonRow],
+        allocatedHeight: CGFloat
+    ) -> some View {
+        ScrollView {
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 {
                         insetGroupDivider
                     }
-                    comparisonRow(row, index: index)
+                    comparisonRow(row)
                 }
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
@@ -576,10 +654,10 @@ struct TranslatorPanelView: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(max(comparisonContentHeight, 48), maxListHeight))
+        .frame(height: max(allocatedHeight, 0))
     }
 
-    private func comparisonRow(_ row: TranslatorPanelPresentation.ComparisonRow, index: Int) -> some View {
+    private func comparisonRow(_ row: TranslatorPanelPresentation.ComparisonRow) -> some View {
         let isHovered = hoveredRowID == row.id
         let showsRowSpeak = isHovered || focusedSpeakTarget == .provider(row.id)
         let retryLabel = localization.format("panel.action.retryProviderFormat", defaultValue: "重试%@", row.providerTitle)
@@ -589,7 +667,7 @@ struct TranslatorPanelView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(Self.engineDotColor(forIndex: index))
+                    .fill(Self.engineDotColor(forIndex: row.colorIndex))
                     .frame(width: 8, height: 8)
                     .accessibilityHidden(true)
 
@@ -710,6 +788,10 @@ struct TranslatorPanelView: View {
         .padding(.trailing, Layout.outerGutter)
         .padding(.top, 10)
         .padding(.bottom, 12)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+            if height > 0 { footerHeight = height }
+        }
     }
 
     @ViewBuilder
@@ -860,6 +942,14 @@ struct TranslatorPanelView: View {
 
     private var engineChecklistContent: some View {
         let options = snapshot.engineOptions ?? []
+        let checklistChrome = checklistHeaderHeight
+            + checklistExplanationHeight
+            + dividerHeight
+            + checklistFooterHeight
+            + 2
+        let checklistBudget = max(40, floor(maxPanelHeight - checklistChrome))
+        let desiredChecklist = max(checklistContentHeight, CGFloat(max(options.count, 1)) * 40)
+        let listHeight = min(desiredChecklist, min(240, checklistBudget))
 
         return VStack(spacing: 0) {
             HStack(spacing: 6) {
@@ -886,6 +976,10 @@ struct TranslatorPanelView: View {
             .padding(.top, 8)
             .padding(.bottom, 6)
             .frame(minHeight: 44)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                if height > 0 { checklistHeaderHeight = height }
+            }
 
             insetContentGroup {
                 VStack(alignment: .leading, spacing: 8) {
@@ -904,6 +998,10 @@ struct TranslatorPanelView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Layout.groupInnerPadding)
                 .padding(.vertical, 10)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                    if height > 0 { checklistExplanationHeight = height }
+                }
 
                 insetGroupDivider
 
@@ -921,12 +1019,7 @@ struct TranslatorPanelView: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(
-                    height: min(
-                        max(checklistContentHeight, CGFloat(max(options.count, 1)) * 40),
-                        min(240, max(80, maxPanelHeight - 180))
-                    )
-                )
+                .frame(height: listHeight)
             }
 
             HStack(spacing: 8) {
@@ -971,6 +1064,10 @@ struct TranslatorPanelView: View {
             .padding(.trailing, Layout.outerGutter)
             .padding(.top, 10)
             .padding(.bottom, 12)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                if height > 0 { checklistFooterHeight = height }
+            }
         }
     }
 
@@ -978,6 +1075,11 @@ struct TranslatorPanelView: View {
         let disabled = checklistDraft.isDisabled(option)
         let needsSetup = checklistDraft.showsNeedsSetup(option)
         let checked = checklistDraft.isChecked(option.id)
+        let colorIndex = TranslatorPanelPresentation.dotColorIndex(
+            for: option.id,
+            fallbackIndex: index,
+            configuredServiceIDs: snapshot.configuredServiceIDs
+        )
 
         return Toggle(isOn: Binding(
             get: { checked },
@@ -985,7 +1087,7 @@ struct TranslatorPanelView: View {
         )) {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(Self.engineDotColor(forIndex: index))
+                    .fill(Self.engineDotColor(forIndex: colorIndex))
                     .frame(width: 8, height: 8)
                     .opacity(needsSetup ? 0.45 : 1)
                     .accessibilityHidden(true)
@@ -1016,10 +1118,14 @@ struct TranslatorPanelView: View {
 
     // MARK: - Helpers
 
+    private var dividerHeight: CGFloat {
+        contrast == .increased ? 1 : 0.5
+    }
+
     private var insetGroupDivider: some View {
         Rectangle()
             .fill(contrast == .increased ? Color.primary.opacity(0.45) : Color(nsColor: .separatorColor))
-            .frame(height: contrast == .increased ? 1 : 0.5)
+            .frame(height: dividerHeight)
             .padding(.horizontal, Layout.groupInnerPadding)
     }
 

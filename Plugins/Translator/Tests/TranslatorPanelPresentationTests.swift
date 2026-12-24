@@ -1,4 +1,7 @@
+import AppKit
 import Foundation
+import MacToolsPluginKit
+import SwiftUI
 import XCTest
 @testable import TranslatorPlugin
 
@@ -88,7 +91,9 @@ final class TranslatorPanelPresentationTests: XCTestCase {
         XCTAssertEqual(allIdle.footerTrailing, .translate(isEnabled: true))
 
         // Mixed states: one succeeded, one still idle, one translating, one failed.
+        // Configured list includes an earlier disabled service so colorIndex follows configured order.
         var mixed = base
+        mixed.configuredServiceIDs = ["disabled-first", "openai", "deepseek", "gemini", "custom"]
         mixed.results = [
             TranslatorProviderResult(
                 id: "openai",
@@ -111,6 +116,7 @@ final class TranslatorPanelPresentationTests: XCTestCase {
             return XCTFail("Expected comparison list")
         }
         XCTAssertEqual(rows.map(\.id), ["openai", "deepseek", "gemini", "custom"])
+        XCTAssertEqual(rows.map(\.colorIndex), [1, 2, 3, 4])
         XCTAssertTrue(rows[0].showsCopyButton)
         XCTAssertTrue(rows[0].showsRetryButton)
         XCTAssertTrue(rows[0].canSpeak)
@@ -259,7 +265,7 @@ final class TranslatorPanelPresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testSourceTextViewEscapeAndCompletionDoNotFireOrRecurseDuringMarkedText() {
+    func testSourceTextViewEscapeAndCompletionDoNotFireOrRecurseDuringMarkedText() throws {
         let textView = TranslatorSourceNSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 80))
         var escapeCount = 0
         textView.onEscape = { escapeCount += 1 }
@@ -271,14 +277,35 @@ final class TranslatorPanelPresentationTests: XCTestCase {
         )
         XCTAssertTrue(textView.hasMarkedText())
 
+        let plainEscape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+        ))
         textView.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
-        textView.doCommand(by: #selector(NSResponder.complete(_:)))
         textView.cancelOperation(nil)
+        textView.keyDown(with: plainEscape)
         XCTAssertEqual(escapeCount, 0)
 
         textView.unmarkText()
         XCTAssertFalse(textView.hasMarkedText())
+
+        // Word completion keys (F5, Option-Escape) and complete(_:) must not close the panel.
+        let f5 = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .function, timestamp: 0, windowNumber: 0,
+            context: nil, characters: String(UnicodeScalar(NSF5FunctionKey)!),
+            charactersIgnoringModifiers: String(UnicodeScalar(NSF5FunctionKey)!), isARepeat: false, keyCode: 96
+        ))
+        let optionEscape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+        ))
+        textView.keyDown(with: f5)
+        textView.keyDown(with: optionEscape)
         textView.doCommand(by: #selector(NSResponder.complete(_:)))
+        XCTAssertEqual(escapeCount, 0)
+
+        // Plain Escape closes when not composing.
+        textView.keyDown(with: plainEscape)
         XCTAssertEqual(escapeCount, 1)
     }
 
@@ -403,6 +430,20 @@ final class TranslatorPanelPresentationTests: XCTestCase {
         let negFrame = TranslatorPanelGeometry.frame(for: negAnchor, size: CGSize(width: 484, height: 240))
         XCTAssertEqual(negFrame.minX, negativeVisible.minX + TranslatorPanelGeometry.screenPadding)
         XCTAssertEqual(negFrame.minY, negPointer.y + TranslatorPanelGeometry.pointerGap)
+
+        // 5. Top-edge anchor (dragged/pinned) bounds maxHeight to room below when >= minimumUsableSideRoom,
+        //    and moves up only as far as needed for minimumUsableSideRoom when less room remains below.
+        let midTopAnchor = TranslatorPanelGeometry.topEdgeAnchor(topLeft: CGPoint(x: 300, y: 380), visibleFrame: primaryVisible)
+        XCTAssertEqual(midTopAnchor.maxHeight, 380 - TranslatorPanelGeometry.screenPadding)
+        let midTopLong = TranslatorPanelGeometry.frame(for: midTopAnchor, size: CGSize(width: 484, height: 600))
+        XCTAssertEqual(midTopLong.maxY, 380)
+        XCTAssertEqual(midTopLong.height, 364)
+
+        let lowTopAnchor = TranslatorPanelGeometry.topEdgeAnchor(topLeft: CGPoint(x: 300, y: 180), visibleFrame: primaryVisible)
+        XCTAssertEqual(lowTopAnchor.maxHeight, TranslatorPanelGeometry.minimumUsableSideRoom)
+        let lowTopLong = TranslatorPanelGeometry.frame(for: lowTopAnchor, size: CGSize(width: 484, height: 600))
+        XCTAssertEqual(lowTopLong.height, TranslatorPanelGeometry.minimumUsableSideRoom)
+        XCTAssertEqual(lowTopLong.maxY, TranslatorPanelGeometry.screenPadding + TranslatorPanelGeometry.minimumUsableSideRoom)
     }
 
     @MainActor
@@ -455,15 +496,22 @@ final class TranslatorPanelPresentationTests: XCTestCase {
         controller.show(snapshot: .idle, focusSource: false, placement: .nearPointer(upperPointer))
         XCTAssertEqual(panel.frame.maxY, upperPointer.y - TranslatorPanelGeometry.pointerGap, accuracy: 0.5)
 
-        let draggedOrigin = CGPoint(x: 320, y: 400)
+        // Standard placement while an unpinned near-pointer panel is open moves back to usual top-right position.
+        controller.show(snapshot: .idle, focusSource: true, placement: .standard)
+        XCTAssertEqual(panel.frame.maxX, primaryVisible.maxX - TranslatorPanelGeometry.screenPadding, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.maxY, primaryVisible.maxY - TranslatorPanelGeometry.screenPadding, accuracy: 0.5)
+
+        controller.show(snapshot: .idle, focusSource: false, placement: .nearPointer(upperPointer))
+        let draggedOrigin = CGPoint(x: 320, y: 160)
         panel.setFrameOrigin(draggedOrigin)
         let draggedTop = panel.frame.maxY
         controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
 
-        controller.fitContentHeight(380)
+        // Long content scrolls inside room below draggedTop instead of pushing the panel upward.
+        controller.fitContentHeight(600)
         XCTAssertEqual(panel.frame.minX, draggedOrigin.x, accuracy: 0.5)
         XCTAssertEqual(panel.frame.maxY, draggedTop, accuracy: 0.5)
-        XCTAssertEqual(panel.frame.height, 380, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.height, draggedTop - TranslatorPanelGeometry.screenPadding, accuracy: 0.5)
 
         // User drag is reused by subsequent standard opening.
         controller.close()
@@ -542,5 +590,69 @@ final class TranslatorPanelPresentationTests: XCTestCase {
         settle()
         XCTAssertEqual(panel.frame.height, firstHeight, accuracy: 0.5)
         XCTAssertEqual(panel.frame.minY, 160 + TranslatorPanelGeometry.pointerGap, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testNoticeWithLongTextFitsWithinCompactPanelHeight() throws {
+        let longText = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 40)
+        let snapshot = TranslatorPanelSnapshot(
+            mode: .translation,
+            activity: .ready,
+            sourceText: longText,
+            sourceRevision: 1,
+            sourceLanguage: .english,
+            targetLanguage: .simplifiedChinese,
+            results: (0 ..< 3).map {
+                TranslatorProviderResult(
+                    id: "e\($0)",
+                    providerTitle: "Engine \($0)",
+                    phase: .error,
+                    translation: nil,
+                    errorMessage: "请配置 API Key"
+                )
+            },
+            notice: TranslatorPanelNotice(
+                error: .missingConfiguration,
+                message: TranslatorPanelError.missingConfiguration.message(),
+                recovery: .openPluginSettings
+            ),
+            engineOptions: nil,
+            engineSelectionError: nil,
+            isPinned: false
+        )
+
+        for allowed in [240, 345] as [CGFloat] {
+            let model = TranslatorPanelModel()
+            model.snapshot = snapshot
+            model.maxPanelHeight = allowed
+            var measured: CGFloat = 0
+            let host = NSHostingView(rootView: TranslatorPanelHostView(
+                model: model,
+                localization: PluginLocalization(bundle: .main),
+                onContentHeightChange: { measured = $0 },
+                onCopyFeedback: {},
+                onAction: { _ in }
+            ))
+            host.safeAreaRegions = []
+            host.sizingOptions = []
+            let window = NSPanel(
+                contentRect: CGRect(x: 0, y: 0, width: TranslatorPanelGeometry.panelWidth, height: allowed),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil) }
+            for _ in 0 ..< 25 {
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            XCTAssertGreaterThan(measured, 100)
+            XCTAssertLessThanOrEqual(measured, allowed + 1, "allowed=\(allowed)")
+        }
     }
 }

@@ -29,6 +29,7 @@ struct TranslatorPanelPresentation: Equatable, Sendable {
     struct ComparisonRow: Equatable, Identifiable, Sendable {
         var id: String
         var providerTitle: String
+        var colorIndex: Int
         var phase: TranslatorProviderResultPhase
         var text: String?
         var errorMessage: String?
@@ -124,10 +125,15 @@ struct TranslatorPanelPresentation: Equatable, Sendable {
         } else if snapshot.results.allSatisfy({ $0.phase == .idle }) {
             resultsDisplay = .hidden
         } else {
-            resultsDisplay = .comparison(snapshot.results.map { row in
+            resultsDisplay = .comparison(snapshot.results.enumerated().map { index, row in
                 ComparisonRow(
                     id: row.id,
                     providerTitle: row.providerTitle,
+                    colorIndex: Self.dotColorIndex(
+                        for: row.id,
+                        fallbackIndex: index,
+                        configuredServiceIDs: snapshot.configuredServiceIDs
+                    ),
                     phase: row.phase,
                     text: row.translation?.text,
                     errorMessage: row.errorMessage
@@ -187,6 +193,14 @@ struct TranslatorPanelPresentation: Equatable, Sendable {
 
     static func canSubmitWithShortcut(_ snapshot: TranslatorPanelSnapshot) -> Bool {
         snapshot.engineOptions == nil && snapshot.canSubmit && !snapshot.isTranslating
+    }
+
+    static func dotColorIndex(
+        for providerID: String,
+        fallbackIndex: Int,
+        configuredServiceIDs: [String]
+    ) -> Int {
+        configuredServiceIDs.firstIndex(of: providerID) ?? fallbackIndex
     }
 }
 
@@ -324,14 +338,19 @@ enum TranslatorPanelGeometry {
         visibleFrame: CGRect
     ) -> TranslatorPanelAnchor {
         let clampedWidth = min(width, max(320, visibleFrame.width - screenPadding * 2))
-        let maxHeight = max(minimumUsableSideRoom, visibleFrame.height - screenPadding * 2)
+        let bottomLimit = visibleFrame.minY + screenPadding
+        let topLimit = visibleFrame.maxY - screenPadding
+        let fullUsableHeight = max(minimumPanelHeight, topLimit - bottomLimit)
         let minX = visibleFrame.minX + screenPadding
         let maxX = visibleFrame.maxX - clampedWidth - screenPadding
-        let topLimit = visibleFrame.maxY - screenPadding
 
         let rawX = topLeft?.x ?? maxX
         let x = maxX >= minX ? min(max(rawX, minX), maxX) : visibleFrame.midX - clampedWidth / 2
         let edgeY = min(topLeft?.y ?? topLimit, topLimit)
+        let roomBelow = max(0, edgeY - bottomLimit)
+        let maxHeight = roomBelow >= minimumUsableSideRoom
+            ? roomBelow
+            : min(minimumUsableSideRoom, fullUsableHeight)
 
         return TranslatorPanelAnchor(
             x: x,
@@ -340,6 +359,26 @@ enum TranslatorPanelGeometry {
             maxHeight: maxHeight,
             visibleFrame: visibleFrame
         )
+    }
+
+    /// Allocates vertical space between the scrollable source editor and scrollable results area
+    /// within the remaining text budget after fixed chrome (header, footer, notice, padding, dividers).
+    static func allocateTextHeights(
+        available: CGFloat,
+        desiredSource: CGFloat,
+        desiredResults: CGFloat,
+        sourceMaxShare: CGFloat = 0.42,
+        minimumSource: CGFloat = 24
+    ) -> (source: CGFloat, results: CGFloat) {
+        let budget = max(0, floor(available))
+        guard desiredSource + desiredResults > budget else {
+            return (desiredSource, desiredResults)
+        }
+        let fairSource = min(desiredSource, max(minimumSource, floor(budget * sourceMaxShare)))
+        let resultsTarget = min(desiredResults, max(0, budget - fairSource))
+        let sourceFinal = min(desiredSource, max(0, budget - resultsTarget))
+        let resultsFinal = min(desiredResults, max(0, budget - sourceFinal))
+        return (sourceFinal, resultsFinal)
     }
 
     static func frame(

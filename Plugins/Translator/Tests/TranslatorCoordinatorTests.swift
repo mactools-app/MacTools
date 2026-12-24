@@ -453,8 +453,13 @@ final class TranslatorCoordinatorTests: XCTestCase {
             .failure(.cancelled),
             .failure(.cancelled),
             .failure(.screenRecordingPermissionRequired),
+            .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero),
+            .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero),
         ])
-        let ocr = StubOCRRecognizer(results: [])
+        let ocr = StubOCRRecognizer(results: [
+            .success(OCRTextRecognitionResult(text: "Pinned OCR", lines: [])),
+            .success(OCRTextRecognitionResult(text: "Unpinned OCR", lines: [])),
+        ])
         let pinPanel = SpyTranslatorPanelController()
         let screenshotCoordinator = TranslatorCoordinator(
             selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: []),
@@ -500,16 +505,31 @@ final class TranslatorCoordinatorTests: XCTestCase {
         XCTAssertEqual(screenshotCoordinator.snapshot.results[0].translation?.text, "已置顶译文")
         XCTAssertEqual(screenshotCoordinator.snapshot.results[1].phase, .idle)
 
-        // Screen recording permission failure surfaces recovery.
+        // Screen recording permission failure while pinned surfaces recovery and keeps pinned placement.
         screenshotCoordinator.startScreenshotTranslation()
         await waitUntil { screenshotCoordinator.snapshot.notice?.error == .screenRecordingPermissionRequired }
         XCTAssertEqual(screenshotCoordinator.snapshot.notice?.recovery, .openScreenRecordingSettings)
+        XCTAssertEqual(pinPanel.showCalls.last?.placement, .preserveCurrent)
         screenshotCoordinator.handle(.recover(.openScreenRecordingSettings))
         XCTAssertEqual(openedScreenRecordingSettings, 1)
 
-        // Close resets pin.
+        // Successful screenshot extraction while pinned keeps pinned placement through recognizing and result.
+        screenshotCoordinator.startExtractText()
+        await waitUntil {
+            screenshotCoordinator.snapshot.activity == .ready && screenshotCoordinator.snapshot.sourceText == "Pinned OCR"
+        }
+        XCTAssertTrue(screenshotCoordinator.snapshot.isPinned)
+        XCTAssertEqual(pinPanel.showCalls.last?.placement, .preserveCurrent)
+
+        // Close resets pin; unpinned screenshot capture uses standard placement.
         screenshotCoordinator.handle(.close)
         XCTAssertFalse(screenshotCoordinator.snapshot.isPinned)
+
+        screenshotCoordinator.startExtractText()
+        await waitUntil {
+            screenshotCoordinator.snapshot.activity == .ready && screenshotCoordinator.snapshot.sourceText == "Unpinned OCR"
+        }
+        XCTAssertEqual(pinPanel.showCalls.last?.placement, .standard)
     }
 
     func testNoUsableEngineKeepsSourceAndShowsMissingConfigurationNotice() {
@@ -611,11 +631,147 @@ final class TranslatorCoordinatorTests: XCTestCase {
         XCTAssertEqual(panel.showCalls.last?.placement, .preserveCurrent)
         XCTAssertTrue(coordinator.snapshot.isPinned)
 
-        // 4. Input translation always uses standard placement and does not read pointer.
+        // 4. Input translation from an unpinned open selection panel uses standard placement (never near-pointer),
+        //    while input translation from a pinned open panel preserves its current place.
         coordinator.handle(.close)
+        let fourthCapture = ControllableSelectedTextCapture()
+        switchingCapture.append(fourthCapture)
+        coordinator.startSelectTranslation()
+        await fourthCapture.waitForStart()
+        fourthCapture.finish(with: SelectedTextCaptureResult(
+            text: "Open selection",
+            strategyID: .accessibility,
+            sourceApplicationBundleID: nil,
+            failureReason: nil
+        ))
+        await waitUntil { panel.showCalls.count == 4 }
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(coordinator.snapshot.isPinned)
+
         coordinator.startInputTranslation()
         XCTAssertEqual(panel.showCalls.last?.placement, .standard)
-        XCTAssertEqual(pointer.reads, 2)
+        XCTAssertEqual(pointer.reads, 3)
+
+        coordinator.handle(.togglePin)
+        coordinator.startInputTranslation()
+        XCTAssertEqual(panel.showCalls.last?.placement, .preserveCurrent)
+        XCTAssertEqual(pointer.reads, 3)
+    }
+
+    func testTargetChangeAndSettingsSaveDuringRecognitionDoNotDiscardOCR() async {
+        // 1. Screenshot translation: target language change + settings save during OCR still finishes and sends once.
+        do {
+            let provider = ControllableTranslationProvider(title: "OpenAI")
+            let ocr = ControllableOCRRecognizer()
+            let capturer = StubScreenshotCapturer(results: [
+                .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero),
+            ])
+            let panel = SpyTranslatorPanelController()
+            let coordinator = TranslatorCoordinator(
+                selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: []),
+                screenshotRegionCapturer: capturer,
+                ocrTextRecognizer: ocr,
+                languagePreferenceStore: LanguagePreferenceStore(storage: TranslatorInMemoryPluginStorage()),
+                languageDetector: MapLanguageDetector(["Recognized sentence": .english]),
+                providerFactory: { [ResolvedTranslationProvider(id: "openai", title: "OpenAI", provider: provider)] },
+                panelController: panel
+            )
+
+            coordinator.startScreenshotTranslation()
+            await ocr.waitForStart()
+            XCTAssertEqual(coordinator.snapshot.activity, .recognizing)
+
+            coordinator.handle(.selectTarget(.japanese))
+            coordinator.providersDidChange()
+            ocr.finish(with: .success(OCRTextRecognitionResult(text: "Recognized sentence", lines: [])))
+
+            let request = await provider.waitForRequest(index: 0)
+            XCTAssertEqual(coordinator.snapshot.activity, .ready)
+            XCTAssertEqual(coordinator.snapshot.sourceText, "Recognized sentence")
+            XCTAssertEqual(request.text, "Recognized sentence")
+            XCTAssertEqual(request.languageSelection.target, .japanese)
+            let count = await provider.requestCount
+            XCTAssertEqual(count, 1)
+        }
+
+        // 2. Extraction: settings save during OCR finishes with recognized text and sends nothing.
+        do {
+            let provider = ControllableTranslationProvider(title: "OpenAI")
+            let ocr = ControllableOCRRecognizer()
+            let capturer = StubScreenshotCapturer(results: [
+                .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero),
+            ])
+            let panel = SpyTranslatorPanelController()
+            let coordinator = TranslatorCoordinator(
+                selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: []),
+                screenshotRegionCapturer: capturer,
+                ocrTextRecognizer: ocr,
+                languagePreferenceStore: LanguagePreferenceStore(storage: TranslatorInMemoryPluginStorage()),
+                providerFactory: { [ResolvedTranslationProvider(id: "openai", title: "OpenAI", provider: provider)] },
+                panelController: panel
+            )
+
+            coordinator.startExtractText()
+            await ocr.waitForStart()
+            coordinator.providersDidChange()
+            ocr.finish(with: .success(OCRTextRecognitionResult(text: "Extracted only", lines: [])))
+            await waitUntil { coordinator.snapshot.activity == .ready && coordinator.snapshot.sourceText == "Extracted only" }
+            let count = await provider.requestCount
+            XCTAssertEqual(count, 0)
+        }
+    }
+
+    func testRepeatedScreenshotAndRecaptureDuringRecognitionRestoreSettledPinnedPanel() async {
+        let capturer = ControllableScreenshotCapturer()
+        let ocr = ControllableOCRRecognizer()
+        let panel = SpyTranslatorPanelController()
+        let coordinator = TranslatorCoordinator(
+            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: []),
+            screenshotRegionCapturer: capturer,
+            ocrTextRecognizer: ocr,
+            languagePreferenceStore: LanguagePreferenceStore(storage: TranslatorInMemoryPluginStorage()),
+            providerFactory: { [] },
+            panelController: panel
+        )
+
+        // Pin a settled panel.
+        coordinator.startInputTranslation()
+        coordinator.handle(.sourceChanged("Pinned source"))
+        coordinator.handle(.togglePin)
+        XCTAssertTrue(coordinator.snapshot.isPinned)
+
+        // 1. Trigger screenshot twice while overlay is open, then cancel the second -> restores "Pinned source".
+        coordinator.startScreenshotTranslation()
+        await capturer.waitForCall(index: 0)
+        coordinator.startScreenshotTranslation()
+        await capturer.waitForCall(index: 1)
+        capturer.finish(index: 1, with: .failure(.cancelled))
+        await waitUntil { panel.isVisible && coordinator.snapshot.sourceText == "Pinned source" }
+        XCTAssertEqual(coordinator.snapshot.activity, .ready)
+        XCTAssertTrue(coordinator.snapshot.isPinned)
+
+        // 2. Start screenshot -> enters .recognizing -> trigger screenshot again during OCR -> cancel -> restores settled .ready panel (not dead spinner).
+        coordinator.startScreenshotTranslation()
+        await capturer.waitForCall(index: 2)
+        capturer.finish(index: 2, with: .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero))
+        await ocr.waitForStart()
+        XCTAssertEqual(coordinator.snapshot.activity, .recognizing)
+
+        coordinator.startScreenshotTranslation()
+        await capturer.waitForCall(index: 3)
+        capturer.finish(index: 3, with: .failure(.cancelled))
+        await waitUntil { panel.isVisible && coordinator.snapshot.activity == .ready }
+        XCTAssertEqual(coordinator.snapshot.sourceText, "Pinned source")
+        XCTAssertTrue(coordinator.snapshot.isPinned)
+
+        // 3. After closing the panel, a cancelled screenshot leaves no window.
+        coordinator.handle(.close)
+        XCTAssertFalse(panel.isVisible)
+        coordinator.startScreenshotTranslation()
+        await capturer.waitForCall(index: 4)
+        capturer.finish(index: 4, with: .failure(.cancelled))
+        await drainMainActor()
+        XCTAssertFalse(panel.isVisible)
     }
 
     // MARK: - Helpers
@@ -850,6 +1006,10 @@ private final class FakeEngineSelector: TranslatorEngineSelecting {
         self.options = options
     }
 
+    func configuredServiceIDs() -> [String] {
+        options.map(\.id)
+    }
+
     func engineOptions() -> [TranslatorEngineOption] {
         options
     }
@@ -877,9 +1037,73 @@ private final class SwitchingSelectedTextCapture: SelectedTextCapturing {
         self.captures = captures
     }
 
+    func append(_ capture: any SelectedTextCapturing) {
+        captures.append(capture)
+    }
+
     func capture(context: SelectedTextCaptureContext) async -> SelectedTextCaptureResult {
         guard !captures.isEmpty else { return .missing }
         return await captures.removeFirst().capture(context: context)
+    }
+}
+
+@MainActor
+private final class ControllableScreenshotCapturer: ScreenshotRegionCapturing {
+    private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var continuations: [Int: CheckedContinuation<ScreenshotCaptureResult, Never>] = [:]
+    private var queued: [Int: ScreenshotCaptureResult] = [:]
+    private var nextIndex = 0
+
+    func captureRegion() async -> ScreenshotCaptureResult {
+        let index = nextIndex
+        nextIndex += 1
+        if let waiter = waiters.removeValue(forKey: index) {
+            waiter.resume()
+        }
+        if let result = queued.removeValue(forKey: index) {
+            return result
+        }
+        return await withCheckedContinuation { continuations[index] = $0 }
+    }
+
+    func waitForCall(index: Int) async {
+        if nextIndex > index { return }
+        await withCheckedContinuation { waiters[index] = $0 }
+    }
+
+    func finish(index: Int, with result: ScreenshotCaptureResult) {
+        if let continuation = continuations.removeValue(forKey: index) {
+            continuation.resume(returning: result)
+        } else {
+            queued[index] = result
+        }
+    }
+}
+
+@MainActor
+private final class ControllableOCRRecognizer: OCRTextRecognizing {
+    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var resultContinuation: CheckedContinuation<OCRTextRecognitionResult, Error>?
+    private var isWaiting = false
+
+    func recognizeText(in _: NSImage) async throws -> OCRTextRecognitionResult {
+        isWaiting = true
+        if let startWaiter {
+            self.startWaiter = nil
+            startWaiter.resume()
+        }
+        return try await withCheckedThrowingContinuation { resultContinuation = $0 }
+    }
+
+    func waitForStart() async {
+        if isWaiting { return }
+        await withCheckedContinuation { startWaiter = $0 }
+    }
+
+    func finish(with result: Result<OCRTextRecognitionResult, Error>) {
+        isWaiting = false
+        resultContinuation?.resume(with: result)
+        resultContinuation = nil
     }
 }
 

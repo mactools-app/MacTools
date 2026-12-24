@@ -36,9 +36,7 @@ final class TranslatorPanelWindow: NSPanel {
                 onCommandReturn?()
                 return true
             }
-            if event.keyCode == 53,
-               event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                .subtracting([.capsLock, .numericPad, .function]).isEmpty {
+            if Self.isPlainEscape(event) {
                 onEscape?()
                 return true
             }
@@ -48,6 +46,14 @@ final class TranslatorPanelWindow: NSPanel {
 
     private var hasMarkedTextInFirstResponder: Bool {
         (firstResponder as? NSTextView)?.hasMarkedText() == true
+    }
+
+    static func isPlainEscape(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 53 else { return false }
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        return modifiers.isEmpty
     }
 
     static func isCommandReturn(_ event: NSEvent) -> Bool {

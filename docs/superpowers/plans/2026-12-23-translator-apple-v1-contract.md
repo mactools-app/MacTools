@@ -30,9 +30,9 @@ Users whose key was saved before profiles existed must enter it again. State thi
 4. **Saving settings does not close the panel or drop the coordinator.** The plugin calls `coordinator.providersDidChange()`. Restoring a preferences backup and deactivation still close it.
 5. **Target language** is a menu in the header. A choice is a session override (`targetOverride`), cleared by a new capture, new input or close, and never persisted. Source is always detected from the current text. If the detected source equals the override, fall back to the automatic rule in `AutomaticLanguageSelector`. Changing the target invalidates output and sends nothing.
 6. **Swap.** Take the first `.success` text in configured order, make it the source, and set `targetOverride` to the previously detected source (nil if unknown). Output is cleared. Nothing is sent. Disabled when no row succeeded.
-7. **Quiet screenshot cancel.** Cancelling region selection shows no error. If the panel was visible and pinned before the capture, restore its previous content with in-flight rows set to `.idle`; otherwise stay closed.
+7. **Quiet screenshot cancel.** Cancelling region selection shows no error. Remember the last pinned panel with settled (`.ready`) content until a capture delivers text or the user closes/unpins the panel; cancelling restores that settled panel with in-flight rows set to `.idle` (even across repeated screenshot triggers or recapture during `.recognizing`). If there was none, stay closed.
 8. **Extraction never touches providers.** Extract text must not call the provider factory, read the Keychain, or build a request until the user presses Translate.
-9. **Engine choice persists as `TranslatorProviderProfile.isEnabled`.** Order, names, endpoints, models, prompts and stored keys stay untouched. An option is selectable when its profile validates, its endpoint is authorized (`PortableCredentialAuthorization`) and `containsAPIKey` is true. Use the non-interactive `containsAPIKey`; do not load a key to build the list. An already enabled but unconfigured engine can be unchecked. At least one engine stays selected.
+9. **Engine choice persists as `TranslatorProviderProfile.isEnabled`.** Order, names, endpoints, models, prompts and stored keys stay untouched. Applying from the panel checklist updates only `isEnabled` for persisted services in any open Settings draft, leaving unsaved field edits, newly added services, and typed API keys intact so a typed key never separates from the endpoint it was typed for. An option is selectable when its profile validates, its endpoint is authorized (`PortableCredentialAuthorization`) and `containsAPIKey` is true. Use the non-interactive `containsAPIKey`; do not load a key to build the list. An already enabled but unconfigured engine can be unchecked. At least one engine stays selected.
 10. **Save stores a typed key for any valid profile, enabled or not**, bound to that profile's endpoint, so a configured engine can later be switched on from the panel. If a profile with a typed key does not validate, return its validation error and write nothing. A blank key keeps the stored one. Imported or edited endpoints stay unauthorized until the user types a key for them. Replace the assertion in `testDisabledImportedProfileCannotAuthorizeUnsavedReplacementKey` that contradicts this; keep its check that an endpoint without a saved key is not authorized.
 11. **`temperature` is no longer sent.** Current OpenAI models reject it while reasoning is on and DeepSeek ignores it, so an editable model ID would otherwise fail with an opaque error.
 12. **One source for service defaults.** The preset table below replaces `defaultBaseURL` and `defaultModel`.
@@ -96,6 +96,7 @@ struct TranslatorPanelSnapshot: Equatable, Sendable {
     var sourceLanguage: TranslatorLanguage?
     var targetLanguage: TranslatorLanguage
     var results: [TranslatorProviderResult]      // enabled engines, configured order; empty in extraction mode
+    var configuredServiceIDs: [String] = []      // configured services in order, for consistent engine dot colors
     var notice: TranslatorPanelNotice?
     var engineOptions: [TranslatorEngineOption]? // non-nil while the engine checklist is open
     var engineSelectionError: String?
@@ -140,6 +141,7 @@ enum TranslatorPanelPlacement: Equatable, Sendable {
 }
 
 @MainActor protocol TranslatorEngineSelecting: AnyObject {
+    func configuredServiceIDs() -> [String]                 // in-memory order only; never touches Keychain
     func engineOptions() -> [TranslatorEngineOption]
     func applyEngineSelection(ids: Set<String>) -> String?   // localized error, nil on success
 }
@@ -153,6 +155,9 @@ Only `show` may order the window or take focus. A provider reply uses `update`, 
 - No edge-to-edge fills or header/footer dividers. Separators exist only inside the inset group and are inset `12 pt` from the group's left and right edges. Text inside the group starts `24 pt` from the window edge (`12 pt` gutter + `12 pt` inner padding), with header and footer content aligned to the group.
 - Editable source focus uses a subtle concentric accent-tinted outline (`4 pt` inset, `8 pt` corner radius; thicker and higher opacity under Increase Contrast) overlaid without shifting layout, rather than an edge-to-edge stripe.
 - Compact sizing: a one-line source or single translation collapses to one line without leaving a tall empty block; empty input retains a comfortable two-line area (`46 pt`).
+- Chrome-derived height budgets: text and checklist scroll heights are derived from the measured heights of fixed chrome (header, footer, notice, checklist explanation), keeping header, footer, and notice fully visible for every allowed height from `240 pt` up.
+- Consistent engine colors: results and checklist both derive each service's dot color index from its position in `configuredServiceIDs`.
+- Keyboard Escape: plain Escape closes the panel (or cancels the checklist) when not IME-composing; word completion keys (`F5`, `Option-Escape`, `complete(_:)`) do not close the panel.
 - The recognizing state, inline notice (inside the group, below source), and engine checklist share the same inset content group structure.
 
 ## Behavior
@@ -163,13 +168,14 @@ Only `show` may order the window or take focus. A provider reply uses `update`, 
 - **Retry** runs only that engine on the current source and target. Sibling requests keep running and sibling results stay. Each row has its own request token, and a reply is applied only if both the batch and the row token are current.
 - **No usable engine:** keep the source, set `notice` to `missingConfiguration` with `openPluginSettings`, and keep per-row errors.
 - **Engine selection.** Cancel changes nothing. Applying an unchanged set just closes the checklist, plus submit when `translate` is true. A changed set cancels in-flight work, keeps successful rows that remain selected, and adds new rows as `.idle`. Text goes to a new engine only through `translate: true`, submit or that row's retry. A persistence error keeps the checklist open and sets `engineSelectionError`.
-- **`providersDidChange()`** cancels in-flight work, rebuilds rows (successful rows of still enabled engines stay unless the target language changed), and clears a `missingConfiguration` notice. It does not order the window. No-op while the panel is closed.
+- **`providersDidChange()`** cancels in-flight translation requests (never an in-flight capture or OCR recognition), rebuilds rows when ready (successful rows of still enabled engines stay unless the target language changed), and clears a `missingConfiguration` notice. Changing the target language during `.recognizing` likewise updates `targetOverride` without discarding recognition; when OCR finishes, screenshot translation uses the then-current language and services and sends once, while extraction shows text and sends nothing. It does not order the window. No-op while the panel is closed.
 - **Selection.** Hide the panel, capture, then show. Missing selection shows an empty focused source with no notice. Missing Accessibility permission shows the same editable source plus a notice with `openAccessibilitySettings`.
 - **Panel placement.**
   - Unpinned selection translation reads the pointer synchronously when triggered (before async capture) and opens near that point on the containing display's `visibleFrame` (including displays with negative or offset origins), even when capture fails with a notice. Prefer below the pointer with a small vertical gap (`20 pt`), flipping above when below has less than comfortable room (`340 pt`) and above has more room; clamp horizontally inside the display. Decide the side once on open, never using a stale height from prior content: keep the top edge fixed when placed below and the bottom edge fixed when placed above, bounding `maxPanelHeight` to the chosen side's room when usable (`>= 240 pt`).
   - Never follow the pointer after opening (results, resize, retry, engine selection). A user drag switches to top-edge anchoring at the dragged position for the rest of the interaction and updates the saved position reused by standard openings.
-  - When visible and pinned, selection translation stays in its current place (`.preserveCurrent`).
-  - Input translation, screenshot translation, and text extraction keep standard placement (`.standard`: top-right on first open, then the last user-dragged position clamped to screen); automatic pointer placement never overwrites that saved position.
+  - Top-edge anchoring (`topEdgeAnchor`, used for standard, dragged, and pinned panels) bounds `maxPanelHeight` to the room below `edgeY` when `>= 240 pt` (`minimumUsableSideRoom`) so long results scroll inside instead of pushing the panel upward; only when less than `240 pt` remains below may the panel shift up, and no further than needed for `240 pt`.
+  - When pinned, all four entry points keep the panel in its current place (`.preserveCurrent`), including through screenshot recognition, OCR results, capture/recognition errors, and cancellation.
+  - When unpinned, input translation (even if a selection panel is already open), screenshot translation, and text extraction use standard placement (`.standard`: top-right on first open, then the last user-dragged position clamped to screen); automatic pointer placement never overwrites that saved position.
 - **Screenshot translation and extraction** share one capture and OCR path that differs only after recognition. No recognized text, a too small region and a failed capture show a notice with `recaptureRegion`, which repeats the same mode. Missing permission uses `openScreenRecordingSettings`.
 - **Submit in extraction mode** switches to translation mode with the edited text and sends it. No second capture.
 - **Timeout** gets its own user-facing message distinct from a generic request failure.

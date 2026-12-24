@@ -601,6 +601,10 @@ final class TranslatorPlugin:
 
     // MARK: - TranslatorEngineSelecting
 
+    func configuredServiceIDs() -> [String] {
+        providerProfiles.map(\.id)
+    }
+
     func engineOptions() -> [TranslatorEngineOption] {
         providerProfiles.map { profile in
             let title = profile.normalizedName.isEmpty
@@ -653,14 +657,11 @@ final class TranslatorPlugin:
             }
 
             providerProfiles = providerProfileStore.loadProfiles()
-            _settingsModel?.syncExternalChanges(
-                profiles: providerProfiles,
-                languagePair: languagePair,
-                storedKeyProfileIDs: isSettingsPageVisible
-                    ? storedKeyProfileIDs(for: providerProfiles)
-                    : nil,
-                preserveSelection: true,
-                clearTypedKeys: false
+            let enabledIDs = Set(providerProfiles.filter(\.isEnabled).map(\.id))
+            let persistedIDs = Set(providerProfiles.map(\.id))
+            _settingsModel?.syncExternalEngineSelection(
+                enabledIDs: enabledIDs,
+                persistedIDs: persistedIDs
             )
             apiKeyState = providerProfiles.contains(where: { $0.isEnabled && isProfileConfigured($0) })
                 ? .present
@@ -1162,9 +1163,7 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
             languagePair: languagePair,
             storedKeyProfileIDs: isSettingsPageVisible
                 ? storedKeyProfileIDs(for: providerProfiles)
-                : nil,
-            preserveSelection: false,
-            clearTypedKeys: true
+                : nil
         )
         if !providerProfiles.contains(where: { $0.isEnabled && credentialAuthorization.allows(profileID: $0.id, baseURL: $0.baseURL) }) { apiKeyState = .missing }
         if before != makePortablePreferencesBackup() { onPersistentPreferencesChange?() }

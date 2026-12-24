@@ -50,12 +50,14 @@ final class TranslatorCoordinator {
     private let localization: PluginLocalization
     private lazy var speechSynthesizer = AVSpeechSynthesizer()
 
+    private var captureToken = UUID()
     private var batchToken = UUID()
     private var rowTokens: [String: UUID] = [:]
     private var captureTask: Task<Void, Never>?
     private var rowTasks: [String: Task<Void, Never>] = [:]
     private var resolvedProvidersByID: [String: ResolvedTranslationProvider] = [:]
     private var targetOverride: TranslatorLanguage?
+    private var pinnedRestoreState: (snapshot: TranslatorPanelSnapshot, targetOverride: TranslatorLanguage?)?
 
     private(set) var snapshot: TranslatorPanelSnapshot
 
@@ -112,7 +114,7 @@ final class TranslatorCoordinator {
             : .nearPointer(pointerLocationProvider())
         cancelCaptureAndTranslations()
         targetOverride = nil
-        let currentBatchToken = batchToken
+        let currentCaptureToken = captureToken
         let frontmostApplication = NSWorkspace.shared.frontmostApplication
         panelController?.close()
 
@@ -125,6 +127,7 @@ final class TranslatorCoordinator {
             sourceLanguage: emptyLanguages.source,
             targetLanguage: emptyLanguages.target,
             results: [],
+            configuredServiceIDs: currentConfiguredServiceIDs(),
             notice: nil,
             engineOptions: nil,
             engineSelectionError: nil,
@@ -134,7 +137,7 @@ final class TranslatorCoordinator {
         captureTask = Task { [weak self] in
             await self?.runSelectTranslation(
                 frontmostApplication: frontmostApplication,
-                batchToken: currentBatchToken,
+                captureToken: currentCaptureToken,
                 wasPinned: wasPinned,
                 placement: placement
             )
@@ -150,7 +153,9 @@ final class TranslatorCoordinator {
     }
 
     func startInputTranslation() {
-        let wasPinned = (panelController?.isVisible == true) ? snapshot.isPinned : false
+        let wasVisibleAndPinned = (panelController?.isVisible == true) && snapshot.isPinned
+        let placement: TranslatorPanelPlacement = wasVisibleAndPinned ? .preserveCurrent : .standard
+        pinnedRestoreState = nil
         cancelCaptureAndTranslations()
         targetOverride = nil
 
@@ -163,12 +168,13 @@ final class TranslatorCoordinator {
             sourceLanguage: languages.source,
             targetLanguage: languages.target,
             results: idleResultsForTranslationMode(),
+            configuredServiceIDs: currentConfiguredServiceIDs(),
             notice: nil,
             engineOptions: nil,
             engineSelectionError: nil,
-            isPinned: wasPinned
+            isPinned: wasVisibleAndPinned
         )
-        panelController?.show(snapshot: snapshot, focusSource: true)
+        panelController?.show(snapshot: snapshot, focusSource: true, placement: placement)
     }
 
     func providersDidChange() {
@@ -183,6 +189,7 @@ final class TranslatorCoordinator {
 
         snapshot.sourceLanguage = languages.source
         snapshot.targetLanguage = languages.target
+        snapshot.configuredServiceIDs = currentConfiguredServiceIDs()
         if snapshot.notice?.error == .missingConfiguration {
             snapshot.notice = nil
         }
@@ -191,7 +198,7 @@ final class TranslatorCoordinator {
             snapshot.engineSelectionError = nil
         }
 
-        if snapshot.mode == .translation {
+        if snapshot.mode == .translation, snapshot.activity == .ready {
             let previousByID = Dictionary(uniqueKeysWithValues: snapshot.results.map { ($0.id, $0) })
             let enabledEngines = currentEnabledEnginesForRebuild()
             snapshot.results = enabledEngines.map { engine in
@@ -244,10 +251,15 @@ final class TranslatorCoordinator {
             speak(row?.translation?.text, language: row?.translation?.languageSelection.target ?? snapshot.targetLanguage)
         case .togglePin:
             snapshot.isPinned.toggle()
+            if !snapshot.isPinned {
+                pinnedRestoreState = nil
+            }
             panelController?.update(snapshot: snapshot)
         case .openEngineSelection:
             guard let engineSelector else { return }
-            snapshot.engineOptions = engineSelector.engineOptions()
+            let options = engineSelector.engineOptions()
+            snapshot.engineOptions = options
+            snapshot.configuredServiceIDs = options.map(\.id)
             snapshot.engineSelectionError = nil
             panelController?.update(snapshot: snapshot)
         case .cancelEngineSelection:
@@ -266,6 +278,7 @@ final class TranslatorCoordinator {
     }
 
     func close() {
+        pinnedRestoreState = nil
         cancelCaptureAndTranslations()
         resolvedProvidersByID.removeAll()
         targetOverride = nil
@@ -279,7 +292,7 @@ final class TranslatorCoordinator {
 
     private func runSelectTranslation(
         frontmostApplication: NSRunningApplication?,
-        batchToken currentBatchToken: UUID,
+        captureToken currentCaptureToken: UUID,
         wasPinned: Bool,
         placement: TranslatorPanelPlacement
     ) async {
@@ -287,8 +300,9 @@ final class TranslatorCoordinator {
             context: SelectedTextCaptureContext(frontmostApplication: frontmostApplication)
         )
 
-        guard !Task.isCancelled, batchToken == currentBatchToken else { return }
+        guard !Task.isCancelled, captureToken == currentCaptureToken else { return }
         captureTask = nil
+        pinnedRestoreState = nil
 
         let capturedText = result.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !capturedText.isEmpty else {
@@ -309,6 +323,7 @@ final class TranslatorCoordinator {
                 sourceLanguage: emptyLanguages.source,
                 targetLanguage: emptyLanguages.target,
                 results: idleResultsForTranslationMode(),
+                configuredServiceIDs: currentConfiguredServiceIDs(),
                 notice: notice,
                 engineOptions: nil,
                 engineSelectionError: nil,
@@ -327,6 +342,7 @@ final class TranslatorCoordinator {
             sourceLanguage: languages.source,
             targetLanguage: languages.target,
             results: [],
+            configuredServiceIDs: currentConfiguredServiceIDs(),
             notice: nil,
             engineOptions: nil,
             engineSelectionError: nil,
@@ -342,14 +358,17 @@ final class TranslatorCoordinator {
     }
 
     private func startScreenshotCapture(mode: TranslatorPanelMode) {
-        let wasVisibleAndPinned = (panelController?.isVisible == true) && snapshot.isPinned
-        let savedPinnedSnapshot = wasVisibleAndPinned ? snapshotWithInFlightIdle(snapshot) : nil
-        let savedPinnedTargetOverride = wasVisibleAndPinned ? targetOverride : nil
+        if (panelController?.isVisible == true), snapshot.isPinned, snapshot.activity == .ready {
+            pinnedRestoreState = (snapshotWithInFlightIdle(snapshot), targetOverride)
+        }
         let wasPinned = snapshot.isPinned
+        let shouldPreservePinnedPlacement = wasPinned
+            && (panelController?.isVisible == true || snapshot.activity == .capturing || pinnedRestoreState != nil)
+        let placement: TranslatorPanelPlacement = shouldPreservePinnedPlacement ? .preserveCurrent : .standard
 
         cancelCaptureAndTranslations()
         targetOverride = nil
-        let currentBatchToken = batchToken
+        let currentCaptureToken = captureToken
         panelController?.close()
 
         let emptyLanguages = resolveLanguages(for: "")
@@ -361,6 +380,7 @@ final class TranslatorCoordinator {
             sourceLanguage: emptyLanguages.source,
             targetLanguage: emptyLanguages.target,
             results: [],
+            configuredServiceIDs: currentConfiguredServiceIDs(),
             notice: nil,
             engineOptions: nil,
             engineSelectionError: nil,
@@ -370,44 +390,45 @@ final class TranslatorCoordinator {
         captureTask = Task { [weak self] in
             await self?.runScreenshotCapture(
                 mode: mode,
-                batchToken: currentBatchToken,
+                captureToken: currentCaptureToken,
                 wasPinned: wasPinned,
-                savedPinnedSnapshot: savedPinnedSnapshot,
-                savedPinnedTargetOverride: savedPinnedTargetOverride
+                placement: placement
             )
         }
     }
 
     private func runScreenshotCapture(
         mode: TranslatorPanelMode,
-        batchToken currentBatchToken: UUID,
+        captureToken currentCaptureToken: UUID,
         wasPinned: Bool,
-        savedPinnedSnapshot: TranslatorPanelSnapshot?,
-        savedPinnedTargetOverride: TranslatorLanguage?
+        placement: TranslatorPanelPlacement
     ) async {
         guard let screenshotRegionCapturer, let ocrTextRecognizer else {
-            guard !Task.isCancelled, batchToken == currentBatchToken else { return }
+            guard !Task.isCancelled, captureToken == currentCaptureToken else { return }
             captureTask = nil
             showScreenshotError(
                 .screenshotFailed,
                 recovery: .recaptureRegion,
                 mode: mode,
                 wasPinned: wasPinned,
-                shouldShowPanel: true
+                shouldShowPanel: true,
+                placement: placement
             )
             return
         }
 
         let captureResult = await screenshotRegionCapturer.captureRegion()
-        guard !Task.isCancelled, batchToken == currentBatchToken else { return }
+        guard !Task.isCancelled, captureToken == currentCaptureToken else { return }
 
         guard let screenshot = captureResult.image else {
             captureTask = nil
             let captureError = captureResult.error ?? .screenshotFailed
             if captureError == .cancelled {
-                if var restored = savedPinnedSnapshot {
+                if let saved = pinnedRestoreState {
+                    var restored = saved.snapshot
                     restored.sourceRevision = snapshot.sourceRevision + 1
-                    targetOverride = savedPinnedTargetOverride
+                    restored.configuredServiceIDs = currentConfiguredServiceIDs()
+                    targetOverride = saved.targetOverride
                     snapshot = restored
                     panelController?.show(snapshot: snapshot, focusSource: false, placement: .preserveCurrent)
                 } else {
@@ -423,7 +444,8 @@ final class TranslatorCoordinator {
                 recovery: recovery,
                 mode: mode,
                 wasPinned: wasPinned,
-                shouldShowPanel: true
+                shouldShowPanel: true,
+                placement: placement
             )
             return
         }
@@ -437,16 +459,17 @@ final class TranslatorCoordinator {
             sourceLanguage: emptyLanguages.source,
             targetLanguage: emptyLanguages.target,
             results: [],
+            configuredServiceIDs: currentConfiguredServiceIDs(),
             notice: nil,
             engineOptions: nil,
             engineSelectionError: nil,
             isPinned: wasPinned
         )
-        panelController?.show(snapshot: snapshot, focusSource: false)
+        panelController?.show(snapshot: snapshot, focusSource: false, placement: placement)
 
         do {
             let recognitionResult = try await ocrTextRecognizer.recognizeText(in: screenshot)
-            guard !Task.isCancelled, batchToken == currentBatchToken else { return }
+            guard !Task.isCancelled, captureToken == currentCaptureToken else { return }
             captureTask = nil
 
             let recognizedText = recognitionResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -456,11 +479,13 @@ final class TranslatorCoordinator {
                     recovery: .recaptureRegion,
                     mode: mode,
                     wasPinned: wasPinned,
-                    shouldShowPanel: false
+                    shouldShowPanel: false,
+                    placement: placement
                 )
                 return
             }
 
+            pinnedRestoreState = nil
             let languages = resolveLanguages(for: recognizedText)
             snapshot = TranslatorPanelSnapshot(
                 mode: mode,
@@ -470,6 +495,7 @@ final class TranslatorCoordinator {
                 sourceLanguage: languages.source,
                 targetLanguage: languages.target,
                 results: [],
+                configuredServiceIDs: currentConfiguredServiceIDs(),
                 notice: nil,
                 engineOptions: nil,
                 engineSelectionError: nil,
@@ -483,7 +509,7 @@ final class TranslatorCoordinator {
                 runSubmit(trimmedText: recognizedText, languages: languages, showPanel: false, focusSource: false)
             }
         } catch {
-            guard !Task.isCancelled, batchToken == currentBatchToken else { return }
+            guard !Task.isCancelled, captureToken == currentCaptureToken else { return }
             captureTask = nil
             let panelError = Self.panelError(forOCR: error, localization: localization)
             showScreenshotError(
@@ -491,7 +517,8 @@ final class TranslatorCoordinator {
                 recovery: .recaptureRegion,
                 mode: mode,
                 wasPinned: wasPinned,
-                shouldShowPanel: false
+                shouldShowPanel: false,
+                placement: placement
             )
         }
     }
@@ -501,7 +528,8 @@ final class TranslatorCoordinator {
         recovery: TranslatorPanelRecovery,
         mode: TranslatorPanelMode,
         wasPinned: Bool,
-        shouldShowPanel: Bool
+        shouldShowPanel: Bool,
+        placement: TranslatorPanelPlacement
     ) {
         let emptyLanguages = resolveLanguages(for: "")
         snapshot = TranslatorPanelSnapshot(
@@ -512,6 +540,7 @@ final class TranslatorCoordinator {
             sourceLanguage: emptyLanguages.source,
             targetLanguage: emptyLanguages.target,
             results: mode == .translation ? idleResultsForTranslationMode() : [],
+            configuredServiceIDs: currentConfiguredServiceIDs(),
             notice: TranslatorPanelNotice(
                 error: error,
                 message: error.message(localization: localization),
@@ -522,7 +551,7 @@ final class TranslatorCoordinator {
             isPinned: wasPinned
         )
         if shouldShowPanel {
-            panelController?.show(snapshot: snapshot, focusSource: false)
+            panelController?.show(snapshot: snapshot, focusSource: false, placement: placement)
         } else {
             panelController?.update(snapshot: snapshot)
         }
@@ -590,6 +619,7 @@ final class TranslatorCoordinator {
         }
 
         let hasUsableProvider = providers.contains { $0.provider != nil }
+        snapshot.configuredServiceIDs = currentConfiguredServiceIDs()
         snapshot.results = initialResults
         snapshot.notice = hasUsableProvider
             ? nil
@@ -747,8 +777,10 @@ final class TranslatorCoordinator {
         cancelAllTranslationTasks()
         resolvedProvidersByID.removeAll()
 
-        let updatedEnabled = engineSelector.engineOptions().filter(\.isSelected)
+        let updatedOptions = engineSelector.engineOptions()
+        let updatedEnabled = updatedOptions.filter(\.isSelected)
         let previousByID = Dictionary(uniqueKeysWithValues: snapshot.results.map { ($0.id, $0) })
+        snapshot.configuredServiceIDs = updatedOptions.map(\.id)
         snapshot.results = updatedEnabled.map { option in
             if let existing = previousByID[option.id], existing.phase == .success {
                 return TranslatorProviderResult(
@@ -881,12 +913,17 @@ final class TranslatorCoordinator {
     }
 
     private func cancelCaptureAndTranslations() {
+        captureToken = UUID()
         captureTask?.cancel()
         captureTask = nil
         cancelAllTranslationTasks()
     }
 
     // MARK: - Helpers
+
+    private func currentConfiguredServiceIDs() -> [String] {
+        engineSelector?.configuredServiceIDs() ?? []
+    }
 
     private func resolveLanguages(for text: String) -> TranslatorLanguageSelection {
         let preferredPair = languagePreferenceStore.loadPair()

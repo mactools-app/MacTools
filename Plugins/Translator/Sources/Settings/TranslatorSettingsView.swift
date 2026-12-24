@@ -267,12 +267,21 @@ final class TranslatorSettingsModel: ObservableObject {
         newlyAddedProfileIDs.removeAll()
     }
 
+    /// Applies an engine enabled-state change from the panel checklist without reverting
+    /// unsaved draft edits, newly added services, or typed API keys.
+    func syncExternalEngineSelection(
+        enabledIDs: Set<String>,
+        persistedIDs: Set<String>
+    ) {
+        for index in profiles.indices where persistedIDs.contains(profiles[index].id) {
+            profiles[index].isEnabled = enabledIDs.contains(profiles[index].id)
+        }
+    }
+
     func syncExternalChanges(
         profiles updatedProfiles: [TranslatorProviderProfile],
         languagePair updatedPair: TranslatorLanguagePair,
-        storedKeyProfileIDs updatedStoredKeyIDs: Set<String>?,
-        preserveSelection: Bool,
-        clearTypedKeys: Bool
+        storedKeyProfileIDs updatedStoredKeyIDs: Set<String>?
     ) {
         let wasEmpty = profiles.isEmpty
         profiles = updatedProfiles
@@ -288,22 +297,12 @@ final class TranslatorSettingsModel: ObservableObject {
             storedKeyProfileIDs = storedKeyProfileIDs.intersection(validIDs)
             hasLoadedCredentialStatuses = false
         }
-        if clearTypedKeys {
-            apiKeys = [:]
+        apiKeys = [:]
+        selectedProfileID = updatedProfiles.first?.id
+        if let selected = selectedProfile {
+            isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: selected)
         } else {
-            apiKeys = apiKeys.filter { validIDs.contains($0.key) }
-        }
-        if preserveSelection,
-           let currentID = selectedProfileID,
-           updatedProfiles.contains(where: { $0.id == currentID }) {
-            selectedProfileID = currentID
-        } else {
-            selectedProfileID = updatedProfiles.first?.id
-            if let selected = selectedProfile {
-                isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: selected)
-            } else {
-                isAdvancedExpanded = false
-            }
+            isAdvancedExpanded = false
         }
         message = nil
         messageIsError = false
