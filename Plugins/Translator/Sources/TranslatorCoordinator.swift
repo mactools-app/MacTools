@@ -3,15 +3,6 @@ import AVFoundation
 import Foundation
 import MacToolsPluginKit
 
-@MainActor
-protocol TranslatorPanelControlling: AnyObject {
-    var onAction: ((TranslatorPanelAction) -> Void)? { get set }
-
-    func show(snapshot: TranslatorPanelSnapshot)
-    func update(snapshot: TranslatorPanelSnapshot)
-    func close()
-}
-
 protocol TranslationProviding: Sendable {
     func translate(
         text: String,
@@ -19,7 +10,7 @@ protocol TranslationProviding: Sendable {
     ) async throws -> TranslationResult
 }
 
-typealias TranslatorProviderFactory = @MainActor () -> TranslatorProviderBuildResult
+typealias TranslatorProviderFactory = @MainActor () -> [ResolvedTranslationProvider]
 
 struct OpenAITranslationProviderAdapter: TranslationProviding {
     let client: OpenAICompatibleClient
@@ -42,545 +33,925 @@ struct OpenAITranslationProviderAdapter: TranslationProviding {
     }
 }
 
-private struct ProviderTranslationOutcome: Sendable {
-    var providerID: String
-    var translation: TranslationResult?
-    var errorMessage: String?
-}
-
 @MainActor
 final class TranslatorCoordinator {
     private let selectedTextCapturePipeline: SelectedTextCapturePipeline
     private let screenshotRegionCapturer: (any ScreenshotRegionCapturing)?
     private let ocrTextRecognizer: (any OCRTextRecognizing)?
     private let languagePreferenceStore: LanguagePreferenceStore
+    private let languageDetector: any LanguageDetecting
     private let providerFactory: TranslatorProviderFactory
-    private weak var panelController: TranslatorPanelControlling?
+    private weak var engineSelector: (any TranslatorEngineSelecting)?
+    private weak var panelController: (any TranslatorPanelControlling)?
+    private let onOpenSettings: (() -> Void)?
+    private let onOpenAccessibilitySettings: (() -> Void)?
+    private let onOpenScreenRecordingSettings: (() -> Void)?
+    private let pointerLocationProvider: @MainActor () -> CGPoint
     private let localization: PluginLocalization
-    private let speechSynthesizer = AVSpeechSynthesizer()
+    private lazy var speechSynthesizer = AVSpeechSynthesizer()
 
-    private var sessionID = UUID()
-    private var activeTask: Task<Void, Never>?
-    private var lastSourceText: String?
-    private var lastQuerySource: TranslatorQuerySource?
+    private var batchToken = UUID()
+    private var rowTokens: [String: UUID] = [:]
+    private var captureTask: Task<Void, Never>?
+    private var rowTasks: [String: Task<Void, Never>] = [:]
+    private var resolvedProvidersByID: [String: ResolvedTranslationProvider] = [:]
+    private var targetOverride: TranslatorLanguage?
 
-    private(set) var snapshot: TranslatorPanelSnapshot = .idle {
-        didSet {
-            panelController?.update(snapshot: snapshot)
-        }
-    }
+    private(set) var snapshot: TranslatorPanelSnapshot
 
     init(
         selectedTextCapturePipeline: SelectedTextCapturePipeline,
         screenshotRegionCapturer: (any ScreenshotRegionCapturing)? = nil,
         ocrTextRecognizer: (any OCRTextRecognizing)? = nil,
         languagePreferenceStore: LanguagePreferenceStore,
+        languageDetector: any LanguageDetecting = LanguageDetector(),
         providerFactory: @escaping TranslatorProviderFactory,
-        panelController: TranslatorPanelControlling?,
+        engineSelector: (any TranslatorEngineSelecting)? = nil,
+        panelController: (any TranslatorPanelControlling)?,
+        onOpenSettings: (() -> Void)? = nil,
+        onOpenAccessibilitySettings: (() -> Void)? = nil,
+        onOpenScreenRecordingSettings: (() -> Void)? = nil,
+        pointerLocationProvider: @escaping @MainActor () -> CGPoint = { NSEvent.mouseLocation },
         localization: PluginLocalization = PluginLocalization(bundle: .main)
     ) {
         self.selectedTextCapturePipeline = selectedTextCapturePipeline
         self.screenshotRegionCapturer = screenshotRegionCapturer
         self.ocrTextRecognizer = ocrTextRecognizer
         self.languagePreferenceStore = languagePreferenceStore
+        self.languageDetector = languageDetector
         self.providerFactory = providerFactory
+        self.engineSelector = engineSelector
         self.panelController = panelController
+        self.onOpenSettings = onOpenSettings
+        self.onOpenAccessibilitySettings = onOpenAccessibilitySettings
+        self.onOpenScreenRecordingSettings = onOpenScreenRecordingSettings
+        self.pointerLocationProvider = pointerLocationProvider
         self.localization = localization
+        let defaultTarget = languagePreferenceStore.loadPair().first
+        self.snapshot = TranslatorPanelSnapshot(
+            mode: .translation,
+            activity: .ready,
+            sourceText: "",
+            sourceRevision: 0,
+            sourceLanguage: nil,
+            targetLanguage: defaultTarget,
+            results: [],
+            notice: nil,
+            engineOptions: nil,
+            engineSelectionError: nil,
+            isPinned: false
+        )
     }
 
     func startSelectTranslation() {
-        activeTask?.cancel()
-        activeTask = Task { [weak self] in
-            await self?.runSelectTranslation()
+        let wasPinned = snapshot.isPinned
+        let shouldPreservePinnedPlacement = wasPinned
+            && (panelController?.isVisible == true || snapshot.activity == .capturing)
+        let placement: TranslatorPanelPlacement = shouldPreservePinnedPlacement
+            ? .preserveCurrent
+            : .nearPointer(pointerLocationProvider())
+        cancelCaptureAndTranslations()
+        targetOverride = nil
+        let currentBatchToken = batchToken
+        let frontmostApplication = NSWorkspace.shared.frontmostApplication
+        panelController?.close()
+
+        let emptyLanguages = resolveLanguages(for: "")
+        snapshot = TranslatorPanelSnapshot(
+            mode: .translation,
+            activity: .capturing,
+            sourceText: "",
+            sourceRevision: snapshot.sourceRevision + 1,
+            sourceLanguage: emptyLanguages.source,
+            targetLanguage: emptyLanguages.target,
+            results: [],
+            notice: nil,
+            engineOptions: nil,
+            engineSelectionError: nil,
+            isPinned: wasPinned
+        )
+
+        captureTask = Task { [weak self] in
+            await self?.runSelectTranslation(
+                frontmostApplication: frontmostApplication,
+                batchToken: currentBatchToken,
+                wasPinned: wasPinned,
+                placement: placement
+            )
         }
     }
 
     func startScreenshotTranslation() {
-        activeTask?.cancel()
-        activeTask = Task { [weak self] in
-            await self?.runScreenshotTranslation()
-        }
+        startScreenshotCapture(mode: .translation)
     }
 
-    private func runSelectTranslation() async {
-        let currentSessionID = UUID()
-        sessionID = currentSessionID
-        lastSourceText = nil
-        lastQuerySource = .selectedText
-        let frontmostApplication = NSWorkspace.shared.frontmostApplication
-        panelController?.close()
-        let providerBuildResult = providerFactory()
-        let initialProviderResults = providerBuildResult.waitingProviderResults(localization: localization)
+    func startExtractText() {
+        startScreenshotCapture(mode: .extraction)
+    }
+
+    func startInputTranslation() {
+        let wasPinned = (panelController?.isVisible == true) ? snapshot.isPinned : false
+        cancelCaptureAndTranslations()
+        targetOverride = nil
+
+        let languages = resolveLanguages(for: "")
         snapshot = TranslatorPanelSnapshot(
-            phase: .capturing,
-            sourceText: nil,
-            languageSelection: nil,
-            translation: nil,
-            providerResults: initialProviderResults,
-            errorMessage: nil,
-            querySource: .selectedText,
-            captureStage: .selectedText
+            mode: .translation,
+            activity: .ready,
+            sourceText: "",
+            sourceRevision: snapshot.sourceRevision + 1,
+            sourceLanguage: languages.source,
+            targetLanguage: languages.target,
+            results: idleResultsForTranslationMode(),
+            notice: nil,
+            engineOptions: nil,
+            engineSelectionError: nil,
+            isPinned: wasPinned
         )
+        panelController?.show(snapshot: snapshot, focusSource: true)
+    }
 
-        let result = await selectedTextCapturePipeline.capture(
-            context: SelectedTextCaptureContext(
-                frontmostApplication: frontmostApplication
-            )
-        )
+    func providersDidChange() {
+        guard panelController?.isVisible == true else { return }
 
-        guard !Task.isCancelled, sessionID == currentSessionID else { return }
+        cancelAllTranslationTasks()
+        resolvedProvidersByID.removeAll()
 
-        guard let sourceText = result.text?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !sourceText.isEmpty
-        else {
-            if result.failureReason == TranslatorPanelError.permissionRequired.message(localization: localization) {
-                setError(
-                    .permissionRequired,
-                    sourceText: nil,
-                    languageSelection: nil,
-                    providerResults: initialProviderResults
+        let previousTarget = snapshot.targetLanguage
+        let languages = resolveLanguages(for: snapshot.sourceText)
+        let targetChanged = languages.target != previousTarget
+
+        snapshot.sourceLanguage = languages.source
+        snapshot.targetLanguage = languages.target
+        if snapshot.notice?.error == .missingConfiguration {
+            snapshot.notice = nil
+        }
+        if snapshot.engineOptions != nil {
+            snapshot.engineOptions = engineSelector?.engineOptions()
+            snapshot.engineSelectionError = nil
+        }
+
+        if snapshot.mode == .translation {
+            let previousByID = Dictionary(uniqueKeysWithValues: snapshot.results.map { ($0.id, $0) })
+            let enabledEngines = currentEnabledEnginesForRebuild()
+            snapshot.results = enabledEngines.map { engine in
+                if !targetChanged,
+                   let existing = previousByID[engine.id],
+                   existing.phase == .success {
+                    return TranslatorProviderResult(
+                        id: engine.id,
+                        providerTitle: engine.title,
+                        phase: .success,
+                        translation: existing.translation,
+                        errorMessage: nil
+                    )
+                }
+                return TranslatorProviderResult(
+                    id: engine.id,
+                    providerTitle: engine.title,
+                    phase: .idle,
+                    translation: nil,
+                    errorMessage: nil
                 )
-                panelController?.show(snapshot: snapshot)
-                return
             }
-
-            setError(
-                .missingSelection,
-                sourceText: nil,
-                languageSelection: nil,
-                providerResults: initialProviderResults
-            )
-            panelController?.show(snapshot: snapshot)
-            return
+        } else {
+            snapshot.results = []
         }
 
-        lastSourceText = sourceText
-        lastQuerySource = .selectedText
-
-        await translateOrShowConfigurationError(
-            sourceText: sourceText,
-            querySource: .selectedText,
-            providerBuildResult: providerBuildResult,
-            providerResults: initialProviderResults,
-            sessionID: currentSessionID
-        )
+        panelController?.update(snapshot: snapshot)
     }
 
-    private func runScreenshotTranslation() async {
-        let currentSessionID = UUID()
-        sessionID = currentSessionID
-        lastSourceText = nil
-        lastQuerySource = .screenshot
-        panelController?.close()
-        snapshot = TranslatorPanelSnapshot(
-            phase: .capturing,
-            sourceText: nil,
-            languageSelection: nil,
-            translation: nil,
-            providerResults: [],
-            errorMessage: nil,
-            querySource: .screenshot,
-            captureStage: .screenshotRegion
-        )
-
-        guard let screenshotRegionCapturer, let ocrTextRecognizer else {
-            setError(
-                .screenshotFailed,
-                sourceText: nil,
-                languageSelection: nil,
-                providerResults: [],
-                querySource: .screenshot
-            )
-            panelController?.show(snapshot: snapshot)
-            return
-        }
-
-        let captureResult = await screenshotRegionCapturer.captureRegion()
-        guard !Task.isCancelled, sessionID == currentSessionID else { return }
-
-        guard let screenshot = captureResult.image else {
-            let panelError = Self.panelError(for: captureResult.error ?? .screenshotFailed)
-            setError(
-                panelError,
-                sourceText: nil,
-                languageSelection: nil,
-                providerResults: [],
-                querySource: .screenshot
-            )
-            panelController?.show(snapshot: snapshot)
-            return
-        }
-
-        snapshot = TranslatorPanelSnapshot(
-            phase: .capturing,
-            sourceText: nil,
-            languageSelection: nil,
-            translation: nil,
-            providerResults: [],
-            errorMessage: nil,
-            querySource: .screenshot,
-            captureStage: .ocr
-        )
-        panelController?.show(snapshot: snapshot)
-
-        do {
-            let recognitionResult = try await ocrTextRecognizer.recognizeText(in: screenshot)
-            guard !Task.isCancelled, sessionID == currentSessionID else { return }
-            let sourceText = recognitionResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !sourceText.isEmpty else {
-                setError(
-                    .missingOCRText,
-                    sourceText: nil,
-                    languageSelection: nil,
-                    providerResults: [],
-                    querySource: .screenshot
-                )
-                panelController?.show(snapshot: snapshot)
-                return
-            }
-
-            lastSourceText = sourceText
-            lastQuerySource = .screenshot
-            let providerBuildResult = providerFactory()
-            let initialProviderResults = providerBuildResult.waitingProviderResults(localization: localization)
-            await translateOrShowConfigurationError(
-                sourceText: sourceText,
-                querySource: .screenshot,
-                providerBuildResult: providerBuildResult,
-                providerResults: initialProviderResults,
-                sessionID: currentSessionID
-            )
-        } catch {
-            guard !Task.isCancelled, sessionID == currentSessionID else { return }
-            let panelError = Self.panelError(forOCR: error, localization: localization)
-            setError(
-                panelError,
-                sourceText: nil,
-                languageSelection: nil,
-                providerResults: [],
-                querySource: .screenshot
-            )
-            panelController?.show(snapshot: snapshot)
-        }
-    }
-
-    func handle(_ action: TranslatorPanelAction) async {
+    func handle(_ action: TranslatorPanelAction) {
         switch action {
-        case .retry:
-            retry()
-        case .close:
-            close()
+        case let .sourceChanged(text):
+            handleSourceChanged(text)
+        case .submit:
+            handleSubmit()
+        case let .retryProvider(providerID):
+            handleRetryProvider(providerID)
+        case .swap:
+            handleSwap()
+        case let .selectTarget(target):
+            handleSelectTarget(target)
         case .copySource:
             copy(snapshot.sourceText)
-        case .copyTranslation:
-            copy(snapshot.translation?.text)
         case let .copyProviderTranslation(providerID):
-            copy(snapshot.providerResults.first { $0.id == providerID }?.translation?.text)
+            copy(snapshot.results.first { $0.id == providerID }?.translation?.text)
         case .speakSource:
-            speak(snapshot.sourceText, language: snapshot.languageSelection?.source)
-        case .speakTranslation:
-            speak(snapshot.translation?.text, language: snapshot.languageSelection?.target)
+            speak(snapshot.sourceText, language: snapshot.sourceLanguage)
+        case let .speakProviderTranslation(providerID):
+            let row = snapshot.results.first { $0.id == providerID }
+            speak(row?.translation?.text, language: row?.translation?.languageSelection.target ?? snapshot.targetLanguage)
+        case .togglePin:
+            snapshot.isPinned.toggle()
+            panelController?.update(snapshot: snapshot)
+        case .openEngineSelection:
+            guard let engineSelector else { return }
+            snapshot.engineOptions = engineSelector.engineOptions()
+            snapshot.engineSelectionError = nil
+            panelController?.update(snapshot: snapshot)
+        case .cancelEngineSelection:
+            snapshot.engineOptions = nil
+            snapshot.engineSelectionError = nil
+            panelController?.update(snapshot: snapshot)
+        case let .applyEngineSelection(ids, translate):
+            handleApplyEngineSelection(ids: ids, translate: translate)
+        case let .recover(recovery):
+            handleRecovery(recovery)
         case .openSettings:
-            break
+            onOpenSettings?()
+        case .close:
+            close()
         }
     }
 
     func close() {
-        sessionID = UUID()
-        activeTask?.cancel()
-        activeTask = nil
+        cancelCaptureAndTranslations()
+        resolvedProvidersByID.removeAll()
+        targetOverride = nil
+        snapshot.isPinned = false
+        snapshot.engineOptions = nil
+        snapshot.engineSelectionError = nil
         panelController?.close()
     }
 
-    private func retry() {
-        guard let sourceText = lastSourceText else {
-            if lastQuerySource == .screenshot {
-                startScreenshotTranslation()
-            } else {
-                startSelectTranslation()
-            }
+    // MARK: - Capture Flows
+
+    private func runSelectTranslation(
+        frontmostApplication: NSRunningApplication?,
+        batchToken currentBatchToken: UUID,
+        wasPinned: Bool,
+        placement: TranslatorPanelPlacement
+    ) async {
+        let result = await selectedTextCapturePipeline.capture(
+            context: SelectedTextCaptureContext(frontmostApplication: frontmostApplication)
+        )
+
+        guard !Task.isCancelled, batchToken == currentBatchToken else { return }
+        captureTask = nil
+
+        let capturedText = result.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !capturedText.isEmpty else {
+            let permissionMessage = TranslatorPanelError.permissionRequired.message(localization: localization)
+            let notice: TranslatorPanelNotice? = result.failureReason == permissionMessage
+                ? TranslatorPanelNotice(
+                    error: .permissionRequired,
+                    message: permissionMessage,
+                    recovery: .openAccessibilitySettings
+                )
+                : nil
+            let emptyLanguages = resolveLanguages(for: "")
+            snapshot = TranslatorPanelSnapshot(
+                mode: .translation,
+                activity: .ready,
+                sourceText: "",
+                sourceRevision: snapshot.sourceRevision + 1,
+                sourceLanguage: emptyLanguages.source,
+                targetLanguage: emptyLanguages.target,
+                results: idleResultsForTranslationMode(),
+                notice: notice,
+                engineOptions: nil,
+                engineSelectionError: nil,
+                isPinned: wasPinned
+            )
+            panelController?.show(snapshot: snapshot, focusSource: true, placement: placement)
             return
         }
 
-        activeTask?.cancel()
-        activeTask = Task { [weak self] in
-            await self?.runRetry(sourceText: sourceText)
+        let languages = resolveLanguages(for: capturedText)
+        snapshot = TranslatorPanelSnapshot(
+            mode: .translation,
+            activity: .ready,
+            sourceText: capturedText,
+            sourceRevision: snapshot.sourceRevision + 1,
+            sourceLanguage: languages.source,
+            targetLanguage: languages.target,
+            results: [],
+            notice: nil,
+            engineOptions: nil,
+            engineSelectionError: nil,
+            isPinned: wasPinned
+        )
+        runSubmit(
+            trimmedText: capturedText,
+            languages: languages,
+            showPanel: true,
+            focusSource: false,
+            placement: placement
+        )
+    }
+
+    private func startScreenshotCapture(mode: TranslatorPanelMode) {
+        let wasVisibleAndPinned = (panelController?.isVisible == true) && snapshot.isPinned
+        let savedPinnedSnapshot = wasVisibleAndPinned ? snapshotWithInFlightIdle(snapshot) : nil
+        let savedPinnedTargetOverride = wasVisibleAndPinned ? targetOverride : nil
+        let wasPinned = snapshot.isPinned
+
+        cancelCaptureAndTranslations()
+        targetOverride = nil
+        let currentBatchToken = batchToken
+        panelController?.close()
+
+        let emptyLanguages = resolveLanguages(for: "")
+        snapshot = TranslatorPanelSnapshot(
+            mode: mode,
+            activity: .capturing,
+            sourceText: "",
+            sourceRevision: snapshot.sourceRevision + 1,
+            sourceLanguage: emptyLanguages.source,
+            targetLanguage: emptyLanguages.target,
+            results: [],
+            notice: nil,
+            engineOptions: nil,
+            engineSelectionError: nil,
+            isPinned: wasPinned
+        )
+
+        captureTask = Task { [weak self] in
+            await self?.runScreenshotCapture(
+                mode: mode,
+                batchToken: currentBatchToken,
+                wasPinned: wasPinned,
+                savedPinnedSnapshot: savedPinnedSnapshot,
+                savedPinnedTargetOverride: savedPinnedTargetOverride
+            )
         }
     }
 
-    private func runRetry(sourceText: String) async {
-        let currentSessionID = UUID()
-        sessionID = currentSessionID
-        let querySource = lastQuerySource
-        let providerBuildResult = providerFactory()
-
-        switch providerBuildResult {
-        case let .provider(provider):
-            await translate(
-                sourceText: sourceText,
-                providers: [
-                    ResolvedTranslationProvider(
-                        id: "default",
-                        title: localization.string("openAIClient.providerTitle", defaultValue: "OpenAI 翻译"),
-                        provider: provider
-                    ),
-                ],
-                querySource: querySource,
-                sessionID: currentSessionID
-            )
-        case let .providers(providers):
-            await translate(
-                sourceText: sourceText,
-                providers: providers,
-                querySource: querySource,
-                sessionID: currentSessionID
-            )
-        case let .missing(message):
-            snapshot = TranslatorPanelSnapshot(
-                phase: .error(.missingConfiguration),
-                sourceText: sourceText,
-                languageSelection: snapshot.languageSelection,
-                translation: nil,
-                providerResults: providerBuildResult.waitingProviderResults(localization: localization),
-                errorMessage: message,
-                querySource: querySource,
-                captureStage: nil
-            )
-            panelController?.show(snapshot: snapshot)
-        }
-    }
-
-    private func translate(
-        sourceText: String,
-        providers: [ResolvedTranslationProvider],
-        querySource: TranslatorQuerySource?,
-        sessionID currentSessionID: UUID
+    private func runScreenshotCapture(
+        mode: TranslatorPanelMode,
+        batchToken currentBatchToken: UUID,
+        wasPinned: Bool,
+        savedPinnedSnapshot: TranslatorPanelSnapshot?,
+        savedPinnedTargetOverride: TranslatorLanguage?
     ) async {
-        guard !Task.isCancelled, sessionID == currentSessionID else { return }
+        guard let screenshotRegionCapturer, let ocrTextRecognizer else {
+            guard !Task.isCancelled, batchToken == currentBatchToken else { return }
+            captureTask = nil
+            showScreenshotError(
+                .screenshotFailed,
+                recovery: .recaptureRegion,
+                mode: mode,
+                wasPinned: wasPinned,
+                shouldShowPanel: true
+            )
+            return
+        }
 
-        let languageSelection = AutomaticLanguageSelector(
-            preferredPair: languagePreferenceStore.loadPair()
-        ).select(text: sourceText)
-        let initialProviderResults = providers.map {
+        let captureResult = await screenshotRegionCapturer.captureRegion()
+        guard !Task.isCancelled, batchToken == currentBatchToken else { return }
+
+        guard let screenshot = captureResult.image else {
+            captureTask = nil
+            let captureError = captureResult.error ?? .screenshotFailed
+            if captureError == .cancelled {
+                if var restored = savedPinnedSnapshot {
+                    restored.sourceRevision = snapshot.sourceRevision + 1
+                    targetOverride = savedPinnedTargetOverride
+                    snapshot = restored
+                    panelController?.show(snapshot: snapshot, focusSource: false, placement: .preserveCurrent)
+                } else {
+                    snapshot.activity = .ready
+                    snapshot.isPinned = wasPinned
+                }
+                return
+            }
+
+            let (panelError, recovery) = Self.panelErrorAndRecovery(for: captureError)
+            showScreenshotError(
+                panelError,
+                recovery: recovery,
+                mode: mode,
+                wasPinned: wasPinned,
+                shouldShowPanel: true
+            )
+            return
+        }
+
+        let emptyLanguages = resolveLanguages(for: "")
+        snapshot = TranslatorPanelSnapshot(
+            mode: mode,
+            activity: .recognizing,
+            sourceText: "",
+            sourceRevision: snapshot.sourceRevision,
+            sourceLanguage: emptyLanguages.source,
+            targetLanguage: emptyLanguages.target,
+            results: [],
+            notice: nil,
+            engineOptions: nil,
+            engineSelectionError: nil,
+            isPinned: wasPinned
+        )
+        panelController?.show(snapshot: snapshot, focusSource: false)
+
+        do {
+            let recognitionResult = try await ocrTextRecognizer.recognizeText(in: screenshot)
+            guard !Task.isCancelled, batchToken == currentBatchToken else { return }
+            captureTask = nil
+
+            let recognizedText = recognitionResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !recognizedText.isEmpty else {
+                showScreenshotError(
+                    .missingOCRText,
+                    recovery: .recaptureRegion,
+                    mode: mode,
+                    wasPinned: wasPinned,
+                    shouldShowPanel: false
+                )
+                return
+            }
+
+            let languages = resolveLanguages(for: recognizedText)
+            snapshot = TranslatorPanelSnapshot(
+                mode: mode,
+                activity: .ready,
+                sourceText: recognizedText,
+                sourceRevision: snapshot.sourceRevision + 1,
+                sourceLanguage: languages.source,
+                targetLanguage: languages.target,
+                results: [],
+                notice: nil,
+                engineOptions: nil,
+                engineSelectionError: nil,
+                isPinned: wasPinned
+            )
+
+            switch mode {
+            case .extraction:
+                panelController?.update(snapshot: snapshot)
+            case .translation:
+                runSubmit(trimmedText: recognizedText, languages: languages, showPanel: false, focusSource: false)
+            }
+        } catch {
+            guard !Task.isCancelled, batchToken == currentBatchToken else { return }
+            captureTask = nil
+            let panelError = Self.panelError(forOCR: error, localization: localization)
+            showScreenshotError(
+                panelError,
+                recovery: .recaptureRegion,
+                mode: mode,
+                wasPinned: wasPinned,
+                shouldShowPanel: false
+            )
+        }
+    }
+
+    private func showScreenshotError(
+        _ error: TranslatorPanelError,
+        recovery: TranslatorPanelRecovery,
+        mode: TranslatorPanelMode,
+        wasPinned: Bool,
+        shouldShowPanel: Bool
+    ) {
+        let emptyLanguages = resolveLanguages(for: "")
+        snapshot = TranslatorPanelSnapshot(
+            mode: mode,
+            activity: .ready,
+            sourceText: "",
+            sourceRevision: snapshot.sourceRevision + 1,
+            sourceLanguage: emptyLanguages.source,
+            targetLanguage: emptyLanguages.target,
+            results: mode == .translation ? idleResultsForTranslationMode() : [],
+            notice: TranslatorPanelNotice(
+                error: error,
+                message: error.message(localization: localization),
+                recovery: recovery
+            ),
+            engineOptions: nil,
+            engineSelectionError: nil,
+            isPinned: wasPinned
+        )
+        if shouldShowPanel {
+            panelController?.show(snapshot: snapshot, focusSource: false)
+        } else {
+            panelController?.update(snapshot: snapshot)
+        }
+    }
+
+    // MARK: - Action Handlers
+
+    private func handleSourceChanged(_ newText: String) {
+        guard newText != snapshot.sourceText else { return }
+
+        cancelAllTranslationTasks()
+        let languages = resolveLanguages(for: newText)
+        snapshot.sourceText = newText
+        snapshot.sourceLanguage = languages.source
+        snapshot.targetLanguage = languages.target
+        snapshot.results = snapshot.results.map {
             TranslatorProviderResult(
                 id: $0.id,
-                providerTitle: $0.title,
-                phase: $0.provider == nil ? .error : .translating,
+                providerTitle: $0.providerTitle,
+                phase: .idle,
                 translation: nil,
-                errorMessage: $0.errorMessage
+                errorMessage: nil
             )
         }
-
-        snapshot = TranslatorPanelSnapshot(
-            phase: .translating,
-            sourceText: sourceText,
-            languageSelection: languageSelection,
-            translation: nil,
-            providerResults: initialProviderResults,
-            errorMessage: nil,
-            querySource: querySource,
-            captureStage: nil
-        )
-        panelController?.show(snapshot: snapshot)
-
-        guard providers.contains(where: { $0.provider != nil }) else {
-            guard !Task.isCancelled, sessionID == currentSessionID else { return }
-            finishProviderBatch(
-                sourceText: sourceText,
-                languageSelection: languageSelection,
-                querySource: querySource,
-                sessionID: currentSessionID
-            )
-            return
-        }
-
-        let localization = self.localization
-        await withTaskGroup(of: ProviderTranslationOutcome.self) { group in
-            for resolvedProvider in providers {
-                guard let provider = resolvedProvider.provider else {
-                    continue
-                }
-
-                group.addTask {
-                    do {
-                        try Task.checkCancellation()
-                        let translation = try await provider.translate(
-                            text: sourceText,
-                            languageSelection: languageSelection
-                        )
-                        return ProviderTranslationOutcome(
-                            providerID: resolvedProvider.id,
-                            translation: translation,
-                            errorMessage: nil
-                        )
-                    } catch is CancellationError {
-                        return ProviderTranslationOutcome(
-                            providerID: resolvedProvider.id,
-                            translation: nil,
-                            errorMessage: nil
-                        )
-                    } catch {
-                        TranslatorLog.provider.error("translation failed")
-                        return ProviderTranslationOutcome(
-                            providerID: resolvedProvider.id,
-                            translation: nil,
-                            errorMessage: Self.userFacingMessage(for: error, localization: localization)
-                        )
-                    }
-                }
-            }
-
-            for await outcome in group {
-                guard !Task.isCancelled, sessionID == currentSessionID else {
-                    group.cancelAll()
-                    return
-                }
-
-                apply(outcome)
-                panelController?.show(snapshot: snapshot)
-            }
-        }
-
-        guard !Task.isCancelled, sessionID == currentSessionID else { return }
-
-        finishProviderBatch(
-            sourceText: sourceText,
-            languageSelection: languageSelection,
-            querySource: querySource,
-            sessionID: currentSessionID
-        )
+        snapshot.notice = nil
+        panelController?.update(snapshot: snapshot)
     }
 
-    private func setError(
-        _ error: TranslatorPanelError,
-        sourceText: String?,
-        languageSelection: TranslatorLanguageSelection?,
-        providerResults: [TranslatorProviderResult] = [],
-        querySource: TranslatorQuerySource? = nil
+    private func handleSubmit() {
+        guard snapshot.activity == .ready else { return }
+        let trimmedText = snapshot.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedText.isEmpty else { return }
+
+        snapshot.mode = .translation
+        snapshot.notice = nil
+        snapshot.engineOptions = nil
+        snapshot.engineSelectionError = nil
+
+        let languages = resolveLanguages(for: trimmedText)
+        snapshot.sourceLanguage = languages.source
+        snapshot.targetLanguage = languages.target
+        runSubmit(trimmedText: trimmedText, languages: languages, showPanel: false, focusSource: false)
+    }
+
+    private func runSubmit(
+        trimmedText: String,
+        languages: TranslatorLanguageSelection,
+        showPanel: Bool,
+        focusSource: Bool,
+        placement: TranslatorPanelPlacement = .standard
     ) {
-        snapshot = TranslatorPanelSnapshot(
-            phase: .error(error),
-            sourceText: sourceText,
-            languageSelection: languageSelection,
-            translation: nil,
-            providerResults: providerResults,
-            errorMessage: error.message(localization: localization),
-            querySource: querySource,
-            captureStage: nil
-        )
-    }
+        cancelAllTranslationTasks()
+        let currentBatchToken = batchToken
+        let providers = providerFactory()
+        resolvedProvidersByID = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0) })
 
-    private func apply(_ outcome: ProviderTranslationOutcome) {
-        guard let index = snapshot.providerResults.firstIndex(where: { $0.id == outcome.providerID }) else {
-            return
-        }
-
-        if let translation = outcome.translation {
-            snapshot.providerResults[index].phase = .success
-            snapshot.providerResults[index].translation = translation
-            snapshot.providerResults[index].errorMessage = nil
-            if snapshot.translation == nil {
-                snapshot.translation = translation
-            }
-        } else if let errorMessage = outcome.errorMessage {
-            snapshot.providerResults[index].phase = .error
-            snapshot.providerResults[index].translation = nil
-            snapshot.providerResults[index].errorMessage = errorMessage
-        }
-    }
-
-    private func finishProviderBatch(
-        sourceText: String,
-        languageSelection: TranslatorLanguageSelection,
-        querySource: TranslatorQuerySource?,
-        sessionID currentSessionID: UUID
-    ) {
-        let firstSuccess = snapshot.providerResults.first { $0.phase == .success }?.translation
-        snapshot.translation = firstSuccess
-
-        if let firstSuccess {
-            snapshot = TranslatorPanelSnapshot(
-                phase: .success,
-                sourceText: sourceText,
-                languageSelection: languageSelection,
-                translation: firstSuccess,
-                providerResults: snapshot.providerResults,
-                errorMessage: nil,
-                querySource: querySource,
-                captureStage: nil
+        let initialResults = providers.map { resolved in
+            TranslatorProviderResult(
+                id: resolved.id,
+                providerTitle: resolved.title,
+                phase: resolved.provider == nil ? .error : .translating,
+                translation: nil,
+                errorMessage: resolved.errorMessage
             )
+        }
+
+        let hasUsableProvider = providers.contains { $0.provider != nil }
+        snapshot.results = initialResults
+        snapshot.notice = hasUsableProvider
+            ? nil
+            : TranslatorPanelNotice(
+                error: .missingConfiguration,
+                message: TranslatorPanelError.missingConfiguration.message(localization: localization),
+                recovery: .openPluginSettings
+            )
+
+        if showPanel {
+            panelController?.show(snapshot: snapshot, focusSource: focusSource, placement: placement)
         } else {
-            let message = snapshot.providerResults.compactMap(\.errorMessage).first
-                ?? localization.string("openAIClient.error.requestFailed", defaultValue: "请求失败，请稍后重试")
-            snapshot = TranslatorPanelSnapshot(
-                phase: .error(.requestFailed(message)),
-                sourceText: sourceText,
-                languageSelection: languageSelection,
-                translation: nil,
-                providerResults: snapshot.providerResults,
-                errorMessage: message,
-                querySource: querySource,
-                captureStage: nil
-            )
+            panelController?.update(snapshot: snapshot)
         }
-        panelController?.show(snapshot: snapshot)
-    }
 
-    private func translateOrShowConfigurationError(
-        sourceText: String,
-        querySource: TranslatorQuerySource,
-        providerBuildResult: TranslatorProviderBuildResult,
-        providerResults: [TranslatorProviderResult],
-        sessionID currentSessionID: UUID
-    ) async {
-        guard !Task.isCancelled, sessionID == currentSessionID else { return }
+        guard hasUsableProvider else { return }
 
-        switch providerBuildResult {
-        case let .provider(provider):
-            await translate(
-                sourceText: sourceText,
-                providers: [
-                    ResolvedTranslationProvider(
-                        id: "default",
-                        title: localization.string("openAIClient.providerTitle", defaultValue: "OpenAI 翻译"),
-                        provider: provider
-                    ),
-                ],
-                querySource: querySource,
-                sessionID: currentSessionID
+        for resolved in providers {
+            guard let provider = resolved.provider else { continue }
+            startProviderTask(
+                providerID: resolved.id,
+                provider: provider,
+                text: trimmedText,
+                languages: languages,
+                batchToken: currentBatchToken
             )
-        case let .providers(providers):
-            await translate(
-                sourceText: sourceText,
-                providers: providers,
-                querySource: querySource,
-                sessionID: currentSessionID
-            )
-        case let .missing(message):
-            snapshot = TranslatorPanelSnapshot(
-                phase: .error(.missingConfiguration),
-                sourceText: sourceText,
-                languageSelection: nil,
-                translation: nil,
-                providerResults: providerResults,
-                errorMessage: message,
-                querySource: querySource,
-                captureStage: nil
-            )
-            panelController?.show(snapshot: snapshot)
         }
     }
 
-    private static func panelError(for error: ScreenshotCaptureError) -> TranslatorPanelError {
+    private func handleRetryProvider(_ providerID: String) {
+        guard snapshot.activity == .ready, snapshot.mode == .translation else { return }
+        let trimmedText = snapshot.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedText.isEmpty else { return }
+        guard let rowIndex = snapshot.results.firstIndex(where: { $0.id == providerID }) else { return }
+
+        rowTasks[providerID]?.cancel()
+        rowTasks.removeValue(forKey: providerID)
+
+        let resolved: ResolvedTranslationProvider?
+        if let cached = resolvedProvidersByID[providerID], cached.provider != nil {
+            resolved = cached
+        } else {
+            let refreshed = providerFactory()
+            resolvedProvidersByID = Dictionary(uniqueKeysWithValues: refreshed.map { ($0.id, $0) })
+            resolved = resolvedProvidersByID[providerID]
+        }
+
+        guard let resolved, let provider = resolved.provider else {
+            snapshot.results[rowIndex].phase = .error
+            snapshot.results[rowIndex].translation = nil
+            snapshot.results[rowIndex].errorMessage = resolved?.errorMessage
+                ?? TranslatorPanelError.missingConfiguration.message(localization: localization)
+            panelController?.update(snapshot: snapshot)
+            return
+        }
+
+        snapshot.results[rowIndex].providerTitle = resolved.title
+        snapshot.results[rowIndex].phase = .translating
+        snapshot.results[rowIndex].translation = nil
+        snapshot.results[rowIndex].errorMessage = nil
+        if snapshot.notice?.error == .missingConfiguration {
+            snapshot.notice = nil
+        }
+        panelController?.update(snapshot: snapshot)
+
+        let languages = TranslatorLanguageSelection(
+            source: snapshot.sourceLanguage,
+            target: snapshot.targetLanguage
+        )
+        startProviderTask(
+            providerID: providerID,
+            provider: provider,
+            text: trimmedText,
+            languages: languages,
+            batchToken: batchToken
+        )
+    }
+
+    private func handleSwap() {
+        guard let firstSuccessText = snapshot.results.first(where: {
+            $0.phase == .success
+                && $0.translation?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        })?.translation?.text else {
+            return
+        }
+
+        let previousSourceLanguage = snapshot.sourceLanguage
+        cancelAllTranslationTasks()
+        targetOverride = previousSourceLanguage
+
+        let languages = resolveLanguages(for: firstSuccessText)
+        snapshot.sourceText = firstSuccessText
+        snapshot.sourceRevision += 1
+        snapshot.sourceLanguage = languages.source
+        snapshot.targetLanguage = languages.target
+        snapshot.results = snapshot.results.map {
+            TranslatorProviderResult(
+                id: $0.id,
+                providerTitle: $0.providerTitle,
+                phase: .idle,
+                translation: nil,
+                errorMessage: nil
+            )
+        }
+        snapshot.notice = nil
+        panelController?.update(snapshot: snapshot)
+    }
+
+    private func handleSelectTarget(_ target: TranslatorLanguage) {
+        let previousTarget = snapshot.targetLanguage
+        targetOverride = target
+        let languages = resolveLanguages(for: snapshot.sourceText)
+        guard languages.target != previousTarget else { return }
+
+        cancelAllTranslationTasks()
+        snapshot.sourceLanguage = languages.source
+        snapshot.targetLanguage = languages.target
+        snapshot.results = snapshot.results.map {
+            TranslatorProviderResult(
+                id: $0.id,
+                providerTitle: $0.providerTitle,
+                phase: .idle,
+                translation: nil,
+                errorMessage: nil
+            )
+        }
+        snapshot.notice = nil
+        panelController?.update(snapshot: snapshot)
+    }
+
+    private func handleApplyEngineSelection(ids: Set<String>, translate: Bool) {
+        guard let engineSelector else { return }
+
+        let currentOptions = engineSelector.engineOptions()
+        let currentSelectedIDs = Set(currentOptions.filter(\.isSelected).map(\.id))
+        let knownIDs = Set(currentOptions.map(\.id))
+        let normalizedSelectedIDs = ids.intersection(knownIDs)
+
+        if !normalizedSelectedIDs.isEmpty && normalizedSelectedIDs == currentSelectedIDs {
+            snapshot.engineOptions = nil
+            snapshot.engineSelectionError = nil
+            panelController?.update(snapshot: snapshot)
+            if translate {
+                handleSubmit()
+            }
+            return
+        }
+
+        if let error = engineSelector.applyEngineSelection(ids: ids) {
+            snapshot.engineSelectionError = error
+            panelController?.update(snapshot: snapshot)
+            return
+        }
+
+        cancelAllTranslationTasks()
+        resolvedProvidersByID.removeAll()
+
+        let updatedEnabled = engineSelector.engineOptions().filter(\.isSelected)
+        let previousByID = Dictionary(uniqueKeysWithValues: snapshot.results.map { ($0.id, $0) })
+        snapshot.results = updatedEnabled.map { option in
+            if let existing = previousByID[option.id], existing.phase == .success {
+                return TranslatorProviderResult(
+                    id: option.id,
+                    providerTitle: option.title,
+                    phase: .success,
+                    translation: existing.translation,
+                    errorMessage: nil
+                )
+            }
+            return TranslatorProviderResult(
+                id: option.id,
+                providerTitle: option.title,
+                phase: .idle,
+                translation: nil,
+                errorMessage: nil
+            )
+        }
+        snapshot.engineOptions = nil
+        snapshot.engineSelectionError = nil
+        if snapshot.notice?.error == .missingConfiguration {
+            snapshot.notice = nil
+        }
+        panelController?.update(snapshot: snapshot)
+
+        if translate {
+            handleSubmit()
+        }
+    }
+
+    private func handleRecovery(_ recovery: TranslatorPanelRecovery) {
+        switch recovery {
+        case .openPluginSettings:
+            onOpenSettings?()
+        case .openAccessibilitySettings:
+            onOpenAccessibilitySettings?()
+        case .openScreenRecordingSettings:
+            onOpenScreenRecordingSettings?()
+        case .recaptureRegion:
+            if snapshot.mode == .extraction {
+                startExtractText()
+            } else {
+                startScreenshotTranslation()
+            }
+        }
+    }
+
+    // MARK: - Provider Task Management
+
+    private func startProviderTask(
+        providerID: String,
+        provider: any TranslationProviding,
+        text: String,
+        languages: TranslatorLanguageSelection,
+        batchToken currentBatchToken: UUID
+    ) {
+        let rowToken = UUID()
+        rowTokens[providerID] = rowToken
+        let localization = self.localization
+
+        rowTasks[providerID] = Task { [weak self] in
+            do {
+                try Task.checkCancellation()
+                let translation = try await provider.translate(
+                    text: text,
+                    languageSelection: languages
+                )
+                self?.finishProviderTask(
+                    providerID: providerID,
+                    batchToken: currentBatchToken,
+                    rowToken: rowToken,
+                    translation: translation,
+                    errorMessage: nil
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                TranslatorLog.provider.error("translation failed")
+                let message = Self.userFacingMessage(for: error, localization: localization)
+                self?.finishProviderTask(
+                    providerID: providerID,
+                    batchToken: currentBatchToken,
+                    rowToken: rowToken,
+                    translation: nil,
+                    errorMessage: message
+                )
+            }
+        }
+    }
+
+    private func finishProviderTask(
+        providerID: String,
+        batchToken currentBatchToken: UUID,
+        rowToken currentRowToken: UUID,
+        translation: TranslationResult?,
+        errorMessage: String?
+    ) {
+        guard !Task.isCancelled,
+              batchToken == currentBatchToken,
+              rowTokens[providerID] == currentRowToken
+        else {
+            return
+        }
+
+        rowTasks.removeValue(forKey: providerID)
+        guard let index = snapshot.results.firstIndex(where: { $0.id == providerID }) else {
+            return
+        }
+
+        if let translation {
+            snapshot.results[index].phase = .success
+            snapshot.results[index].translation = translation
+            snapshot.results[index].errorMessage = nil
+        } else if let errorMessage {
+            snapshot.results[index].phase = .error
+            snapshot.results[index].translation = nil
+            snapshot.results[index].errorMessage = errorMessage
+        }
+
+        panelController?.update(snapshot: snapshot)
+    }
+
+    private func cancelAllTranslationTasks() {
+        batchToken = UUID()
+        for task in rowTasks.values {
+            task.cancel()
+        }
+        rowTasks.removeAll()
+        rowTokens.removeAll()
+    }
+
+    private func cancelCaptureAndTranslations() {
+        captureTask?.cancel()
+        captureTask = nil
+        cancelAllTranslationTasks()
+    }
+
+    // MARK: - Helpers
+
+    private func resolveLanguages(for text: String) -> TranslatorLanguageSelection {
+        let preferredPair = languagePreferenceStore.loadPair()
+        let automatic = AutomaticLanguageSelector(
+            detector: languageDetector,
+            preferredPair: preferredPair
+        ).select(text: text)
+
+        if let targetOverride, automatic.source != targetOverride {
+            return TranslatorLanguageSelection(source: automatic.source, target: targetOverride)
+        }
+        return automatic
+    }
+
+    private func idleResultsForTranslationMode() -> [TranslatorProviderResult] {
+        guard let engineSelector else { return [] }
+        return engineSelector.engineOptions()
+            .filter(\.isSelected)
+            .map {
+                TranslatorProviderResult(
+                    id: $0.id,
+                    providerTitle: $0.title,
+                    phase: .idle,
+                    translation: nil,
+                    errorMessage: nil
+                )
+            }
+    }
+
+    private func currentEnabledEnginesForRebuild() -> [(id: String, title: String)] {
+        if let engineSelector {
+            return engineSelector.engineOptions()
+                .filter(\.isSelected)
+                .map { ($0.id, $0.title) }
+        }
+        return providerFactory().map { ($0.id, $0.title) }
+    }
+
+    private func snapshotWithInFlightIdle(_ source: TranslatorPanelSnapshot) -> TranslatorPanelSnapshot {
+        var copy = source
+        copy.results = source.results.map { result in
+            guard result.phase == .translating else { return result }
+            return TranslatorProviderResult(
+                id: result.id,
+                providerTitle: result.providerTitle,
+                phase: .idle,
+                translation: nil,
+                errorMessage: nil
+            )
+        }
+        return copy
+    }
+
+    private static func panelErrorAndRecovery(
+        for error: ScreenshotCaptureError
+    ) -> (TranslatorPanelError, TranslatorPanelRecovery) {
         switch error {
         case .screenRecordingPermissionRequired:
-            return .screenRecordingPermissionRequired
+            return (.screenRecordingPermissionRequired, .openScreenRecordingSettings)
         case .cancelled:
-            return .screenshotCancelled
+            return (.screenshotCancelled, .recaptureRegion)
         case .regionTooSmall:
-            return .screenshotRegionTooSmall
+            return (.screenshotRegionTooSmall, .recaptureRegion)
         case .noScreen, .screenshotFailed:
-            return .screenshotFailed
+            return (.screenshotFailed, .recaptureRegion)
         }
     }
 

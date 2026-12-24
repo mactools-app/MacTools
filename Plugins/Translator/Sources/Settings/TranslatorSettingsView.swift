@@ -1,220 +1,665 @@
 import SwiftUI
 import MacToolsPluginKit
 
-struct TranslatorSettingsView: View {
-    @State private var firstLanguage: TranslatorLanguage
-    @State private var secondLanguage: TranslatorLanguage
-    @State private var profiles: [TranslatorProviderProfile]
-    @State private var apiKeys: [String: String]
-    @State private var savedLanguagePair: TranslatorLanguagePair
-    @State private var selectedProfileID: String?
-    @State private var message: String?
-    @State private var messageIsError = false
+enum TranslatorCredentialStatus: Equatable, Sendable {
+    case unknown
+    case stored
+    case needsReauthorization
+    case missing
+}
 
-    private let localization: PluginLocalization
-    private let languagePair: TranslatorLanguagePair
-    private let onSave: ([TranslatorProviderProfile], [String: String], TranslatorLanguagePair) -> String?
-    private let onMakeNewProfile: ([TranslatorProviderProfile]) -> TranslatorProviderProfile
+enum TranslatorSettingsSaveOutcome: Equatable {
+    case saved(
+        profiles: [TranslatorProviderProfile],
+        languagePair: TranslatorLanguagePair,
+        storedKeyProfileIDs: Set<String>
+    )
+    case failed(String)
+}
+
+@MainActor
+final class TranslatorSettingsModel: ObservableObject {
+    @Published var firstLanguage: TranslatorLanguage
+    @Published var secondLanguage: TranslatorLanguage
+    @Published var profiles: [TranslatorProviderProfile]
+    @Published var apiKeys: [String: String] = [:]
+    @Published var selectedProfileID: String?
+    @Published var isAdvancedExpanded: Bool
+    @Published var message: String?
+    @Published var messageIsError = false
+    @Published var listErrorMessage: String?
+    @Published var languageErrorMessage: String?
+    @Published var pendingDeletionProfile: TranslatorProviderProfile?
+    @Published private(set) var storedKeyProfileIDs: Set<String>
+    @Published private(set) var hasLoadedCredentialStatuses: Bool
+
+    private var newlyAddedProfileIDs: Set<String> = []
+    private(set) var savedLanguagePair: TranslatorLanguagePair
+    let localization: PluginLocalization
+
+    private let isEndpointAuthorized: (String, String) -> Bool
+    private let onSave: (
+        [TranslatorProviderProfile],
+        [String: String],
+        TranslatorLanguagePair
+    ) -> TranslatorSettingsSaveOutcome
+    private let onSaveLanguagePair: (TranslatorLanguagePair) -> TranslatorSettingsSaveOutcome
+    private let onMakeProfile: (TranslatorServicePreset, [TranslatorProviderProfile]) -> TranslatorProviderProfile
+    private let onStructureChange: () -> Void
 
     init(
         profiles: [TranslatorProviderProfile],
-        apiKeys: [String: String],
         languagePair: TranslatorLanguagePair,
+        storedKeyProfileIDs: Set<String>? = nil,
         localization: PluginLocalization = PluginLocalization(bundle: .main),
-        onSave: @escaping ([TranslatorProviderProfile], [String: String], TranslatorLanguagePair) -> String?,
-        onMakeNewProfile: @escaping ([TranslatorProviderProfile]) -> TranslatorProviderProfile
+        isEndpointAuthorized: @escaping (String, String) -> Bool = { _, _ in false },
+        onSave: @escaping (
+            [TranslatorProviderProfile],
+            [String: String],
+            TranslatorLanguagePair
+        ) -> TranslatorSettingsSaveOutcome,
+        onSaveLanguagePair: ((TranslatorLanguagePair) -> TranslatorSettingsSaveOutcome)? = nil,
+        onMakeProfile: @escaping (TranslatorServicePreset, [TranslatorProviderProfile]) -> TranslatorProviderProfile,
+        onStructureChange: @escaping () -> Void = {}
     ) {
-        _firstLanguage = State(initialValue: languagePair.first)
-        _secondLanguage = State(initialValue: languagePair.second)
-        _profiles = State(initialValue: profiles.isEmpty ? [TranslatorProviderProfile.defaultProfile(localization: localization)] : profiles)
-        _apiKeys = State(initialValue: apiKeys)
-        _savedLanguagePair = State(initialValue: languagePair)
-        _selectedProfileID = State(initialValue: profiles.first?.id ?? TranslatorProviderProfile.defaultID)
+        self.firstLanguage = languagePair.first
+        self.secondLanguage = languagePair.second
+        self.savedLanguagePair = languagePair
+        self.profiles = profiles
+        self.selectedProfileID = profiles.first?.id
+        self.storedKeyProfileIDs = storedKeyProfileIDs ?? []
+        self.hasLoadedCredentialStatuses = storedKeyProfileIDs != nil
+        self.isAdvancedExpanded = profiles.first.map(Self.shouldAutoExpandAdvanced(for:)) ?? false
         self.localization = localization
-        self.languagePair = languagePair
+        self.isEndpointAuthorized = isEndpointAuthorized
         self.onSave = onSave
-        self.onMakeNewProfile = onMakeNewProfile
+        self.onSaveLanguagePair = onSaveLanguagePair ?? { pair in
+            onSave(profiles, [:], pair)
+        }
+        self.onMakeProfile = onMakeProfile
+        self.onStructureChange = onStructureChange
     }
+
+    var selectedProfileIndex: Int? {
+        guard let selectedProfileID,
+              let index = profiles.firstIndex(where: { $0.id == selectedProfileID })
+        else {
+            return profiles.indices.first
+        }
+        return index
+    }
+
+    var selectedProfile: TranslatorProviderProfile? {
+        selectedProfileIndex.map { profiles[$0] }
+    }
+
+    func credentialStatus(for profile: TranslatorProviderProfile) -> TranslatorCredentialStatus {
+        if storedKeyProfileIDs.contains(profile.id) {
+            return isEndpointAuthorized(profile.id, profile.configuration.normalizedBaseURL)
+                ? .stored
+                : .needsReauthorization
+        }
+        guard hasLoadedCredentialStatuses || newlyAddedProfileIDs.contains(profile.id) else {
+            return .unknown
+        }
+        return .missing
+    }
+
+    func selectProfile(id: String) {
+        guard selectedProfileID != id,
+              let profile = profiles.first(where: { $0.id == id })
+        else {
+            return
+        }
+        selectedProfileID = id
+        isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: profile)
+        message = nil
+        messageIsError = false
+        listErrorMessage = nil
+    }
+
+    func addProfile(preset: TranslatorServicePreset) {
+        let wasEmpty = profiles.isEmpty
+        let profile = onMakeProfile(preset, profiles)
+        profiles.append(profile)
+        newlyAddedProfileIDs.insert(profile.id)
+        selectedProfileID = profile.id
+        isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: profile)
+        message = nil
+        messageIsError = false
+        listErrorMessage = nil
+        if wasEmpty {
+            onStructureChange()
+        }
+    }
+
+    func setProfileEnabled(id: String, isEnabled: Bool) {
+        guard let index = profiles.firstIndex(where: { $0.id == id }),
+              profiles[index].isEnabled != isEnabled
+        else {
+            return
+        }
+
+        let previousState = providerListState()
+        profiles[index].isEnabled = isEnabled
+        message = nil
+        messageIsError = false
+        listErrorMessage = nil
+        persistProviderListChange(
+            previousState: previousState,
+            preferredSelectionID: selectedProfileID,
+            failingCandidateID: id
+        )
+    }
+
+    func moveProfile(from index: Int, offset: Int) {
+        let target = index + offset
+        guard profiles.indices.contains(index), profiles.indices.contains(target) else {
+            return
+        }
+
+        let previousState = providerListState()
+        profiles.swapAt(index, target)
+        let movedID = profiles[target].id
+        selectedProfileID = movedID
+        message = nil
+        messageIsError = false
+        listErrorMessage = nil
+        persistProviderListChange(
+            previousState: previousState,
+            preferredSelectionID: movedID,
+            failingCandidateID: movedID
+        )
+    }
+
+    func requestDeleteProfile(id: String) {
+        pendingDeletionProfile = profiles.first { $0.id == id }
+    }
+
+    func cancelDelete() {
+        pendingDeletionProfile = nil
+    }
+
+    func confirmDeletePendingProfile() {
+        guard let target = pendingDeletionProfile,
+              let index = profiles.firstIndex(where: { $0.id == target.id })
+        else {
+            pendingDeletionProfile = nil
+            return
+        }
+
+        pendingDeletionProfile = nil
+        let previousState = providerListState()
+        let deletedID = profiles[index].id
+        profiles.remove(at: index)
+        apiKeys.removeValue(forKey: deletedID)
+        let nextSelectionID = profiles.indices.contains(index) ? profiles[index].id : profiles.last?.id
+        selectedProfileID = nextSelectionID
+        message = nil
+        messageIsError = false
+        listErrorMessage = nil
+        persistProviderListChange(
+            previousState: previousState,
+            preferredSelectionID: nextSelectionID,
+            failingCandidateID: nil
+        )
+    }
+
+    func updateProfile<Value>(
+        at index: Int,
+        keyPath: WritableKeyPath<TranslatorProviderProfile, Value>,
+        value: Value
+    ) {
+        guard profiles.indices.contains(index) else { return }
+        profiles[index][keyPath: keyPath] = value
+        message = nil
+        messageIsError = false
+        listErrorMessage = nil
+    }
+
+    func setAPIKey(_ key: String, for profileID: String) {
+        apiKeys[profileID] = key
+        message = nil
+        messageIsError = false
+        listErrorMessage = nil
+    }
+
+    func setFirstLanguage(_ language: TranslatorLanguage) {
+        guard firstLanguage != language else { return }
+        firstLanguage = language
+        persistLanguagePairChange()
+    }
+
+    func setSecondLanguage(_ language: TranslatorLanguage) {
+        guard secondLanguage != language else { return }
+        secondLanguage = language
+        persistLanguagePairChange()
+    }
+
+    func save() {
+        let languagePair = firstLanguage != secondLanguage
+            ? TranslatorLanguagePair(first: firstLanguage, second: secondLanguage)
+            : savedLanguagePair
+        let failingProfile = firstValidationFailingProfile(in: profiles, apiKeys: apiKeys)
+
+        switch onSave(profiles, apiKeys, languagePair) {
+        case let .saved(savedProfiles, savedPair, savedStoredKeyIDs):
+            applySavedOutcome(
+                profiles: savedProfiles,
+                languagePair: savedPair,
+                storedKeyProfileIDs: savedStoredKeyIDs,
+                preferredSelectionID: selectedProfileID,
+                showSavedMessage: true
+            )
+        case let .failed(errorMessage):
+            if let failingProfile {
+                revealValidationFailure(for: failingProfile)
+            }
+            message = errorMessage
+            messageIsError = true
+            listErrorMessage = nil
+        }
+    }
+
+    func refreshCredentialStatuses(_ updatedStoredKeyIDs: Set<String>) {
+        storedKeyProfileIDs = updatedStoredKeyIDs
+        hasLoadedCredentialStatuses = true
+        newlyAddedProfileIDs.removeAll()
+    }
+
+    func syncExternalChanges(
+        profiles updatedProfiles: [TranslatorProviderProfile],
+        languagePair updatedPair: TranslatorLanguagePair,
+        storedKeyProfileIDs updatedStoredKeyIDs: Set<String>?,
+        preserveSelection: Bool,
+        clearTypedKeys: Bool
+    ) {
+        let wasEmpty = profiles.isEmpty
+        profiles = updatedProfiles
+        firstLanguage = updatedPair.first
+        secondLanguage = updatedPair.second
+        savedLanguagePair = updatedPair
+        let validIDs = Set(updatedProfiles.map(\.id))
+        newlyAddedProfileIDs.removeAll()
+        if let updatedStoredKeyIDs {
+            storedKeyProfileIDs = updatedStoredKeyIDs
+            hasLoadedCredentialStatuses = true
+        } else {
+            storedKeyProfileIDs = storedKeyProfileIDs.intersection(validIDs)
+            hasLoadedCredentialStatuses = false
+        }
+        if clearTypedKeys {
+            apiKeys = [:]
+        } else {
+            apiKeys = apiKeys.filter { validIDs.contains($0.key) }
+        }
+        if preserveSelection,
+           let currentID = selectedProfileID,
+           updatedProfiles.contains(where: { $0.id == currentID }) {
+            selectedProfileID = currentID
+        } else {
+            selectedProfileID = updatedProfiles.first?.id
+            if let selected = selectedProfile {
+                isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: selected)
+            } else {
+                isAdvancedExpanded = false
+            }
+        }
+        message = nil
+        messageIsError = false
+        listErrorMessage = nil
+        languageErrorMessage = nil
+        if let pending = pendingDeletionProfile,
+           !updatedProfiles.contains(where: { $0.id == pending.id }) {
+            pendingDeletionProfile = nil
+        }
+        if wasEmpty != updatedProfiles.isEmpty {
+            onStructureChange()
+        }
+    }
+
+    static func shouldAutoExpandAdvanced(for profile: TranslatorProviderProfile) -> Bool {
+        profile.configuration.normalizedBaseURL.isEmpty
+            || (profile.isEnabled && isAdvancedValidationError(profile.validationError))
+    }
+
+    static func isAdvancedValidationError(_ error: TranslatorProviderProfileValidationError?) -> Bool {
+        guard case let .configuration(configError) = error else {
+            return false
+        }
+        switch configError {
+        case .blankBaseURL, .invalidBaseURL, .missingTextPlaceholder:
+            return true
+        case .blankModel:
+            return false
+        }
+    }
+
+    // MARK: - Private
+
+    private struct ProviderListState {
+        var profiles: [TranslatorProviderProfile]
+        var apiKeys: [String: String]
+        var selectedProfileID: String?
+        var isAdvancedExpanded: Bool
+    }
+
+    private func providerListState() -> ProviderListState {
+        ProviderListState(
+            profiles: profiles,
+            apiKeys: apiKeys,
+            selectedProfileID: selectedProfileID,
+            isAdvancedExpanded: isAdvancedExpanded
+        )
+    }
+
+    private func persistLanguagePairChange() {
+        let pair = TranslatorLanguagePair(first: firstLanguage, second: secondLanguage)
+        guard pair.first != pair.second else {
+            languageErrorMessage = localization.string(
+                "settings.error.sameLanguages",
+                defaultValue: "两种偏好语言不能相同。"
+            )
+            return
+        }
+
+        languageErrorMessage = nil
+        switch onSaveLanguagePair(pair) {
+        case let .saved(_, savedPair, _):
+            savedLanguagePair = savedPair
+            firstLanguage = savedPair.first
+            secondLanguage = savedPair.second
+        case let .failed(errorMessage):
+            languageErrorMessage = errorMessage
+        }
+    }
+
+    private func persistProviderListChange(
+        previousState: ProviderListState,
+        preferredSelectionID: String?,
+        failingCandidateID: String?
+    ) {
+        let failingProfile = firstValidationFailingProfile(in: profiles, apiKeys: apiKeys)
+
+        switch onSave(profiles, apiKeys, savedLanguagePair) {
+        case let .saved(savedProfiles, savedPair, savedStoredKeyIDs):
+            applySavedOutcome(
+                profiles: savedProfiles,
+                languagePair: savedPair,
+                storedKeyProfileIDs: savedStoredKeyIDs,
+                preferredSelectionID: preferredSelectionID,
+                showSavedMessage: true
+            )
+        case let .failed(errorMessage):
+            profiles = previousState.profiles
+            apiKeys = previousState.apiKeys
+            selectedProfileID = previousState.selectedProfileID
+            isAdvancedExpanded = previousState.isAdvancedExpanded
+
+            if let failingProfile {
+                revealValidationFailure(for: failingProfile)
+            } else if let failingCandidateID,
+                      profiles.contains(where: { $0.id == failingCandidateID }) {
+                selectedProfileID = failingCandidateID
+            }
+            listErrorMessage = errorMessage
+        }
+    }
+
+    private func applySavedOutcome(
+        profiles savedProfiles: [TranslatorProviderProfile],
+        languagePair savedPair: TranslatorLanguagePair,
+        storedKeyProfileIDs savedStoredKeyIDs: Set<String>,
+        preferredSelectionID: String?,
+        showSavedMessage: Bool
+    ) {
+        let wasEmpty = profiles.isEmpty
+        profiles = savedProfiles
+        firstLanguage = savedPair.first
+        secondLanguage = savedPair.second
+        savedLanguagePair = savedPair
+        apiKeys = [:]
+        storedKeyProfileIDs = savedStoredKeyIDs
+        hasLoadedCredentialStatuses = true
+        newlyAddedProfileIDs.removeAll()
+        if let preferredSelectionID,
+           savedProfiles.contains(where: { $0.id == preferredSelectionID }) {
+            selectedProfileID = preferredSelectionID
+        } else {
+            selectedProfileID = savedProfiles.first?.id
+            if let selected = selectedProfile {
+                isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: selected)
+            } else {
+                isAdvancedExpanded = false
+            }
+        }
+        message = showSavedMessage && !savedProfiles.isEmpty
+            ? localization.string("settings.message.saved", defaultValue: "已保存")
+            : nil
+        messageIsError = false
+        listErrorMessage = nil
+        languageErrorMessage = nil
+        if wasEmpty != savedProfiles.isEmpty {
+            onStructureChange()
+        }
+    }
+
+    private func firstValidationFailingProfile(
+        in candidateProfiles: [TranslatorProviderProfile],
+        apiKeys candidateKeys: [String: String]
+    ) -> TranslatorProviderProfile? {
+        candidateProfiles.first { profile in
+            let hasTypedKey = candidateKeys[profile.id]?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty == false
+            return (profile.isEnabled || hasTypedKey) && profile.validationError != nil
+        }
+    }
+
+    private func revealValidationFailure(for profile: TranslatorProviderProfile) {
+        if profiles.contains(where: { $0.id == profile.id }) {
+            selectedProfileID = profile.id
+        }
+        if Self.isAdvancedValidationError(profile.validationError) {
+            isAdvancedExpanded = true
+        }
+    }
+}
+
+// MARK: - Add Service Menu
+
+struct TranslatorAddServiceMenu: View {
+    @ObservedObject var model: TranslatorSettingsModel
+    var showsOnlyWhenNonEmpty = false
+    var isProminent = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.section) {
-            languageSection
-            providerListSection
-            providerDetailSection
-            actions
+        if !showsOnlyWhenNonEmpty || !model.profiles.isEmpty {
+            let labelTitle = isProminent
+                ? model.localization.string("settings.providerList.addService", defaultValue: "添加服务")
+                : model.localization.string("settings.providerList.add", defaultValue: "添加")
+            Menu {
+                ForEach(TranslatorServicePreset.allCases) { preset in
+                    Button(preset.displayName(localization: model.localization)) {
+                        model.addProfile(preset: preset)
+                    }
+                }
+            } label: {
+                Label(labelTitle, systemImage: "plus")
+            }
+            .menuStyle(.borderedButton)
+            .controlSize(isProminent ? .regular : .small)
+            .fixedSize()
         }
-        .onChange(of: languagePair) { _, pair in
-            firstLanguage = pair.first
-            secondLanguage = pair.second
-            savedLanguagePair = pair
-            message = nil
-            messageIsError = false
+    }
+}
+
+// MARK: - TranslatorSettingsView
+
+struct TranslatorSettingsView: View {
+    enum SectionKind {
+        case services
+        case serviceDetail
+        case languages
+    }
+
+    @ObservedObject var model: TranslatorSettingsModel
+    let section: SectionKind
+
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    private var localization: PluginLocalization { model.localization }
+
+    @ViewBuilder
+    var body: some View {
+        switch section {
+        case .services:
+            servicesSection
+        case .serviceDetail:
+            serviceDetailSection
+        case .languages:
+            languagesSection
         }
     }
 
-    private var languageSection: some View {
-        VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.sectionHeaderContent) {
-            sectionHeader(localization.string("settings.language.title", defaultValue: "偏好语言"), icon: "character.book.closed")
+    // MARK: - Services Section
 
-            VStack(spacing: 0) {
-                fieldRow(
-                    title: localization.string("settings.language.first.title", defaultValue: "第一语言"),
-                    description: localization.string("settings.language.first.description", defaultValue: "自动识别为其他语言时翻译到这里。")
-                ) {
-                    languagePicker(selection: messageClearing($firstLanguage))
-                }
-
-                PluginSettingsListDivider()
-
-                fieldRow(
-                    title: localization.string("settings.language.second.title", defaultValue: "第二语言"),
-                    description: localization.string("settings.language.second.description", defaultValue: "识别为第一语言时翻译到这里。")
-                ) {
-                    languagePicker(selection: messageClearing($secondLanguage))
-                }
-            }
-        }
-    }
-
-    private var providerListSection: some View {
-        VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.sectionHeaderContent) {
-            HStack {
-                sectionHeader(localization.string("settings.providerList.title", defaultValue: "翻译服务"), icon: "network")
-                Spacer()
-                Button {
-                    addProfile()
-                } label: {
-                    Label(localization.string("settings.providerList.add", defaultValue: "添加"), systemImage: "plus")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-
-            VStack(spacing: 0) {
-                ForEach(profiles) { profile in
-                    if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
-                        providerRow(index: index)
-                        if profile.id != profiles.last?.id {
+    @ViewBuilder
+    private var servicesSection: some View {
+        Group {
+            if model.profiles.isEmpty {
+                emptyServicesView
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(model.profiles.enumerated()), id: \.element.id) { index, profile in
+                        providerRow(index: index, profile: profile)
+                        if index < model.profiles.count - 1 {
                             PluginSettingsListDivider()
                         }
                     }
+
+                    if let listErrorMessage = model.listErrorMessage {
+                        PluginSettingsListDivider()
+                        HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(PluginSettingsTheme.Typography.statusBadge)
+                                .foregroundStyle(.red)
+                            Text(listErrorMessage)
+                                .font(PluginSettingsTheme.Typography.rowDescription)
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .pluginSettingsListRowPadding()
+                    }
                 }
             }
         }
-    }
-
-    private var providerDetailSection: some View {
-        VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.sectionHeaderContent) {
-            sectionHeader(localization.string("settings.providerDetail.title", defaultValue: "服务详情"), icon: "slider.horizontal.3")
-
-            if let index = selectedProfileIndex {
-                VStack(spacing: 0) {
-                    editableFieldRow(
-                        title: localization.string("settings.provider.name.title", defaultValue: "名称"),
-                        description: localization.string("settings.provider.name.description", defaultValue: "显示在翻译结果卡片上。")
-                    ) {
-                        TextField("OpenAI", text: binding(for: index, keyPath: \.name))
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
+        .alert(
+            deleteAlertTitle,
+            isPresented: Binding(
+                get: { model.pendingDeletionProfile != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        model.cancelDelete()
                     }
-
-                    PluginSettingsListDivider()
-
-                    editableFieldRow(
-                        title: localization.string("settings.provider.baseURL.title", defaultValue: "服务地址"),
-                        description: localization.string("settings.provider.baseURL.description", defaultValue: "OpenAI 或兼容网关地址。")
-                    ) {
-                        TextField("https://api.openai.com", text: binding(for: index, keyPath: \.baseURL))
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
-                    }
-
-                    PluginSettingsListDivider()
-
-                    editableFieldRow(
-                        title: localization.string("settings.provider.apiKey.title", defaultValue: "接口密钥"),
-                        description: localization.string("settings.provider.apiKey.description", defaultValue: "留空则保留当前钥匙串内容。")
-                    ) {
-                        SecureField("sk-...", text: apiKeyBinding(profileID: profiles[index].id))
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
-                    }
-
-                    PluginSettingsListDivider()
-
-                    editableFieldRow(
-                        title: localization.string("settings.provider.model.title", defaultValue: "模型"),
-                        description: localization.string("settings.provider.model.description", defaultValue: "用于翻译的模型名称。")
-                    ) {
-                        TextField("gpt-5.4-mini", text: binding(for: index, keyPath: \.model))
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
-                    }
-
-                    PluginSettingsListDivider()
-
-                    promptEditor(index: index)
                 }
-            } else {
-                Text(localization.string("settings.providerDetail.empty", defaultValue: "请选择一个翻译服务。"))
-                    .font(PluginSettingsTheme.Typography.rowDescription)
-                    .foregroundStyle(.secondary)
-                    .pluginSettingsListRowPadding()
+            )
+        ) {
+            Button(
+                localization.string("settings.deleteConfirm.confirm", defaultValue: "删除"),
+                role: .destructive
+            ) {
+                model.confirmDeletePendingProfile()
             }
+            Button(
+                localization.string("settings.deleteConfirm.cancel", defaultValue: "取消"),
+                role: .cancel
+            ) {
+                model.cancelDelete()
+            }
+        } message: {
+            Text(localization.string(
+                "settings.deleteConfirm.message",
+                defaultValue: "删除此服务也会移除钥匙串中已保存的 API 密钥。"
+            ))
         }
     }
 
-    private var actions: some View {
-        HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
-            Button(localization.string("settings.action.restoreDefaults", defaultValue: "恢复默认")) {
-                profiles = [TranslatorProviderProfile.defaultProfile(localization: localization)]
-                selectedProfileID = profiles[0].id
-                apiKeys = [:]
-                message = nil
-                messageIsError = false
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+    private var deleteAlertTitle: String {
+        guard let profile = model.pendingDeletionProfile else { return "" }
+        let name = profile.normalizedName.isEmpty
+            ? localization.string("settings.providerRow.unnamed", defaultValue: "未命名服务")
+            : profile.normalizedName
+        return localization.format("settings.deleteConfirm.title", defaultValue: "删除「%@」？", name)
+    }
 
+    private var emptyServicesView: some View {
+        HStack {
             Spacer()
+            VStack(spacing: PluginSettingsTheme.Spacing.sectionHeaderContent) {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: PluginSettingsTheme.Size.emptyStateIcon))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
 
-            if let message {
-                Text(message)
-                    .font(PluginSettingsTheme.Typography.rowDescription)
-                    .foregroundStyle(messageIsError ? Color.red : Color.secondary)
-            }
+                VStack(spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
+                    Text(localization.string("settings.empty.title", defaultValue: "尚未添加翻译服务"))
+                        .font(PluginSettingsTheme.Typography.emphasizedRowTitle)
 
-            Button(localization.string("settings.action.save", defaultValue: "保存")) {
-                save()
+                    Text(localization.string(
+                        "settings.empty.description",
+                        defaultValue: "添加一个服务并填入 API 密钥，保存后即可开始翻译。"
+                    ))
+                    .font(PluginSettingsTheme.Typography.pageDescription)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                TranslatorAddServiceMenu(model: model, isProminent: true)
+                    .padding(.top, 2)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .padding(.vertical, PluginSettingsTheme.Spacing.pagePadding)
+            .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
+            Spacer()
         }
     }
 
-    private func providerRow(index: Int) -> some View {
-        let profile = profiles[index]
+    private func providerRow(index: Int, profile: TranslatorProviderProfile) -> some View {
+        let credentialStatus = model.credentialStatus(for: profile)
+        let isSelected = model.selectedProfileIndex == index
+        let displayName = profile.normalizedName.isEmpty
+            ? localization.string("settings.providerRow.unnamed", defaultValue: "未命名服务")
+            : profile.normalizedName
 
         // The row toggle and move/delete buttons handle their own clicks. Only the name/model area
         // selects the row, avoiding nested interactive controls inside one row-level Button.
         return HStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
-            Toggle("", isOn: providerEnabledBinding(for: index))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
+            Toggle(
+                displayName,
+                isOn: Binding(
+                    get: { profile.isEnabled },
+                    set: { model.setProfileEnabled(id: profile.id, isEnabled: $0) }
+                )
+            )
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
 
             Button {
-                selectedProfileID = profile.id
+                model.selectProfile(id: profile.id)
             } label: {
                 HStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
                     VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
-                        Text(profile.normalizedName.isEmpty
-                            ? localization.string("settings.providerRow.unnamed", defaultValue: "未命名服务")
-                            : profile.normalizedName)
+                        Text(displayName)
                             .font(PluginSettingsTheme.Typography.rowTitle)
-                        Text(profile.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            .lineLimit(1)
+
+                        Text(profile.configuration.normalizedModel.isEmpty
                             ? localization.string("settings.providerRow.missingModel", defaultValue: "未设置模型")
-                            : profile.model)
+                            : profile.configuration.normalizedModel)
                             .font(PluginSettingsTheme.Typography.rowDescription)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -222,39 +667,301 @@ struct TranslatorSettingsView: View {
 
                     Spacer(minLength: PluginSettingsTheme.Spacing.rowContentControl)
 
-                    if profile.isEnabled, let validationError = profile.validationError {
-                        Text(validationError.errorDescription(localization: localization))
-                            .font(PluginSettingsTheme.Typography.statusBadge)
-                            .foregroundStyle(.orange)
-                            .lineLimit(1)
-                    }
+                    providerRowStatusBadge(for: profile, credentialStatus: credentialStatus)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            iconButton("chevron.up", help: localization.string("settings.providerRow.moveUpHelp", defaultValue: "上移")) {
-                moveProfile(from: index, offset: -1)
-            }
-            .disabled(index == 0)
+            HStack(spacing: 2) {
+                iconButton(
+                    "chevron.up",
+                    help: localization.string("settings.providerRow.moveUpHelp", defaultValue: "上移")
+                ) {
+                    model.moveProfile(from: index, offset: -1)
+                }
+                .disabled(index == 0)
 
-            iconButton("chevron.down", help: localization.string("settings.providerRow.moveDownHelp", defaultValue: "下移")) {
-                moveProfile(from: index, offset: 1)
-            }
-            .disabled(index == profiles.count - 1)
+                iconButton(
+                    "chevron.down",
+                    help: localization.string("settings.providerRow.moveDownHelp", defaultValue: "下移")
+                ) {
+                    model.moveProfile(from: index, offset: 1)
+                }
+                .disabled(index == model.profiles.count - 1)
 
-            iconButton("trash", help: localization.string("settings.providerRow.deleteHelp", defaultValue: "删除")) {
-                deleteProfile(at: index)
+                iconButton(
+                    "trash",
+                    help: localization.string("settings.providerRow.deleteHelp", defaultValue: "删除"),
+                    isDestructive: true
+                ) {
+                    model.requestDeleteProfile(id: profile.id)
+                }
             }
-            .disabled(profiles.count == 1)
         }
         .pluginSettingsListRowPadding(interactive: true)
         .background {
-            if selectedProfileID == profile.id {
+            if isSelected {
                 RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.field, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.10))
+                    .fill(PluginSettingsTheme.Palette.sidebarSelectionBackground)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func providerRowStatusBadge(
+        for profile: TranslatorProviderProfile,
+        credentialStatus: TranslatorCredentialStatus
+    ) -> some View {
+        if profile.isEnabled, let validationError = profile.validationError {
+            statusPill(
+                text: validationError.errorDescription(localization: localization),
+                systemImage: "exclamationmark.triangle.fill",
+                foreground: .orange,
+                background: Color.orange.opacity(0.14)
+            )
+        } else {
+            switch credentialStatus {
+            case .unknown:
+                EmptyView()
+            case .stored:
+                statusPill(
+                    text: localization.string("settings.provider.apiKey.status.stored", defaultValue: "已保存密钥"),
+                    systemImage: "key.fill",
+                    foreground: .secondary,
+                    background: Color(nsColor: .quaternaryLabelColor).opacity(0.35)
+                )
+            case .needsReauthorization:
+                statusPill(
+                    text: localization.string(
+                        "settings.provider.apiKey.status.reauthRequired",
+                        defaultValue: "需重新输入密钥"
+                    ),
+                    systemImage: "exclamationmark.triangle.fill",
+                    foreground: .orange,
+                    background: Color.orange.opacity(0.14)
+                )
+            case .missing:
+                statusPill(
+                    text: localization.string("settings.provider.apiKey.status.missing", defaultValue: "未设置密钥"),
+                    systemImage: nil,
+                    foreground: .secondary,
+                    background: Color(nsColor: .quaternaryLabelColor).opacity(0.25)
+                )
+            }
+        }
+    }
+
+    // MARK: - Service Detail Section
+
+    @ViewBuilder
+    private var serviceDetailSection: some View {
+        if let index = model.selectedProfileIndex {
+            let profile = model.profiles[index]
+            let credentialStatus = model.credentialStatus(for: profile)
+
+            VStack(spacing: 0) {
+                fieldRow(
+                    title: localization.string("settings.provider.name.title", defaultValue: "名称"),
+                    description: localization.string("settings.provider.name.description", defaultValue: "显示在翻译结果卡片上。")
+                ) {
+                    TextField(
+                        "",
+                        text: profileBinding(for: index, keyPath: \.name),
+                        prompt: Text("OpenAI")
+                    )
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 320)
+                }
+
+                PluginSettingsListDivider()
+
+                apiKeyRow(profile: profile, credentialStatus: credentialStatus)
+
+                PluginSettingsListDivider()
+
+                fieldRow(
+                    title: localization.string("settings.provider.model.title", defaultValue: "模型"),
+                    description: localization.string("settings.provider.model.description", defaultValue: "用于翻译的模型名称。")
+                ) {
+                    TextField(
+                        "",
+                        text: profileBinding(for: index, keyPath: \.model),
+                        prompt: Text(TranslatorServicePreset.openAI.model)
+                    )
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 320)
+                }
+
+                PluginSettingsListDivider()
+
+                advancedDisclosure(index: index, credentialStatus: credentialStatus)
+
+                PluginSettingsListDivider()
+
+                detailActionsRow
+            }
+        }
+    }
+
+    private func apiKeyRow(
+        profile: TranslatorProviderProfile,
+        credentialStatus: TranslatorCredentialStatus
+    ) -> some View {
+        let placeholder: String = switch credentialStatus {
+        case .stored:
+            localization.string(
+                "settings.provider.apiKey.placeholder.stored",
+                defaultValue: "留空以保留当前密钥"
+            )
+        case .unknown, .needsReauthorization, .missing:
+            "sk-..."
+        }
+
+        let descriptionText: String = switch credentialStatus {
+        case .unknown, .stored:
+            localization.string(
+                "settings.provider.apiKey.description",
+                defaultValue: "留空则保留当前钥匙串内容。"
+            )
+        case .needsReauthorization:
+            localization.string(
+                "settings.provider.apiKey.description.reauthRequired",
+                defaultValue: "服务地址已变更，请重新输入 API 密钥以授权新地址。"
+            )
+        case .missing:
+            localization.string(
+                "settings.provider.apiKey.description.missing",
+                defaultValue: "输入服务商提供的 API 密钥，将安全保存在本机钥匙串中。"
+            )
+        }
+
+        return HStack(alignment: .firstTextBaseline, spacing: PluginSettingsTheme.Spacing.rowContentControl) {
+            VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
+                HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
+                    Text(localization.string("settings.provider.apiKey.title", defaultValue: "API 密钥"))
+                        .font(PluginSettingsTheme.Typography.rowTitle)
+                    apiKeyStatusBadge(credentialStatus)
+                }
+                Text(descriptionText)
+                    .font(PluginSettingsTheme.Typography.rowDescription)
+                    .foregroundStyle(credentialStatus == .needsReauthorization ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .layoutPriority(1)
+
+            Spacer(minLength: PluginSettingsTheme.Spacing.rowContentControl)
+
+            SecureField(
+                "",
+                text: Binding(
+                    get: { model.apiKeys[profile.id] ?? "" },
+                    set: { model.setAPIKey($0, for: profile.id) }
+                ),
+                prompt: Text(placeholder)
+            )
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 320)
+        }
+        .pluginSettingsListRowPadding(interactive: true)
+    }
+
+    @ViewBuilder
+    private func apiKeyStatusBadge(_ status: TranslatorCredentialStatus) -> some View {
+        switch status {
+        case .unknown:
+            EmptyView()
+        case .stored:
+            statusPill(
+                text: localization.string("settings.provider.apiKey.status.stored", defaultValue: "已保存密钥"),
+                systemImage: "checkmark.circle.fill",
+                foreground: .green,
+                background: Color.green.opacity(0.14)
+            )
+        case .needsReauthorization:
+            statusPill(
+                text: localization.string(
+                    "settings.provider.apiKey.status.reauthRequired",
+                    defaultValue: "需重新输入密钥"
+                ),
+                systemImage: "exclamationmark.triangle.fill",
+                foreground: .orange,
+                background: Color.orange.opacity(0.14)
+            )
+        case .missing:
+            statusPill(
+                text: localization.string("settings.provider.apiKey.status.missing", defaultValue: "未设置密钥"),
+                systemImage: nil,
+                foreground: .secondary,
+                background: Color(nsColor: .quaternaryLabelColor).opacity(0.3)
+            )
+        }
+    }
+
+    private func advancedDisclosure(
+        index: Int,
+        credentialStatus: TranslatorCredentialStatus
+    ) -> some View {
+        VStack(spacing: 0) {
+            Button {
+                if accessibilityReduceMotion {
+                    model.isAdvancedExpanded.toggle()
+                } else {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        model.isAdvancedExpanded.toggle()
+                    }
+                }
+            } label: {
+                HStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
+                    Text(localization.string("settings.provider.advanced.title", defaultValue: "高级"))
+                        .font(PluginSettingsTheme.Typography.rowTitle)
+                    Spacer(minLength: PluginSettingsTheme.Spacing.rowContentControl)
+                    Image(systemName: "chevron.forward")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(model.isAdvancedExpanded
+                            ? (layoutDirection == .rightToLeft ? -90 : 90)
+                            : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pluginSettingsListRowPadding()
+
+            if model.isAdvancedExpanded {
+                PluginSettingsListDivider()
+
+                fieldRow(
+                    title: localization.string("settings.provider.baseURL.title", defaultValue: "Base URL"),
+                    description: localization.string(
+                        "settings.provider.baseURL.description",
+                        defaultValue: "OpenAI 或兼容网关地址。"
+                    ),
+                    warningNote: credentialStatus == .needsReauthorization
+                        ? localization.string(
+                            "settings.provider.baseURL.reauthHint",
+                            defaultValue: "更改服务地址后，需要重新输入 API 密钥。"
+                        )
+                        : nil
+                ) {
+                    TextField(
+                        "",
+                        text: profileBinding(for: index, keyPath: \.baseURL),
+                        prompt: Text(TranslatorServicePreset.openAI.baseURL)
+                    )
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 320)
+                }
+
+                PluginSettingsListDivider()
+
+                promptEditor(index: index)
             }
         }
     }
@@ -267,29 +974,119 @@ struct TranslatorSettingsView: View {
                 "settings.prompt.template.description",
                 defaultValue: "必须包含 {{text}}。可使用 {{source_language}} 和 {{target_language}}。"
             ))
-                .font(PluginSettingsTheme.Typography.rowDescription)
-                .foregroundStyle(.secondary)
+            .font(PluginSettingsTheme.Typography.rowDescription)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
 
-            TextEditor(text: binding(for: index, keyPath: \.promptTemplate))
-                .font(.body.monospaced())
+            TextEditor(text: profileBinding(for: index, keyPath: \.promptTemplate))
+                .font(PluginSettingsTheme.Typography.monospacedValue)
                 .scrollContentBackground(.hidden)
                 .padding(8)
-                .frame(minHeight: 130, idealHeight: 160, maxHeight: 220)
+                .frame(minHeight: 120, idealHeight: 140, maxHeight: 200)
                 .background(PluginSettingsTheme.Palette.fieldBackground)
                 .clipShape(RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.field, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.field, style: .continuous)
+                        .strokeBorder(
+                            PluginSettingsTheme.Palette.separator,
+                            lineWidth: PluginSettingsTheme.Stroke.hairline
+                        )
+                )
+                .padding(.top, 4)
         }
         .pluginSettingsListRowPadding(interactive: true)
     }
 
-    private func sectionHeader(_ title: String, icon: String) -> some View {
-        Label(title, systemImage: icon)
-            .font(PluginSettingsTheme.Typography.sectionTitle)
-            .foregroundStyle(.secondary)
+    private var detailActionsRow: some View {
+        HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
+            if let message = model.message {
+                HStack(spacing: 5) {
+                    if model.messageIsError {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(PluginSettingsTheme.Typography.statusBadge)
+                            .foregroundStyle(.red)
+                    } else {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(PluginSettingsTheme.Typography.statusBadge)
+                            .foregroundStyle(.green)
+                    }
+                    Text(message)
+                        .font(PluginSettingsTheme.Typography.rowDescription)
+                        .foregroundStyle(model.messageIsError ? Color.red : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: PluginSettingsTheme.Spacing.rowContentControl)
+
+            Button(localization.string("settings.action.save", defaultValue: "保存")) {
+                model.save()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .pluginSettingsListRowPadding(interactive: true)
     }
+
+    // MARK: - Languages Section
+
+    private var languagesSection: some View {
+        VStack(spacing: 0) {
+            fieldRow(
+                title: localization.string("settings.language.first.title", defaultValue: "第一语言"),
+                description: localization.string(
+                    "settings.language.first.description",
+                    defaultValue: "自动识别为其他语言时翻译到这里。"
+                )
+            ) {
+                languagePicker(
+                    selection: Binding(
+                        get: { model.firstLanguage },
+                        set: { model.setFirstLanguage($0) }
+                    )
+                )
+            }
+
+            PluginSettingsListDivider()
+
+            fieldRow(
+                title: localization.string("settings.language.second.title", defaultValue: "第二语言"),
+                description: localization.string(
+                    "settings.language.second.description",
+                    defaultValue: "识别为第一语言时翻译到这里。"
+                )
+            ) {
+                languagePicker(
+                    selection: Binding(
+                        get: { model.secondLanguage },
+                        set: { model.setSecondLanguage($0) }
+                    )
+                )
+            }
+
+            if let languageErrorMessage = model.languageErrorMessage {
+                PluginSettingsListDivider()
+                HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(PluginSettingsTheme.Typography.statusBadge)
+                        .foregroundStyle(.red)
+                    Text(languageErrorMessage)
+                        .font(PluginSettingsTheme.Typography.rowDescription)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .pluginSettingsListRowPadding()
+            }
+        }
+    }
+
+    // MARK: - Shared Row Components
 
     private func fieldRow<Content: View>(
         title: String,
         description: String,
+        warningNote: String? = nil,
         @ViewBuilder content: () -> Content
     ) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: PluginSettingsTheme.Spacing.rowContentControl) {
@@ -299,21 +1096,21 @@ struct TranslatorSettingsView: View {
                 Text(description)
                     .font(PluginSettingsTheme.Typography.rowDescription)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let warningNote {
+                    Text(warningNote)
+                        .font(PluginSettingsTheme.Typography.rowDescription)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .layoutPriority(1)
 
             Spacer(minLength: PluginSettingsTheme.Spacing.rowContentControl)
 
             content()
         }
         .pluginSettingsListRowPadding(interactive: true)
-    }
-
-    private func editableFieldRow<Content: View>(
-        title: String,
-        description: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        fieldRow(title: title, description: description, content: content)
     }
 
     private func languagePicker(selection: Binding<TranslatorLanguage>) -> some View {
@@ -324,12 +1121,35 @@ struct TranslatorSettingsView: View {
             }
         }
         .labelsHidden()
-        .frame(minWidth: 180, idealWidth: 200, maxWidth: 240)
+        .frame(minWidth: 160, idealWidth: 200, maxWidth: 240, alignment: .trailing)
+    }
+
+    private func statusPill(
+        text: String,
+        systemImage: String?,
+        foreground: Color,
+        background: Color
+    ) -> some View {
+        HStack(spacing: 4) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            Text(text)
+                .font(PluginSettingsTheme.Typography.statusBadge)
+                .lineLimit(1)
+        }
+        .foregroundStyle(foreground)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(background))
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func iconButton(
         _ systemName: String,
         help: String,
+        isDestructive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -339,151 +1159,25 @@ struct TranslatorSettingsView: View {
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(isDestructive ? Color.red.opacity(0.85) : Color.secondary)
         .help(help)
+        .accessibilityLabel(help)
     }
 
-    private var selectedProfileIndex: Int? {
-        guard let selectedProfileID,
-              let index = profiles.firstIndex(where: { $0.id == selectedProfileID })
-        else {
-            return profiles.indices.first
-        }
-
-        return index
-    }
-
-    private func binding<Value>(
+    private func profileBinding<Value>(
         for index: Int,
         keyPath: WritableKeyPath<TranslatorProviderProfile, Value>
     ) -> Binding<Value> {
         Binding(
-            get: { profiles[index][keyPath: keyPath] },
-            set: {
-                profiles[index][keyPath: keyPath] = $0
-                message = nil
-            }
-        )
-    }
-
-    private func apiKeyBinding(profileID: String) -> Binding<String> {
-        Binding(
-            get: { apiKeys[profileID] ?? "" },
-            set: {
-                apiKeys[profileID] = $0
-                message = nil
-            }
-        )
-    }
-
-    private func providerEnabledBinding(for index: Int) -> Binding<Bool> {
-        Binding(
-            get: { profiles[index].isEnabled },
-            set: { isEnabled in
-                guard profiles[index].isEnabled != isEnabled else {
-                    return
+            get: {
+                guard model.profiles.indices.contains(index) else {
+                    return TranslatorProviderProfile(name: "")[keyPath: keyPath]
                 }
-
-                let previousState = providerListState()
-                profiles[index].isEnabled = isEnabled
-                message = nil
-                messageIsError = false
-                persistProviderListChange(previousState: previousState)
+                return model.profiles[index][keyPath: keyPath]
+            },
+            set: { newValue in
+                model.updateProfile(at: index, keyPath: keyPath, value: newValue)
             }
         )
-    }
-
-    /// Wraps a language binding and clears the "saved" message when the user makes unsaved edits.
-    private func messageClearing(_ binding: Binding<TranslatorLanguage>) -> Binding<TranslatorLanguage> {
-        Binding(
-            get: { binding.wrappedValue },
-            set: {
-                binding.wrappedValue = $0
-                message = nil
-                messageIsError = false
-            }
-        )
-    }
-
-    private func addProfile() {
-        let previousState = providerListState()
-        let profile = onMakeNewProfile(profiles)
-        profiles.append(profile)
-        selectedProfileID = profile.id
-        message = nil
-        messageIsError = false
-        persistProviderListChange(previousState: previousState)
-    }
-
-    private func deleteProfile(at index: Int) {
-        let previousState = providerListState()
-        let deletedID = profiles[index].id
-        profiles.remove(at: index)
-        apiKeys.removeValue(forKey: deletedID)
-        selectedProfileID = profiles.indices.contains(index) ? profiles[index].id : profiles.last?.id
-        message = nil
-        messageIsError = false
-        persistProviderListChange(previousState: previousState)
-    }
-
-    private func moveProfile(from index: Int, offset: Int) {
-        let target = index + offset
-        guard profiles.indices.contains(index), profiles.indices.contains(target) else {
-            return
-        }
-
-        let previousState = providerListState()
-        profiles.swapAt(index, target)
-        selectedProfileID = profiles[target].id
-        message = nil
-        messageIsError = false
-        persistProviderListChange(previousState: previousState)
-    }
-
-    private func save() {
-        let languagePair = TranslatorLanguagePair(first: firstLanguage, second: secondLanguage)
-
-        guard languagePair.first != languagePair.second else {
-            message = localization.string("settings.error.sameLanguages", defaultValue: "两种偏好语言不能相同。")
-            messageIsError = true
-            return
-        }
-
-        if let errorMessage = onSave(profiles, apiKeys, languagePair) {
-            message = errorMessage
-            messageIsError = true
-        } else {
-            savedLanguagePair = languagePair
-            message = localization.string("settings.message.saved", defaultValue: "已保存")
-            messageIsError = false
-        }
-    }
-
-    private struct ProviderListState {
-        var profiles: [TranslatorProviderProfile]
-        var apiKeys: [String: String]
-        var selectedProfileID: String?
-    }
-
-    private func providerListState() -> ProviderListState {
-        ProviderListState(
-            profiles: profiles,
-            apiKeys: apiKeys,
-            selectedProfileID: selectedProfileID
-        )
-    }
-
-    private func persistProviderListChange(previousState: ProviderListState) {
-        if let errorMessage = onSave(profiles, apiKeys, savedLanguagePair) {
-            profiles = previousState.profiles
-            apiKeys = previousState.apiKeys
-            selectedProfileID = previousState.selectedProfileID
-            message = errorMessage
-            messageIsError = true
-            return
-        }
-
-        message = localization.string("settings.message.saved", defaultValue: "已保存")
-        messageIsError = false
     }
 }

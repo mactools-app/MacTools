@@ -2,6 +2,8 @@ import Foundation
 import MacToolsPluginKit
 
 struct OpenAICompatibleClient: Sendable {
+    private static let deepSeekHost = "api.deepseek.com"
+
     private let httpClient: any TranslatorHTTPClient
     private let timeout: TimeInterval
     private let localization: PluginLocalization
@@ -29,17 +31,19 @@ struct OpenAICompatibleClient: Sendable {
             sourceLanguageName: sourceLanguageName,
             targetLanguageName: targetLanguageName
         )
+        let endpointURL = try configuration.endpointURL()
+        let reasoningEffort = endpointURL.host?.lowercased() == Self.deepSeekHost ? "none" : nil
         let requestBody = OpenAIChatCompletionsRequest(
             model: configuration.normalizedModel,
             messages: [
                 OpenAIChatCompletionsRequest.Message(role: "user", content: prompt),
             ],
-            temperature: 0.2,
-            stream: false
+            stream: false,
+            reasoningEffort: reasoningEffort
         )
 
         var request = URLRequest(
-            url: try configuration.endpointURL(),
+            url: endpointURL,
             cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: timeout
         )
@@ -54,6 +58,13 @@ struct OpenAICompatibleClient: Sendable {
 
         do {
             (data, response) = try await httpClient.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .timedOut {
+            TranslatorLog.provider.error("translation request timed out")
+            throw OpenAICompatibleClientError.timedOut
         } catch let error as OpenAICompatibleClientError {
             throw error
         } catch {
@@ -67,6 +78,10 @@ struct OpenAICompatibleClient: Sendable {
 
             if response.statusCode == 401 || response.statusCode == 403 {
                 throw OpenAICompatibleClientError.unauthorized
+            }
+
+            if response.statusCode == 408 || response.statusCode == 504 {
+                throw OpenAICompatibleClientError.timedOut
             }
 
             throw OpenAICompatibleClientError.requestFailed
@@ -107,6 +122,7 @@ struct OpenAICompatibleClient: Sendable {
 enum OpenAICompatibleClientError: Error, Equatable, Sendable {
     case invalidResponse
     case requestFailed
+    case timedOut
     case unauthorized
     case emptyResponse
     case parseFailed
@@ -121,6 +137,8 @@ extension OpenAICompatibleClientError: LocalizedError {
         switch self {
         case .invalidResponse, .requestFailed:
             return localization.string("openAIClient.error.requestFailed", defaultValue: "请求失败，请稍后重试")
+        case .timedOut:
+            return localization.string("openAIClient.error.timedOut", defaultValue: "请求超时，请稍后重试")
         case .unauthorized:
             return localization.string("openAIClient.error.unauthorized", defaultValue: "API Key 无效或无权限")
         case .emptyResponse:
@@ -139,8 +157,15 @@ private struct OpenAIChatCompletionsRequest: Encodable {
 
     let model: String
     let messages: [Message]
-    let temperature: Double
     let stream: Bool
+    let reasoningEffort: String?
+
+    enum CodingKeys: String, CodingKey {
+        case model
+        case messages
+        case stream
+        case reasoningEffort = "reasoning_effort"
+    }
 }
 
 private struct OpenAIChatCompletionsResponse: Decodable {

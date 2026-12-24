@@ -1,10 +1,55 @@
 import Foundation
 import MacToolsPluginKit
 
-struct TranslatorProviderProfile: Codable, Equatable, Identifiable, Sendable {
-    static let defaultID = "openai"
-    static let defaultName = "OpenAI"
+enum TranslatorServicePreset: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case openAI
+    case deepSeek
+    case gemini
+    case custom
 
+    var id: String { rawValue }
+
+    var baseURL: String {
+        switch self {
+        case .openAI:
+            return "https://api.openai.com"
+        case .deepSeek:
+            return "https://api.deepseek.com/chat/completions"
+        case .gemini:
+            return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        case .custom:
+            return ""
+        }
+    }
+
+    var model: String {
+        switch self {
+        case .openAI:
+            return "gpt-6-luna"
+        case .deepSeek:
+            return "deepseek-flash"
+        case .gemini:
+            return "gemini-helium"
+        case .custom:
+            return ""
+        }
+    }
+
+    func displayName(localization: PluginLocalization = PluginLocalization(bundle: .main)) -> String {
+        switch self {
+        case .openAI:
+            return "OpenAI"
+        case .deepSeek:
+            return "DeepSeek"
+        case .gemini:
+            return "Gemini"
+        case .custom:
+            return localization.string("settings.preset.custom", defaultValue: "自定义服务")
+        }
+    }
+}
+
+struct TranslatorProviderProfile: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var name: String
     var isEnabled: Bool
@@ -16,8 +61,8 @@ struct TranslatorProviderProfile: Codable, Equatable, Identifiable, Sendable {
         id: String = UUID().uuidString,
         name: String,
         isEnabled: Bool = true,
-        baseURL: String = OpenAICompatibleConfiguration.defaultBaseURL,
-        model: String = OpenAICompatibleConfiguration.defaultModel,
+        baseURL: String = TranslatorServicePreset.openAI.baseURL,
+        model: String = TranslatorServicePreset.openAI.model,
         promptTemplate: String = OpenAICompatibleConfiguration.defaultPromptTemplate
     ) {
         self.id = id
@@ -26,17 +71,6 @@ struct TranslatorProviderProfile: Codable, Equatable, Identifiable, Sendable {
         self.baseURL = baseURL
         self.model = model
         self.promptTemplate = promptTemplate
-    }
-
-    static func defaultProfile(
-        localization: PluginLocalization = PluginLocalization(bundle: .main)
-    ) -> TranslatorProviderProfile {
-        TranslatorProviderProfile(
-            id: defaultID,
-            name: defaultName,
-            isEnabled: true,
-            promptTemplate: OpenAICompatibleConfiguration.defaultPromptTemplate(localization: localization)
-        )
     }
 
     var normalizedName: String {
@@ -106,13 +140,13 @@ struct TranslatorProviderProfileStore {
     }
 
     func loadProfiles() -> [TranslatorProviderProfile] {
-        if let data = storage.data(forKey: TranslatorConstants.StorageKey.providerProfiles),
-           let profiles = try? JSONDecoder().decode([TranslatorProviderProfile].self, from: data),
-           !profiles.isEmpty {
-            return profiles
+        guard let data = storage.data(forKey: TranslatorConstants.StorageKey.providerProfiles),
+              let profiles = try? JSONDecoder().decode([TranslatorProviderProfile].self, from: data)
+        else {
+            return []
         }
 
-        return [legacyProfile()]
+        return profiles
     }
 
     func saveProfiles(_ profiles: [TranslatorProviderProfile]) throws {
@@ -127,34 +161,26 @@ struct TranslatorProviderProfileStore {
         }
     }
 
-    func makeNewProfile(existingProfiles: [TranslatorProviderProfile]) -> TranslatorProviderProfile {
-        var index = existingProfiles.count + 1
-        var name = "OpenAI \(index)"
+    func makeProfile(
+        preset: TranslatorServicePreset,
+        existingProfiles: [TranslatorProviderProfile]
+    ) -> TranslatorProviderProfile {
+        let baseName = preset.displayName(localization: localization)
         let existingNames = Set(existingProfiles.map(\.normalizedName))
+        var candidate = baseName
+        var suffix = 2
 
-        while existingNames.contains(name) {
-            index += 1
-            name = "OpenAI \(index)"
+        while existingNames.contains(candidate) {
+            candidate = "\(baseName) \(suffix)"
+            suffix += 1
         }
 
         return TranslatorProviderProfile(
-            name: name,
+            name: candidate,
             isEnabled: false,
+            baseURL: preset.baseURL,
+            model: preset.model,
             promptTemplate: OpenAICompatibleConfiguration.defaultPromptTemplate(localization: localization)
-        )
-    }
-
-    private func legacyProfile() -> TranslatorProviderProfile {
-        TranslatorProviderProfile(
-            id: TranslatorProviderProfile.defaultID,
-            name: TranslatorProviderProfile.defaultName,
-            isEnabled: true,
-            baseURL: storage.string(forKey: TranslatorConstants.StorageKey.openAIBaseURL)
-                ?? OpenAICompatibleConfiguration.defaultBaseURL,
-            model: storage.string(forKey: TranslatorConstants.StorageKey.openAIModel)
-                ?? OpenAICompatibleConfiguration.defaultModel,
-            promptTemplate: storage.string(forKey: TranslatorConstants.StorageKey.openAIPromptTemplate)
-                ?? OpenAICompatibleConfiguration.defaultPromptTemplate(localization: localization)
         )
     }
 }

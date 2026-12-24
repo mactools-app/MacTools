@@ -4,45 +4,25 @@ import XCTest
 
 @MainActor
 final class TranslatorProviderProfileStoreTests: XCTestCase {
-    func testLoadProfilesReturnsDefaultOpenAIProfileWhenStorageIsEmpty() {
-        let storage = TranslatorInMemoryPluginStorage()
-        let store = TranslatorProviderProfileStore(storage: storage)
-
-        let profiles = store.loadProfiles()
-
-        XCTAssertEqual(profiles.count, 1)
-        XCTAssertEqual(profiles[0].id, "openai")
-        XCTAssertEqual(profiles[0].name, "OpenAI")
-        XCTAssertTrue(profiles[0].isEnabled)
-        XCTAssertEqual(profiles[0].baseURL, "https://api.openai.com")
-        XCTAssertEqual(profiles[0].model, "gpt-5.4-mini")
-    }
-
-    func testLoadProfilesMigratesLegacySingleProviderConfiguration() {
+    func testFreshStorageReturnsEmptyProfilesAndIgnoresOldSingleServiceKeys() {
         let storage = TranslatorInMemoryPluginStorage()
         storage.set("https://gateway.example.com/v1", forKey: "translator.openai.base-url")
         storage.set("gpt-test", forKey: "translator.openai.model")
         storage.set("翻译：{{text}}", forKey: "translator.openai.prompt-template")
         let store = TranslatorProviderProfileStore(storage: storage)
 
-        let profile = store.loadProfiles()[0]
-
-        XCTAssertEqual(profile.id, "openai")
-        XCTAssertEqual(profile.name, "OpenAI")
-        XCTAssertEqual(profile.baseURL, "https://gateway.example.com/v1")
-        XCTAssertEqual(profile.model, "gpt-test")
-        XCTAssertEqual(profile.promptTemplate, "翻译：{{text}}")
+        XCTAssertEqual(store.loadProfiles(), [])
     }
 
-    func testSaveProfilesPersistsNormalizedJSON() throws {
+    func testSaveProfilesPersistsNormalizedJSONAndAllowsEmptyList() throws {
         let storage = TranslatorInMemoryPluginStorage()
         let store = TranslatorProviderProfileStore(storage: storage)
         let profile = TranslatorProviderProfile(
             id: "deepseek",
             name: "  DeepSeek  ",
             isEnabled: true,
-            baseURL: "  https://api.deepseek.com  ",
-            model: "  deepseek-chat  ",
+            baseURL: "  https://api.deepseek.com/chat/completions  ",
+            model: "  deepseek-flash  ",
             promptTemplate: "{{text}}"
         )
 
@@ -51,8 +31,11 @@ final class TranslatorProviderProfileStoreTests: XCTestCase {
         let reloaded = store.loadProfiles()
         XCTAssertEqual(reloaded.count, 1)
         XCTAssertEqual(reloaded[0].name, "DeepSeek")
-        XCTAssertEqual(reloaded[0].baseURL, "https://api.deepseek.com")
-        XCTAssertEqual(reloaded[0].model, "deepseek-chat")
+        XCTAssertEqual(reloaded[0].baseURL, "https://api.deepseek.com/chat/completions")
+        XCTAssertEqual(reloaded[0].model, "deepseek-flash")
+
+        try store.saveProfiles([])
+        XCTAssertEqual(store.loadProfiles(), [])
     }
 
     func testSaveProfilesPreservesUserOrder() throws {
@@ -78,18 +61,38 @@ final class TranslatorProviderProfileStoreTests: XCTestCase {
         XCTAssertNotNil(profile.validationError)
     }
 
-    func testMakeNewProfileUsesNextAvailableNameAndStartsDisabled() {
+    func testMakeProfileFromPresetsUsesContractValuesStartsDisabledAndDeduplicatesNames() {
         let storage = TranslatorInMemoryPluginStorage()
         let store = TranslatorProviderProfileStore(storage: storage)
-        let existing = [
-            TranslatorProviderProfile(id: "one", name: "OpenAI 2"),
-            TranslatorProviderProfile(id: "two", name: "OpenAI 3"),
-        ]
 
-        let profile = store.makeNewProfile(existingProfiles: existing)
+        let openAI = store.makeProfile(preset: .openAI, existingProfiles: [])
+        XCTAssertEqual(openAI.name, "OpenAI")
+        XCTAssertEqual(openAI.baseURL, "https://api.openai.com")
+        XCTAssertEqual(openAI.model, "gpt-6-luna")
+        XCTAssertFalse(openAI.isEnabled)
 
-        XCTAssertEqual(profile.name, "OpenAI 4")
-        XCTAssertFalse(profile.isEnabled)
+        let deepSeek = store.makeProfile(preset: .deepSeek, existingProfiles: [openAI])
+        XCTAssertEqual(deepSeek.name, "DeepSeek")
+        XCTAssertEqual(deepSeek.baseURL, "https://api.deepseek.com/chat/completions")
+        XCTAssertEqual(deepSeek.model, "deepseek-flash")
+        XCTAssertFalse(deepSeek.isEnabled)
+
+        let gemini = store.makeProfile(preset: .gemini, existingProfiles: [openAI, deepSeek])
+        XCTAssertEqual(gemini.name, "Gemini")
+        XCTAssertEqual(gemini.baseURL, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+        XCTAssertEqual(gemini.model, "gemini-helium")
+        XCTAssertFalse(gemini.isEnabled)
+
+        let custom = store.makeProfile(preset: .custom, existingProfiles: [openAI, deepSeek, gemini])
+        XCTAssertEqual(custom.name, "自定义服务")
+        XCTAssertEqual(custom.baseURL, "")
+        XCTAssertEqual(custom.model, "")
+        XCTAssertFalse(custom.isEnabled)
+
+        let secondOpenAI = store.makeProfile(preset: .openAI, existingProfiles: [openAI])
+        XCTAssertEqual(secondOpenAI.name, "OpenAI 2")
+        let thirdOpenAI = store.makeProfile(preset: .openAI, existingProfiles: [openAI, secondOpenAI])
+        XCTAssertEqual(thirdOpenAI.name, "OpenAI 3")
     }
 
     func testProfileScopedSecretAccountNameIsStable() {

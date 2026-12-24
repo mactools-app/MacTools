@@ -4,9 +4,11 @@ import XCTest
 
 @MainActor
 final class OpenAICompatibleConfigurationTests: XCTestCase {
-    func testEndpointNormalizationPreservesProviderPaths() throws {
+    func testEndpointNormalizationPreservesProviderPathsAndPresets() throws {
         let cases = [
-            ("https://api.openai.com", "https://api.openai.com/v1/chat/completions"),
+            (TranslatorServicePreset.openAI.baseURL, "https://api.openai.com/v1/chat/completions"),
+            (TranslatorServicePreset.deepSeek.baseURL, "https://api.deepseek.com/chat/completions"),
+            (TranslatorServicePreset.gemini.baseURL, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
             ("https://gateway.example.com/v1/", "https://gateway.example.com/v1/chat/completions"),
             ("https://gateway.example.com/openai/v1/chat/completions", "https://gateway.example.com/openai/v1/chat/completions"),
             ("https://provider.example.com/api/v4/chat/completions", "https://provider.example.com/api/v4/chat/completions"),
@@ -66,21 +68,5 @@ final class OpenAICompatibleConfigurationTests: XCTestCase {
             XCTAssertEqual(configuration.validationError, .invalidBaseURL, host)
             XCTAssertThrowsError(try configuration.endpointURL(), host)
         }
-    }
-
-    func testSaveTrimsBaseURLAndModelButPreservesPromptTemplate() {
-        let storage = TranslatorInMemoryPluginStorage()
-        let promptTemplate = "  翻译：{{text}}  "
-        let configuration = OpenAICompatibleConfiguration(
-            baseURL: "  https://gateway.example.com/v1/  ",
-            model: "  gpt-test  ",
-            promptTemplate: promptTemplate
-        )
-
-        configuration.save(to: storage)
-
-        XCTAssertEqual(storage.string(forKey: "translator.openai.base-url"), "https://gateway.example.com/v1/")
-        XCTAssertEqual(storage.string(forKey: "translator.openai.model"), "gpt-test")
-        XCTAssertEqual(storage.string(forKey: "translator.openai.prompt-template"), promptTemplate)
     }
 }

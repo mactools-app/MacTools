@@ -3,7 +3,7 @@ import XCTest
 @testable import TranslatorPlugin
 
 final class OpenAICompatibleClientTests: XCTestCase {
-    func testBuildsPrivateHTTPRequestAndParsesSuccessResult() async throws {
+    func testBuildsPrivateHTTPRequestWithoutTemperatureAndParsesSuccessResult() async throws {
         let recorder = RequestRecorder()
         let httpClient = StubTranslatorHTTPClient(
             recorder: recorder,
@@ -47,10 +47,13 @@ final class OpenAICompatibleClientTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-key")
         XCTAssertEqual(request.value(forHTTPHeaderField: "api-key"), "test-key")
 
+        let json = try Self.requestJSON(from: request)
+        XCTAssertNil(json["temperature"])
+        XCTAssertNil(json["reasoning_effort"])
+
         let body = try Self.requestBody(from: request)
         XCTAssertEqual(body.model, "gpt-test")
         XCTAssertEqual(body.stream, false)
-        XCTAssertEqual(body.temperature, 0.2, accuracy: 0.0001)
         XCTAssertEqual(body.messages.count, 1)
         XCTAssertEqual(body.messages.first?.role, "user")
 
@@ -58,6 +61,81 @@ final class OpenAICompatibleClientTests: XCTestCase {
         XCTAssertTrue(prompt.contains("English"))
         XCTAssertTrue(prompt.contains("Simplified Chinese"))
         XCTAssertTrue(prompt.contains("Hello"))
+    }
+
+    func testReasoningEffortIsSentOnlyForExactDeepSeekHostAndPresetURLsMatch() async throws {
+        let cases: [(label: String, baseURL: String, model: String, expectedURL: String, expectsReasoningEffort: Bool)] = [
+            (
+                "OpenAI preset",
+                TranslatorServicePreset.openAI.baseURL,
+                TranslatorServicePreset.openAI.model,
+                "https://api.openai.com/v1/chat/completions",
+                false
+            ),
+            (
+                "DeepSeek preset",
+                TranslatorServicePreset.deepSeek.baseURL,
+                TranslatorServicePreset.deepSeek.model,
+                "https://api.deepseek.com/chat/completions",
+                true
+            ),
+            (
+                "DeepSeek uppercase host",
+                "https://API.DEEPSEEK.COM/chat/completions",
+                "deepseek-flash",
+                "https://API.DEEPSEEK.COM/chat/completions",
+                true
+            ),
+            (
+                "DeepSeek subdomain excluded",
+                "https://proxy.api.deepseek.com/chat/completions",
+                "deepseek-flash",
+                "https://proxy.api.deepseek.com/chat/completions",
+                false
+            ),
+            (
+                "Gemini preset",
+                TranslatorServicePreset.gemini.baseURL,
+                TranslatorServicePreset.gemini.model,
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                false
+            ),
+        ]
+
+        for entry in cases {
+            let recorder = RequestRecorder()
+            let client = OpenAICompatibleClient(
+                httpClient: StubTranslatorHTTPClient(
+                    recorder: recorder,
+                    result: .success((
+                        Self.responsePayload(content: "你好"),
+                        Self.httpResponse(statusCode: 200)
+                    ))
+                )
+            )
+            let configuration = OpenAICompatibleConfiguration(
+                baseURL: entry.baseURL,
+                model: entry.model
+            )
+
+            _ = try await client.translate(
+                text: "Hello",
+                languageSelection: TranslatorLanguageSelection(source: .english, target: .simplifiedChinese),
+                configuration: configuration,
+                apiKey: "test-key"
+            )
+
+            let recordedRequests = await recorder.requests
+            let request = try XCTUnwrap(recordedRequests.first, entry.label)
+            XCTAssertEqual(request.url?.absoluteString, entry.expectedURL, entry.label)
+            let json = try Self.requestJSON(from: request)
+            XCTAssertNil(json["temperature"], entry.label)
+            if entry.expectsReasoningEffort {
+                XCTAssertEqual(json["reasoning_effort"] as? String, "none", entry.label)
+            } else {
+                XCTAssertNil(json["reasoning_effort"], entry.label)
+            }
+        }
     }
 
     func testModelIsTrimmedInRequest() async throws {
@@ -106,48 +184,26 @@ final class OpenAICompatibleClientTests: XCTestCase {
         XCTAssertEqual(result.text, "Hola")
     }
 
-    func testHTTP500MapsToRequestFailure() async {
-        await assertTranslateError(
-            result: .success((Data("{}".utf8), Self.httpResponse(statusCode: 500))),
-            expectedDescription: "请求失败，请稍后重试"
-        )
-    }
+    func testErrorMappingsDistinguishTimeoutUnauthorizedAndFailures() async {
+        let cases: [(String, Result<(Data, HTTPURLResponse), Error>, OpenAICompatibleClientError)] = [
+            ("HTTP 500", .success((Data("{}".utf8), Self.httpResponse(statusCode: 500))), .requestFailed),
+            ("HTTP 401", .success((Data("{}".utf8), Self.httpResponse(statusCode: 401))), .unauthorized),
+            ("HTTP 403", .success((Data("{}".utf8), Self.httpResponse(statusCode: 403))), .unauthorized),
+            ("HTTP 408", .success((Data("{}".utf8), Self.httpResponse(statusCode: 408))), .timedOut),
+            ("HTTP 504", .success((Data("{}".utf8), Self.httpResponse(statusCode: 504))), .timedOut),
+            ("Empty content", .success((Self.responsePayload(content: " \n\t "), Self.httpResponse(statusCode: 200))), .emptyResponse),
+            ("Malformed payload", .success((Data(#"{"choices":[]}"#.utf8), Self.httpResponse(statusCode: 200))), .parseFailed),
+            ("Transport timeout", .failure(URLError(.timedOut)), .timedOut),
+            ("Generic transport failure", .failure(URLError(.cannotConnectToHost)), .requestFailed),
+        ]
 
-    func testHTTP401MapsToUnauthorized() async {
-        await assertTranslateError(
-            result: .success((Data("{}".utf8), Self.httpResponse(statusCode: 401))),
-            expectedDescription: "API Key 无效或无权限"
-        )
-    }
+        for (label, result, expectedError) in cases {
+            await assertTranslateError(result: result, expectedError: expectedError, label: label)
+        }
 
-    func testHTTP403MapsToUnauthorized() async {
-        await assertTranslateError(
-            result: .success((Data("{}".utf8), Self.httpResponse(statusCode: 403))),
-            expectedDescription: "API Key 无效或无权限"
-        )
-    }
-
-    func testEmptyResponseContentMapsToEmptyResponse() async {
-        await assertTranslateError(
-            result: .success((
-                Self.responsePayload(content: " \n\t "),
-                Self.httpResponse(statusCode: 200)
-            )),
-            expectedDescription: "响应为空"
-        )
-    }
-
-    func testMalformedPayloadMapsToParseFailure() async {
-        await assertTranslateError(
-            result: .success((Data(#"{"choices":[]}"#.utf8), Self.httpResponse(statusCode: 200))),
-            expectedDescription: "无法解析翻译结果"
-        )
-    }
-
-    func testTransportErrorMapsToRequestFailure() async {
-        await assertTranslateError(
-            result: .failure(URLError(.timedOut)),
-            expectedDescription: "请求失败，请稍后重试"
+        XCTAssertNotEqual(
+            OpenAICompatibleClientError.timedOut.errorDescription(),
+            OpenAICompatibleClientError.requestFailed.errorDescription()
         )
     }
 
@@ -181,9 +237,15 @@ final class OpenAICompatibleClientTests: XCTestCase {
         return try JSONDecoder().decode(RequestBody.self, from: data)
     }
 
+    private static func requestJSON(from request: URLRequest) throws -> [String: Any] {
+        let data = try XCTUnwrap(request.httpBody)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
     private func assertTranslateError(
         result: Result<(Data, HTTPURLResponse), Error>,
-        expectedDescription: String,
+        expectedError: OpenAICompatibleClientError,
+        label: String,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
@@ -201,9 +263,9 @@ final class OpenAICompatibleClientTests: XCTestCase {
                 configuration: OpenAICompatibleConfiguration(),
                 apiKey: "test-key"
             )
-            XCTFail("Expected translate to throw", file: file, line: line)
+            XCTFail("Expected translate to throw for \(label)", file: file, line: line)
         } catch {
-            XCTAssertEqual(error.localizedDescription, expectedDescription, file: file, line: line)
+            XCTAssertEqual(error as? OpenAICompatibleClientError, expectedError, label, file: file, line: line)
         }
     }
 }
@@ -238,6 +300,5 @@ private struct RequestBody: Decodable {
 
     let model: String
     let messages: [Message]
-    let temperature: Double
     let stream: Bool
 }

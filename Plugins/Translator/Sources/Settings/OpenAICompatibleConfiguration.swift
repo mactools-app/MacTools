@@ -3,8 +3,6 @@ import Foundation
 import MacToolsPluginKit
 
 struct OpenAICompatibleConfiguration: Equatable, Sendable {
-    static let defaultBaseURL = "https://api.openai.com"
-    static let defaultModel = "gpt-5.4-mini"
     static var defaultPromptTemplate: String {
         defaultPromptTemplate()
     }
@@ -31,26 +29,13 @@ struct OpenAICompatibleConfiguration: Equatable, Sendable {
     }
 
     init(
-        baseURL: String = Self.defaultBaseURL,
-        model: String = Self.defaultModel,
+        baseURL: String = TranslatorServicePreset.openAI.baseURL,
+        model: String = TranslatorServicePreset.openAI.model,
         promptTemplate: String = Self.defaultPromptTemplate
     ) {
         self.baseURL = baseURL
         self.model = model
         self.promptTemplate = promptTemplate
-    }
-
-    @MainActor
-    init(
-        storage: PluginStorage,
-        localization: PluginLocalization = PluginLocalization(bundle: .main)
-    ) {
-        self.init(
-            baseURL: storage.string(forKey: TranslatorConstants.StorageKey.openAIBaseURL) ?? Self.defaultBaseURL,
-            model: storage.string(forKey: TranslatorConstants.StorageKey.openAIModel) ?? Self.defaultModel,
-            promptTemplate: storage.string(forKey: TranslatorConstants.StorageKey.openAIPromptTemplate)
-                ?? Self.defaultPromptTemplate(localization: localization)
-        )
     }
 
     var validationError: OpenAICompatibleConfigurationError? {
@@ -75,13 +60,6 @@ struct OpenAICompatibleConfiguration: Equatable, Sendable {
         }
 
         return nil
-    }
-
-    @MainActor
-    func save(to storage: PluginStorage) {
-        storage.set(normalizedBaseURL, forKey: TranslatorConstants.StorageKey.openAIBaseURL)
-        storage.set(normalizedModel, forKey: TranslatorConstants.StorageKey.openAIModel)
-        storage.set(promptTemplate, forKey: TranslatorConstants.StorageKey.openAIPromptTemplate)
     }
 
     func endpointURL() throws -> URL {

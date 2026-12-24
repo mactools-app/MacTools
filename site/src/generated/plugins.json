@@ -25115,51 +25115,51 @@
       "localizedMetadata": {
         "ar": {
           "displayName": "المترجم",
-          "summary": "ترجم النص المحدد أو مناطق لقطة الشاشة باستخدام اختصارات."
+          "summary": "ترجمة النص المحدد أو الملتقط أو المكتوب مع مقارنة المحركات واستخراج النص محليًا"
         },
         "de": {
           "displayName": "Übersetzer",
-          "summary": "Ausgewählten Text oder Screenshot-Bereiche per Kurzbefehl übersetzen."
+          "summary": "Übersetzt markierten, aufgenommenen oder getippten Text mit Engine-Vergleich und lokalem OCR"
         },
         "en": {
           "displayName": "Translator",
-          "summary": "Translate selected text or screenshot regions with shortcuts."
+          "summary": "Translate selected, screenshot, or typed text with multi-engine comparison and local OCR"
         },
         "es": {
           "displayName": "Traductor",
-          "summary": "Traduce texto seleccionado o regiones de captura con atajos."
+          "summary": "Traduce texto seleccionado, capturado o escrito con comparación de motores y OCR local"
         },
         "fr": {
           "displayName": "Traducteur",
-          "summary": "Traduit le texte sélectionné ou des zones de capture d’écran avec des raccourcis."
+          "summary": "Traduit le texte sélectionné, capturé ou saisi avec comparaison de moteurs et OCR local"
         },
         "ja": {
           "displayName": "翻訳",
-          "summary": "選択したテキストやスクリーンショット範囲をショートカットで翻訳します。"
+          "summary": "選択・スクリーンショット・入力テキストの翻訳、複数エンジン比較、ローカル文字抽出に対応"
         },
         "ko": {
           "displayName": "번역",
-          "summary": "선택한 텍스트나 스크린샷 영역을 단축키로 번역합니다."
+          "summary": "선택·스크린샷·입력 텍스트 번역, 다중 엔진 비교 및 로컬 텍스트 추출 지원"
         },
         "pt": {
           "displayName": "Tradutor",
-          "summary": "Traduz texto selecionado ou regiões de captura de tela com atalhos."
+          "summary": "Traduz texto selecionado, capturado ou digitado com comparação de motores e OCR local"
         },
         "ru": {
           "displayName": "Переводчик",
-          "summary": "Перевод выбранного текста или области снимка экрана по горячим клавишам."
+          "summary": "Перевод выделенного, введённого и экранного текста, сравнение сервисов и локальный OCR"
         },
         "tr": {
           "displayName": "Çevirmen",
-          "summary": "Seçili metni veya ekran görüntüsü bölgelerini kısayollarla çevirin."
+          "summary": "Seçili, ekran görüntüsü ve yazılan metni çoklu motor karşılaştırması ve yerel OCR ile çevirir"
         },
         "zh-Hans": {
           "displayName": "翻译",
-          "summary": "划词与截图快捷键翻译"
+          "summary": "划词、截图与输入翻译，支持多引擎对比和本机文字提取"
         },
         "zh-Hant": {
           "displayName": "翻譯",
-          "summary": "透過快速鍵翻譯選取文字或截圖區域。"
+          "summary": "選取、截圖與輸入翻譯，支援多引擎對比與本機文字擷取"
         }
       },
       "openInMacToolsURL": "mactools://app/settings/plugins/marketplace/translator",
@@ -25281,6 +25281,115 @@
                     "tr": "Ekran Görüntüsünü Çevir",
                     "zh-Hans": "截图翻译",
                     "zh-Hant": "截圖翻譯"
+                  }
+                },
+                {
+                  "automaticEligible": false,
+                  "description": {
+                    "ar": "افتح لوحة الترجمة واكتب النص أو الصقه للترجمة.",
+                    "de": "Übersetzungsfenster öffnen und Text zum Übersetzen eingeben oder einfügen.",
+                    "en": "Open the translator panel and type or paste text to translate.",
+                    "es": "Abre el panel de traducción y escribe o pega texto para traducir.",
+                    "fr": "Ouvrez le panneau de traduction et saisissez ou collez du texte à traduire.",
+                    "ja": "翻訳パネルを開き、翻訳するテキストを入力またはペーストします。",
+                    "ko": "번역 패널을 열고 번역할 텍스트를 입력하거나 붙여넣습니다.",
+                    "pt": "Abra o painel de tradução e digite ou cole o texto para traduzir.",
+                    "ru": "Откройте панель перевода и введите или вставьте текст для перевода.",
+                    "tr": "Çeviri panelini açın ve çevrilecek metni yazın veya yapıştırın.",
+                    "zh-Hans": "打开翻译面板并输入或粘贴要翻译的文本。",
+                    "zh-Hant": "開啟翻譯面板並輸入或貼上要翻譯的文字。"
+                  },
+                  "externalInvocation": "allowed",
+                  "id": "input-translation",
+                  "keywords": [
+                    "翻译",
+                    "输入翻译",
+                    "translator",
+                    "input",
+                    "translation"
+                  ],
+                  "parameters": [],
+                  "permissionIDs": [],
+                  "risk": "safe",
+                  "surfaces": [
+                    "unified-search",
+                    "global-shortcut",
+                    "run-link",
+                    "workflow",
+                    "action-grid",
+                    "trackpad-gesture",
+                    "manual"
+                  ],
+                  "systemImage": "character.cursor.ibeam",
+                  "title": {
+                    "ar": "ترجمة الإدخال",
+                    "de": "Eingabe übersetzen",
+                    "en": "Translate Input",
+                    "es": "Traducir entrada",
+                    "fr": "Traduire la saisie",
+                    "ja": "入力翻訳",
+                    "ko": "입력 번역",
+                    "pt": "Traduzir entrada",
+                    "ru": "Перевод ввода",
+                    "tr": "Giriş Çevirisi",
+                    "zh-Hans": "输入翻译",
+                    "zh-Hant": "輸入翻譯"
+                  }
+                },
+                {
+                  "automaticEligible": false,
+                  "description": {
+                    "ar": "حدد منطقة من الشاشة وتعرّف على النص محليًا دون إرسال طلب ترجمة.",
+                    "de": "Einen Bildschirmbereich auswählen und Text lokal erkennen, ohne eine Übersetzungsanfrage zu senden.",
+                    "en": "Select a screen region and recognize text locally without sending a translation request.",
+                    "es": "Selecciona una región de la pantalla y reconoce texto localmente sin enviar una solicitud de traducción.",
+                    "fr": "Sélectionnez une zone de l’écran et reconnaissez le texte localement sans envoyer de requête de traduction.",
+                    "ja": "画面領域を選択し、翻訳リクエストを送信せずにローカルで文字を認識します。",
+                    "ko": "화면 영역을 선택해 번역 요청 없이 로컬에서 텍스트를 인식합니다.",
+                    "pt": "Selecione uma região da tela e reconheça o texto localmente sem enviar uma solicitação de tradução.",
+                    "ru": "Выберите область экрана и распознайте текст локально без отправки запроса на перевод.",
+                    "tr": "Bir ekran bölgesi seçin ve çeviri isteği göndermeden metni yerel olarak tanıyın.",
+                    "zh-Hans": "框选屏幕区域并在本地识别文字，不自动发送翻译请求。",
+                    "zh-Hant": "框選螢幕區域並在本機辨識文字，不自動傳送翻譯請求。"
+                  },
+                  "externalInvocation": "allowed",
+                  "id": "extract-text",
+                  "keywords": [
+                    "翻译",
+                    "提取文字",
+                    "OCR",
+                    "translator",
+                    "extract",
+                    "text"
+                  ],
+                  "parameters": [],
+                  "permissionIDs": [
+                    "screen-recording"
+                  ],
+                  "risk": "safe",
+                  "surfaces": [
+                    "unified-search",
+                    "global-shortcut",
+                    "run-link",
+                    "workflow",
+                    "action-grid",
+                    "trackpad-gesture",
+                    "manual"
+                  ],
+                  "systemImage": "text.viewfinder",
+                  "title": {
+                    "ar": "استخراج النص",
+                    "de": "Text extrahieren",
+                    "en": "Extract Text",
+                    "es": "Extraer texto",
+                    "fr": "Extraire le texte",
+                    "ja": "文字を抽出",
+                    "ko": "텍스트 추출",
+                    "pt": "Extrair texto",
+                    "ru": "Извлечь текст",
+                    "tr": "Metin Çıkar",
+                    "zh-Hans": "提取文字",
+                    "zh-Hant": "擷取文字"
                   }
                 }
               ]
@@ -25411,35 +25520,35 @@
             {
               "id": "primary-use",
               "text": {
-                "ar": "ترجم النص المحدد أو مناطق لقطة الشاشة باستخدام اختصارات.",
-                "de": "Ausgewählten Text oder Screenshot-Bereiche per Kurzbefehl übersetzen.",
-                "en": "Translate selected text or screenshot regions with shortcuts.",
-                "es": "Traduce texto seleccionado o regiones de captura con atajos.",
-                "fr": "Traduit le texte sélectionné ou des zones de capture d’écran avec des raccourcis.",
-                "ja": "選択したテキストやスクリーンショット範囲をショートカットで翻訳します。",
-                "ko": "선택한 텍스트나 스크린샷 영역을 단축키로 번역합니다.",
-                "pt": "Traduz texto selecionado ou regiões de captura de tela com atalhos.",
-                "ru": "Перевод выбранного текста или области снимка экрана по горячим клавишам.",
-                "tr": "Seçili metni veya ekran görüntüsü bölgelerini kısayollarla çevirin.",
-                "zh-Hans": "划词与截图快捷键翻译",
-                "zh-Hant": "透過快速鍵翻譯選取文字或截圖區域。"
+                "ar": "ترجمة النص المحدد أو الملتقط أو المكتوب مع مقارنة المحركات واستخراج النص محليًا",
+                "de": "Übersetzt markierten, aufgenommenen oder getippten Text mit Engine-Vergleich und lokalem OCR",
+                "en": "Translate selected, screenshot, or typed text with multi-engine comparison and local OCR",
+                "es": "Traduce texto seleccionado, capturado o escrito con comparación de motores y OCR local",
+                "fr": "Traduit le texte sélectionné, capturé ou saisi avec comparaison de moteurs et OCR local",
+                "ja": "選択・スクリーンショット・入力テキストの翻訳、複数エンジン比較、ローカル文字抽出に対応",
+                "ko": "선택·스크린샷·입력 텍스트 번역, 다중 엔진 비교 및 로컬 텍스트 추출 지원",
+                "pt": "Traduz texto selecionado, capturado ou digitado com comparação de motores e OCR local",
+                "ru": "Перевод выделенного, введённого и экранного текста, сравнение сервисов и локальный OCR",
+                "tr": "Seçili, ekran görüntüsü ve yazılan metni çoklu motor karşılaştırması ve yerel OCR ile çevirir",
+                "zh-Hans": "划词、截图与输入翻译，支持多引擎对比和本机文字提取",
+                "zh-Hant": "選取、截圖與輸入翻譯，支援多引擎對比與本機文字擷取"
               }
             }
           ],
           "license": "GPL-3.0-only",
           "longDescription": {
-            "ar": "ترجم النص المحدد أو مناطق لقطة الشاشة باستخدام اختصارات.",
-            "de": "Ausgewählten Text oder Screenshot-Bereiche per Kurzbefehl übersetzen.",
-            "en": "Translate selected text or screenshot regions with shortcuts.",
-            "es": "Traduce texto seleccionado o regiones de captura con atajos.",
-            "fr": "Traduit le texte sélectionné ou des zones de capture d’écran avec des raccourcis.",
-            "ja": "選択したテキストやスクリーンショット範囲をショートカットで翻訳します。",
-            "ko": "선택한 텍스트나 스크린샷 영역을 단축키로 번역합니다.",
-            "pt": "Traduz texto selecionado ou regiões de captura de tela com atalhos.",
-            "ru": "Перевод выбранного текста или области снимка экрана по горячим клавишам.",
-            "tr": "Seçili metni veya ekran görüntüsü bölgelerini kısayollarla çevirin.",
-            "zh-Hans": "划词与截图快捷键翻译",
-            "zh-Hant": "透過快速鍵翻譯選取文字或截圖區域。"
+            "ar": "ترجمة النص المحدد أو الملتقط أو المكتوب مع مقارنة المحركات واستخراج النص محليًا",
+            "de": "Übersetzt markierten, aufgenommenen oder getippten Text mit Engine-Vergleich und lokalem OCR",
+            "en": "Translate selected, screenshot, or typed text with multi-engine comparison and local OCR",
+            "es": "Traduce texto seleccionado, capturado o escrito con comparación de motores y OCR local",
+            "fr": "Traduit le texte sélectionné, capturé ou saisi avec comparaison de moteurs et OCR local",
+            "ja": "選択・スクリーンショット・入力テキストの翻訳、複数エンジン比較、ローカル文字抽出に対応",
+            "ko": "선택·스크린샷·입력 텍스트 번역, 다중 엔진 비교 및 로컬 텍스트 추출 지원",
+            "pt": "Traduz texto selecionado, capturado ou digitado com comparação de motores e OCR local",
+            "ru": "Перевод выделенного, введённого и экранного текста, сравнение сервисов и локальный OCR",
+            "tr": "Seçili, ekran görüntüsü ve yazılan metni çoklu motor karşılaştırması ve yerel OCR ile çevirir",
+            "zh-Hans": "划词、截图与输入翻译，支持多引擎对比和本机文字提取",
+            "zh-Hant": "選取、截圖與輸入翻譯，支援多引擎對比與本機文字擷取"
           },
           "publisher": "MacTools",
           "screenshots": [],
@@ -25458,7 +25567,9 @@
           ],
           "diagnosticExportsContainUserData": false,
           "networkDomains": [
-            "api.openai.com"
+            "api.openai.com",
+            "api.deepseek.com",
+            "generativelanguage.googleapis.com"
           ],
           "networkUse": "required",
           "processesSensitiveUserContent": true,
@@ -25530,7 +25641,7 @@
       "releaseChannel": null,
       "releaseNotesURL": null,
       "route": "/plugins/translator/",
-      "summary": "划词与截图快捷键翻译",
+      "summary": "划词、截图与输入翻译，支持多引擎对比和本机文字提取",
       "version": "1.2.1"
     },
     {

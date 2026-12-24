@@ -1,43 +1,22 @@
 import Foundation
 import MacToolsPluginKit
 
-enum TranslatorQuerySource: Equatable, Sendable {
-    case selectedText
-    case screenshot
-
-    var sourceTitle: String {
-        switch self {
-        case .selectedText:
-            return "selectedText"
-        case .screenshot:
-            return "screenshot"
-        }
-    }
+enum TranslatorPanelMode: Equatable, Sendable {
+    case translation
+    case extraction
 }
 
-enum TranslatorCaptureStage: Equatable, Sendable {
-    case selectedText
-    case screenshotRegion
-    case ocr
-
-    var placeholderKey: String {
-        switch self {
-        case .selectedText:
-            return "panel.sourcePlaceholder.capturing"
-        case .screenshotRegion:
-            return "panel.sourcePlaceholder.screenshotRegion"
-        case .ocr:
-            return "panel.sourcePlaceholder.ocr"
-        }
-    }
+enum TranslatorPanelActivity: Equatable, Sendable {
+    case ready        // source is editable
+    case capturing    // selection or region capture; the panel is not on screen
+    case recognizing  // local OCR is running
 }
 
-enum TranslatorPanelPhase: Equatable, Sendable {
-    case idle
-    case capturing
-    case translating
-    case success
-    case error(TranslatorPanelError)
+enum TranslatorPanelRecovery: Equatable, Sendable {
+    case openPluginSettings
+    case openAccessibilitySettings
+    case openScreenRecordingSettings
+    case recaptureRegion
 }
 
 enum TranslatorPanelError: Equatable, Sendable {
@@ -62,7 +41,7 @@ enum TranslatorPanelError: Equatable, Sendable {
         case .missingOCRText:
             return localization.string("panelError.missingOCRText", defaultValue: "截图中没有识别到文字")
         case .missingConfiguration:
-            return localization.string("panelError.missingConfiguration", defaultValue: "请先配置 OpenAI")
+            return localization.string("panelError.missingProvider", defaultValue: "请先启用翻译服务")
         case .permissionRequired:
             return localization.string("panelError.permissionRequired", defaultValue: "需要辅助功能授权")
         case .screenRecordingPermissionRequired:
@@ -79,41 +58,14 @@ enum TranslatorPanelError: Equatable, Sendable {
     }
 }
 
-struct TranslatorPanelSnapshot: Equatable, Sendable {
-    var phase: TranslatorPanelPhase
-    var sourceText: String?
-    var languageSelection: TranslatorLanguageSelection?
-    var translation: TranslationResult?
-    var providerResults: [TranslatorProviderResult] = []
-    var errorMessage: String?
-    var querySource: TranslatorQuerySource? = nil
-    var captureStage: TranslatorCaptureStage? = nil
-
-    static let idle = TranslatorPanelSnapshot(
-        phase: .idle,
-        sourceText: nil,
-        languageSelection: nil,
-        translation: nil,
-        providerResults: [],
-        errorMessage: nil,
-        querySource: nil,
-        captureStage: nil
-    )
-}
-
-enum TranslatorPanelAction: Equatable, Sendable {
-    case retry
-    case close
-    case copySource
-    case copyTranslation
-    case copyProviderTranslation(String)
-    case speakSource
-    case speakTranslation
-    case openSettings
+struct TranslatorPanelNotice: Equatable, Sendable {
+    var error: TranslatorPanelError
+    var message: String              // localized
+    var recovery: TranslatorPanelRecovery?
 }
 
 enum TranslatorProviderResultPhase: Equatable, Sendable {
-    case waiting
+    case idle
     case translating
     case success
     case error
@@ -129,6 +81,102 @@ struct TranslatorProviderResult: Equatable, Identifiable, Sendable {
     var text: String? {
         translation?.text
     }
+}
+
+struct TranslatorEngineOption: Equatable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var isSelected: Bool
+    var isConfigured: Bool
+}
+
+struct TranslatorPanelSnapshot: Equatable, Sendable {
+    var mode: TranslatorPanelMode
+    var activity: TranslatorPanelActivity
+    var sourceText: String
+    var sourceRevision: Int          // see "Source editing"
+    var sourceLanguage: TranslatorLanguage?
+    var targetLanguage: TranslatorLanguage
+    var results: [TranslatorProviderResult]      // enabled engines, configured order; empty in extraction mode
+    var notice: TranslatorPanelNotice?
+    var engineOptions: [TranslatorEngineOption]? // non-nil while the engine checklist is open
+    var engineSelectionError: String?
+    var isPinned: Bool
+
+    var canSwap: Bool {
+        results.contains {
+            $0.phase == .success
+                && $0.translation?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        }
+    }
+
+    var canSubmit: Bool {
+        activity == .ready && !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var isTranslating: Bool {
+        results.contains { $0.phase == .translating }
+    }
+
+    static let idle = TranslatorPanelSnapshot(
+        mode: .translation,
+        activity: .ready,
+        sourceText: "",
+        sourceRevision: 0,
+        sourceLanguage: nil,
+        targetLanguage: .simplifiedChinese,
+        results: [],
+        notice: nil,
+        engineOptions: nil,
+        engineSelectionError: nil,
+        isPinned: false
+    )
+}
+
+enum TranslatorPanelAction: Equatable, Sendable {
+    case sourceChanged(String)
+    case submit                       // Translate, Retranslate All, and Translate in extraction mode
+    case retryProvider(String)
+    case swap
+    case selectTarget(TranslatorLanguage)
+    case copySource
+    case copyProviderTranslation(String)
+    case speakSource
+    case speakProviderTranslation(String)
+    case togglePin
+    case openEngineSelection
+    case cancelEngineSelection
+    case applyEngineSelection(ids: Set<String>, translate: Bool)
+    case recover(TranslatorPanelRecovery)
+    case openSettings
+    case close
+}
+
+enum TranslatorPanelPlacement: Equatable, Sendable {
+    case standard
+    case nearPointer(CGPoint)
+    case preserveCurrent
+}
+
+@MainActor
+protocol TranslatorPanelControlling: AnyObject {
+    var onAction: ((TranslatorPanelAction) -> Void)? { get set }
+    var isVisible: Bool { get }
+    func show(snapshot: TranslatorPanelSnapshot, focusSource: Bool, placement: TranslatorPanelPlacement)
+    func update(snapshot: TranslatorPanelSnapshot)   // never orders the window or takes focus
+    func close()
+}
+
+extension TranslatorPanelControlling {
+    func show(snapshot: TranslatorPanelSnapshot, focusSource: Bool) {
+        show(snapshot: snapshot, focusSource: focusSource, placement: .standard)
+    }
+}
+
+@MainActor
+protocol TranslatorEngineSelecting: AnyObject {
+    func engineOptions() -> [TranslatorEngineOption]
+    func applyEngineSelection(ids: Set<String>) -> String?   // localized error, nil on success
 }
 
 struct ResolvedTranslationProvider: Sendable {
@@ -157,67 +205,5 @@ struct ResolvedTranslationProvider: Sendable {
         self.title = title
         self.provider = nil
         self.errorMessage = errorMessage
-    }
-}
-
-enum TranslatorProviderBuildResult {
-    case provider(any TranslationProviding)
-    case providers([ResolvedTranslationProvider])
-    case missing(message: String)
-
-    var resolvedProviders: [ResolvedTranslationProvider]? {
-        resolvedProviders()
-    }
-
-    func resolvedProviders(
-        localization: PluginLocalization = PluginLocalization(bundle: .main)
-    ) -> [ResolvedTranslationProvider]? {
-        switch self {
-        case let .provider(provider):
-            return [
-                ResolvedTranslationProvider(
-                    id: "default",
-                    title: localization.string("openAIClient.providerTitle", defaultValue: "OpenAI 翻译"),
-                    provider: provider
-                ),
-            ]
-        case let .providers(providers):
-            return providers
-        case .missing:
-            return nil
-        }
-    }
-
-    var waitingProviderResults: [TranslatorProviderResult] {
-        waitingProviderResults()
-    }
-
-    func waitingProviderResults(
-        localization: PluginLocalization = PluginLocalization(bundle: .main)
-    ) -> [TranslatorProviderResult] {
-        switch self {
-        case .provider:
-            return [
-                TranslatorProviderResult(
-                    id: "default",
-                    providerTitle: localization.string("openAIClient.providerTitle", defaultValue: "OpenAI 翻译"),
-                    phase: .waiting,
-                    translation: nil,
-                    errorMessage: nil
-                ),
-            ]
-        case let .providers(providers):
-            return providers.map {
-                TranslatorProviderResult(
-                    id: $0.id,
-                    providerTitle: $0.title,
-                    phase: .waiting,
-                    translation: nil,
-                    errorMessage: $0.errorMessage
-                )
-            }
-        case .missing:
-            return []
-        }
     }
 }

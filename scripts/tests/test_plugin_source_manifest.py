@@ -268,7 +268,14 @@ class PluginSourceManifestTests(unittest.TestCase):
         translator = json.loads(
             (PLUGINS_ROOT / "Translator" / "plugin.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(translator["privacy"]["networkDomains"], ["api.openai.com"])
+        self.assertEqual(
+            translator["privacy"]["networkDomains"],
+            [
+                "api.openai.com",
+                "api.deepseek.com",
+                "generativelanguage.googleapis.com",
+            ],
+        )
         translator_actions = {
             action["id"]: action["permissionIDs"]
             for action in translator["actions"]["providers"][0]["staticActions"]
@@ -278,6 +285,8 @@ class PluginSourceManifestTests(unittest.TestCase):
             {
                 "select-translation": ["accessibility", "automation"],
                 "screenshot-translation": ["screen-recording"],
+                "input-translation": [],
+                "extract-text": ["screen-recording"],
             },
         )
 
