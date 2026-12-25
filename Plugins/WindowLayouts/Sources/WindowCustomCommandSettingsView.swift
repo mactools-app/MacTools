@@ -119,6 +119,10 @@ struct WindowCustomCommandSettingsView: View {
             divider
             runLinkRow
         }
+        .pluginSettingsSearchAnchor(
+            pluginID: plugin.metadata.id,
+            entryID: WindowLayoutsSettingsSearchEntryID.customCommand(commandID)
+        )
         .onChange(of: plugin.customCommandSettingsRevision) { _, _ in
             synchronizeDraftIfNeeded()
         }
@@ -391,19 +395,7 @@ struct WindowCustomCommandSettingsView: View {
     }
 
     private var previewSummary: String {
-        "\(dimensionSummary(draft.width)) × \(dimensionSummary(draft.height)) · "
-            + plugin.anchorTitle(draft.anchor)
-    }
-
-    private func dimensionSummary(_ dimension: WindowLayoutDimension) -> String {
-        switch dimension {
-        case .current:
-            plugin.localizedKey("settings.dimension.current", "保持当前")
-        case let .fraction(value):
-            "\(Int((value * 100).rounded()))%"
-        case let .points(value):
-            "\(Int(value.rounded())) pt"
-        }
+        plugin.customCommandSummary(draft)
     }
 
     private func dimensionModeTitle(_ axis: DimensionAxis) -> String {

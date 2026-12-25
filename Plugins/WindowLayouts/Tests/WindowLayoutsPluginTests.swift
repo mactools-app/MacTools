@@ -471,6 +471,105 @@ final class WindowLayoutsPluginTests: XCTestCase {
         XCTAssertEqual(failureResult, .failed(message: "窗口无法进一步调整大小。"))
     }
 
+    func testSettingsSearchEntriesCoverCustomSectionsWithoutDuplicatingDeclarativeRows() throws {
+        let plugin = makePlugin()
+        let searchProvider: any PluginSettingsSearchProviding = plugin
+        let entries = searchProvider.settingsSearchEntries
+        let entryIDs = entries.map(\.id)
+
+        XCTAssertEqual(Set(entryIDs).count, entryIDs.count)
+        XCTAssertEqual(
+            entryIDs,
+            [
+                WindowLayoutsSettingsSearchEntryID.modifierDragEnabled,
+                WindowLayoutsSettingsSearchEntryID.modifierDragModifiers,
+                WindowLayoutsSettingsSearchEntryID.modifierDragShowsIndicator,
+                WindowLayoutsSettingsSearchEntryID.shortcutPresets,
+                WindowLayoutsSettingsSearchEntryID.shortcuts,
+            ]
+        )
+        for entry in entries {
+            XCTAssertFalse(entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(entry.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(entry.systemImage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+
+        guard case let .form(sections) = try XCTUnwrap(plugin.settingsPage).body else {
+            return XCTFail("Expected a form settings page")
+        }
+        let declarativeRowIDs = Set(sections.flatMap { section -> [String] in
+            guard case let .rows(rows) = section.content else { return [] }
+            return rows.map(\.id)
+        })
+        XCTAssertTrue(declarativeRowIDs.isDisjoint(with: Set(entryIDs)))
+
+        let behaviorSection = try XCTUnwrap(sections.first { $0.id == "behavior" })
+        guard case let .rows(behaviorRows) = behaviorSection.content else {
+            return XCTFail("Expected declarative rows in behavior section")
+        }
+        XCTAssertTrue(behaviorRows.allSatisfy { !$0.keywords.isEmpty })
+        XCTAssertEqual(
+            behaviorRows.first { $0.id == "respects-stage-manager" }?.keywords.contains("Stage Manager"),
+            true
+        )
+    }
+
+    func testSettingsSearchEntriesTrackCustomCommandLifecycle() throws {
+        let plugin = makePlugin()
+        plugin.performActionShortcutReplacementTransaction = { _, _, commit in commit() }
+
+        XCTAssertFalse(plugin.settingsSearchEntries.contains { $0.id.hasPrefix("custom.") })
+
+        plugin.handleSettingsAction(.invoke(controlID: "add-custom"))
+        let createdDefinition = try XCTUnwrap(plugin.actionDefinitions.first {
+            $0.key.actionID.hasPrefix("custom.")
+        })
+        let commandID = try XCTUnwrap(UUID(uuidString: String(
+            createdDefinition.key.actionID.dropFirst("custom.".count)
+        )))
+        let expectedEntryID = WindowLayoutsSettingsSearchEntryID.customCommand(commandID)
+
+        let initialEntry = try XCTUnwrap(plugin.settingsSearchEntries.first {
+            $0.id == expectedEntryID
+        })
+        let storedCommand = try XCTUnwrap(plugin.customCommand(id: commandID))
+        XCTAssertEqual(initialEntry.title, storedCommand.name)
+        XCTAssertEqual(initialEntry.description, plugin.customCommandSummary(storedCommand))
+
+        guard case let .form(sections) = try XCTUnwrap(plugin.settingsPage).body else {
+            return XCTFail("Expected a form settings page")
+        }
+        XCTAssertTrue(sections.contains { $0.id == expectedEntryID })
+
+        var updated = storedCommand
+        updated.name = "Focus Editor"
+        updated.width = .points(1_200)
+        updated.height = .current
+        updated.anchor = .topRight
+        XCTAssertTrue(plugin.updateCustomCommand(updated))
+
+        let updatedEntry = try XCTUnwrap(plugin.settingsSearchEntries.first {
+            $0.id == expectedEntryID
+        })
+        XCTAssertEqual(updatedEntry.title, "Focus Editor")
+        XCTAssertEqual(updatedEntry.description, plugin.customCommandSummary(updated))
+        XCTAssertTrue(updatedEntry.keywords.contains(plugin.anchorTitle(.topRight)))
+
+        plugin.duplicateCustomCommand(commandID)
+        let customEntriesAfterDuplicate = plugin.settingsSearchEntries.filter {
+            $0.id.hasPrefix("custom.")
+        }
+        XCTAssertEqual(customEntriesAfterDuplicate.count, 2)
+        XCTAssertEqual(Set(customEntriesAfterDuplicate.map(\.id)).count, 2)
+
+        XCTAssertTrue(plugin.deleteCustomCommand(commandID))
+        XCTAssertFalse(plugin.settingsSearchEntries.contains { $0.id == expectedEntryID })
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.filter { $0.id.hasPrefix("custom.") }.count,
+            1
+        )
+    }
+
     private func makePlugin(
         executor: MockWindowLayoutExecutor? = nil,
         storage: PluginStorage? = nil,
