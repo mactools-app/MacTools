@@ -89,4 +89,71 @@ final class RecordingZoomTests: XCTestCase {
         }
         XCTAssertEqual(plan.crop(at: 3.6), full, "A same-time release must not leave the button held")
     }
+
+    func testUnsortedEventsMatchSortedPlanAndPreserveSameTimestampOrder() {
+        let sortedEvents: [RecordingZoomEvent] = [
+            .init(time: 0.5, kind: .click, point: CGPoint(x: 0.2, y: 0.2)),
+            .init(time: 0.5, kind: .release),
+            .init(time: 1.0, kind: .move, point: CGPoint(x: 0.4, y: 0.3)),
+            .init(time: 2.0, kind: .scroll, point: CGPoint(x: 0.9, y: 0.8)),
+        ]
+        let unsortedEvents: [RecordingZoomEvent] = [
+            sortedEvents[3],
+            sortedEvents[0],
+            sortedEvents[2],
+            sortedEvents[1],
+        ]
+        let sortedPlan = RecordingZoomPlan(events: sortedEvents, duration: 8)
+        let unsortedPlan = RecordingZoomPlan(events: unsortedEvents, duration: 8)
+        XCTAssertEqual(sortedPlan.hasZoom, unsortedPlan.hasZoom)
+        for step in 0...160 {
+            let time = Double(step) * 0.05
+            XCTAssertEqual(unsortedPlan.crop(at: time), sortedPlan.crop(at: time))
+        }
+        XCTAssertEqual(unsortedPlan.crop(at: 5.5), full)
+    }
+
+    func testNonFiniteAndOutOfBoundsDurationsAndSampleTimesAreClampedSafely() {
+        for invalidDuration in [0.0, -5.0, .nan, .infinity, -.infinity] {
+            let plan = RecordingZoomPlan(events: [.init(time: 1, kind: .click, point: center)],
+                                         duration: invalidDuration)
+            XCTAssertFalse(plan.hasZoom)
+            XCTAssertEqual(plan.crop(at: 1), full)
+        }
+
+        let plan = RecordingZoomPlan(events: [
+            .init(time: 1, kind: .click, point: center),
+            .init(time: 1.1, kind: .release),
+        ], duration: 5)
+        for invalidTime in [-2.0, 0.0, .nan, .infinity, -.infinity] {
+            XCTAssertEqual(plan.crop(at: invalidTime), full)
+        }
+        XCTAssertEqual(plan.crop(at: 25), plan.crop(at: 5))
+
+        let extremeDurationPlan = RecordingZoomPlan(events: [
+            .init(time: 1, kind: .click, point: center),
+            .init(time: 1.1, kind: .release),
+        ], duration: .greatestFiniteMagnitude)
+        XCTAssertTrue(extremeDurationPlan.hasZoom)
+        XCTAssertEqual(extremeDurationPlan.crop(at: .greatestFiniteMagnitude), full)
+    }
+
+    func testDenseBurstWithinSingleSmoothingStepStaysInBoundsAndTracksCursor() {
+        var events: [RecordingZoomEvent] = [
+            .init(time: 0.01, kind: .click, point: CGPoint(x: 0.1, y: 0.5)),
+        ]
+        for index in 1...15 {
+            let t = 0.01 + Double(index) * 0.001
+            events.append(.init(time: t, kind: .move,
+                                point: CGPoint(x: min(1, 0.1 + Double(index) * 0.05), y: 0.5)))
+        }
+        let plan = RecordingZoomPlan(events: events, duration: 5)
+        XCTAssertTrue(plan.hasZoom)
+        for step in 0...60 {
+            let crop = plan.crop(at: Double(step) * 0.01)
+            XCTAssertTrue(crop.minX >= 0 && crop.minY >= 0 && crop.maxX <= 1.000001 && crop.maxY <= 1.000001)
+            XCTAssertTrue(crop.width >= 0.625 && crop.width <= 1 && crop.width == crop.height)
+        }
+        XCTAssertTrue(plan.crop(at: 0.45).contains(CGPoint(x: 0.85, y: 0.5)))
+    }
 }
