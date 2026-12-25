@@ -42,6 +42,11 @@ class BuildPathTests(unittest.TestCase):
                      'scripts/audit-localization.py', 'scripts/plugins/generate-preferences-backup-inventory.py',
                      'scripts/icons/generate-local-icon-gallery.py'):
             executable(self.repo / name, 'pass\n')
+        (self.repo / 'scripts/testing').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(
+            REPO / 'scripts/testing/run-script-tests.py',
+            self.repo / 'scripts/testing/run-script-tests.py',
+        )
         (self.repo / 'scripts/tests').mkdir()
         (self.repo / 'scripts/tests/test_fixture.py').write_text(
             'import unittest\nclass FixtureTests(unittest.TestCase):\n    def test_fixture(self):\n        pass\n',
