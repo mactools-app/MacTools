@@ -42,7 +42,11 @@ private struct KeepAwakePluginProvider: PluginProvider {
 
 @MainActor
 final class KeepAwakePlugin:
-    MacToolsPlugin, PluginSettingsSearchProviding, DisplayTopologyRefreshing, PluginActionProviding {
+    MacToolsPlugin,
+    PluginSettingsSearchProviding,
+    DisplayTopologyRefreshing,
+    PluginActionProviding,
+    PluginActionShortcutSettingsProviding {
     var panelItems: [PluginPanelItem] {
         var state = rowState
         state.compactIndicator = rowCompactIndicator
@@ -296,6 +300,19 @@ final class KeepAwakePlugin:
     var permissionRequirements: [PluginPermissionRequirement] { [] }
 
     var shortcutDefinitions: [PluginShortcutDefinition] { [] }
+
+    var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
+        PluginActionShortcutSettingsConfiguration(
+            title: localization.string("settings.shortcuts.title", defaultValue: "快捷键"),
+            systemImage: "command",
+            actionIDs: [
+                ActionID.toggle,
+                ActionID.setEnabled,
+                ActionID.startForDuration,
+            ],
+            placementAfterSectionID: "behavior"
+        )
+    }
 
     var actionDefinitions: [ActionDefinition] {
         [
@@ -1575,6 +1592,81 @@ private enum KeepAwakeRuntimeServiceError: LocalizedError {
 
 /// Formats the scheduled stop moment for Keep Awake subtitles.
 enum KeepAwakeStopScheduleFormatting {
+    private final class FormatterCache: @unchecked Sendable {
+        enum Kind: Hashable {
+            case time
+            case sameYearDate
+            case otherYearDate
+        }
+
+        struct Key: Hashable {
+            let kind: Kind
+            let localeIdentifier: String
+            let hourCycle: Locale.HourCycle
+            let calendarIdentifier: Calendar.Identifier
+            let timeZoneIdentifier: String
+        }
+
+        private static let maxEntries = 64
+        private let lock = NSLock()
+        private var formatters: [Key: DateFormatter] = [:]
+
+        func string(
+            from date: Date,
+            kind: Kind,
+            locale: Locale,
+            timeZone: TimeZone
+        ) -> String {
+            let key = Key(
+                kind: kind,
+                localeIdentifier: locale.identifier,
+                hourCycle: locale.hourCycle,
+                calendarIdentifier: locale.calendar.identifier,
+                timeZoneIdentifier: timeZone.identifier
+            )
+            lock.lock()
+            defer { lock.unlock() }
+            let formatter: DateFormatter
+            if let cached = formatters[key] {
+                formatter = cached
+            } else {
+                if formatters.count >= Self.maxEntries {
+                    formatters.removeAll(keepingCapacity: true)
+                }
+                formatter = Self.makeFormatter(kind: kind, locale: locale, timeZone: timeZone)
+                formatters[key] = formatter
+            }
+            return formatter.string(from: date)
+        }
+
+        private static func makeFormatter(
+            kind: Kind,
+            locale: Locale,
+            timeZone: TimeZone
+        ) -> DateFormatter {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.timeZone = timeZone
+            switch kind {
+            case .time:
+                // Follow the user's locale and preferred 12/24-hour clock while keeping minutes explicit.
+                if let format = DateFormatter.dateFormat(fromTemplate: "jm", options: 0, locale: locale) {
+                    formatter.dateFormat = format
+                } else {
+                    formatter.timeStyle = .short
+                    formatter.dateStyle = .none
+                }
+            case .sameYearDate:
+                formatter.setLocalizedDateFormatFromTemplate("MMMd")
+            case .otherYearDate:
+                formatter.setLocalizedDateFormatFromTemplate("yMMMd")
+            }
+            return formatter
+        }
+    }
+
+    private static let formatterCache = FormatterCache()
+
     static func absoluteStopLabel(
         until endDate: Date,
         referenceDate: Date,
@@ -1617,17 +1709,12 @@ enum KeepAwakeStopScheduleFormatting {
     }
 
     private static func timeString(from date: Date, locale: Locale, timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        // Follow the user's locale and preferred 12/24-hour clock while keeping minutes explicit.
-        if let format = DateFormatter.dateFormat(fromTemplate: "jm", options: 0, locale: locale) {
-            formatter.dateFormat = format
-        } else {
-            formatter.timeStyle = .short
-            formatter.dateStyle = .none
-        }
-        return formatter.string(from: date)
+        formatterCache.string(
+            from: date,
+            kind: .time,
+            locale: locale,
+            timeZone: timeZone
+        )
     }
 
     private static func dateString(
@@ -1637,12 +1724,13 @@ enum KeepAwakeStopScheduleFormatting {
         locale: Locale,
         timeZone: TimeZone
     ) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: referenceDate)
-        formatter.setLocalizedDateFormatFromTemplate(sameYear ? "MMMd" : "yMMMd")
-        return formatter.string(from: date)
+        return formatterCache.string(
+            from: date,
+            kind: sameYear ? .sameYearDate : .otherYearDate,
+            locale: locale,
+            timeZone: timeZone
+        )
     }
 }
 
