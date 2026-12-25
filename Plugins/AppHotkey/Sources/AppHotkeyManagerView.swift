@@ -3,20 +3,201 @@ import SwiftUI
 import UniformTypeIdentifiers
 import MacToolsPluginKit
 
+@MainActor
+final class AppHotkeySettingsSearchFocusController: ObservableObject {
+    @Published private(set) var requestID: UInt = 0
+    private var consumedRequestID: UInt = 0
+
+    func requestFocus() {
+        requestID &+= 1
+    }
+
+    func consumePendingFocusRequest() -> Bool {
+        guard consumedRequestID != requestID else { return false }
+        consumedRequestID = requestID
+        return true
+    }
+
+    func clearPendingFocusRequest() {
+        consumedRequestID = requestID
+    }
+}
+
+enum AppHotkeySearchFilter {
+    static func filter(_ entries: [AppShortcutEntry], query: String) -> [AppShortcutEntry] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return entries }
+        return entries.filter { entry in
+            let candidates: [String] = [
+                entry.displayName,
+                entry.bundleURL?.path(percentEncoded: false),
+            ].compactMap { $0 }
+            return candidates.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+        }
+    }
+}
+
 // MARK: - Manager View
 
 struct AppHotkeyManagerView: View {
+    let pluginID: String
     @ObservedObject var store: AppHotkeyStore
     let localization: PluginLocalization
+    @ObservedObject var searchFocusController: AppHotkeySettingsSearchFocusController
     let onUpdate: () -> Void
 
+    @Environment(\.pluginSettingsSearchTarget) private var activeSearchTarget
+    @State private var searchQuery = ""
+    @State private var isShowingSearchField = false
+    @FocusState private var isSearchFieldFocused: Bool
+
+    private var filteredEntries: [AppShortcutEntry] {
+        AppHotkeySearchFilter.filter(store.entries, query: searchQuery)
+    }
+
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if store.entries.isEmpty {
                 emptyView
             } else {
-                entryList
+                populatedView
             }
+        }
+        .overlay(alignment: .top) {
+            ZStack(alignment: .top) {
+                Color.clear
+                    .frame(height: 44)
+                    .pluginSettingsSearchAnchor(
+                        pluginID: pluginID,
+                        entryID: AppHotkeySettingsSearchEntryID.bindings
+                    )
+                Color.clear
+                    .frame(height: 44)
+                    .pluginSettingsSearchAnchor(
+                        pluginID: pluginID,
+                        entryID: AppHotkeySettingsSearchEntryID.addApp
+                    )
+                Color.clear
+                    .frame(height: 44)
+                    .pluginSettingsSearchAnchor(
+                        pluginID: pluginID,
+                        entryID: AppHotkeySettingsSearchEntryID.launchBehavior
+                    )
+            }
+            .allowsHitTesting(false)
+        }
+        .onAppear {
+            focusSearchIfRequested()
+        }
+        .onChange(of: searchFocusController.requestID) {
+            focusSearchIfRequested()
+        }
+        .onChange(of: activeSearchTarget) { _, target in
+            revealSearchTargetIfNeeded(target)
+        }
+        .onChange(of: store.entries.isEmpty) { _, isEmpty in
+            guard isEmpty else { return }
+            searchQuery = ""
+            isShowingSearchField = false
+            isSearchFieldFocused = false
+            searchFocusController.clearPendingFocusRequest()
+        }
+    }
+
+    private var populatedView: some View {
+        let visibleEntries = filteredEntries
+        return VStack(spacing: 0) {
+            if isShowingSearchField {
+                searchField
+                PluginSettingsListDivider()
+            }
+
+            if visibleEntries.isEmpty {
+                noMatchesView
+            } else {
+                entryList(visibleEntries)
+            }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField(
+                localization.string(
+                    "settings.search.placeholder",
+                    defaultValue: "搜索已配置应用"
+                ),
+                text: $searchQuery
+            )
+            .textFieldStyle(.plain)
+            .focused($isSearchFieldFocused)
+            .accessibilityIdentifier("mactools.app-hotkey.bindings-search")
+            .onExitCommand {
+                dismissSearch()
+            }
+
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                    isSearchFieldFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(localization.string(
+                    "settings.search.clear",
+                    defaultValue: "清除搜索"
+                ))
+                .accessibilityLabel(Text(localization.string(
+                    "settings.search.clear",
+                    defaultValue: "清除搜索"
+                )))
+            }
+        }
+        .pluginSettingsListRowPadding(interactive: true)
+        .background(
+            PluginSettingsTheme.Palette.fieldBackground,
+            in: RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.control, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.control, style: .continuous)
+                .strokeBorder(
+                    PluginSettingsTheme.Palette.separator,
+                    lineWidth: PluginSettingsTheme.Stroke.hairline
+                )
+                .allowsHitTesting(false)
+        }
+        .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
+        .padding(.vertical, PluginSettingsTheme.Spacing.rowVertical)
+        .onAppear {
+            isSearchFieldFocused = true
+        }
+    }
+
+    private var noMatchesView: some View {
+        HStack {
+            Spacer()
+            VStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                    .font(.system(size: PluginSettingsTheme.Size.emptyStateIcon))
+                    .foregroundStyle(.secondary)
+                Text(localization.string("settings.search.noMatches", defaultValue: "没有匹配的应用"))
+                    .font(PluginSettingsTheme.Typography.pageDescription)
+                    .foregroundStyle(.secondary)
+                Button {
+                    searchQuery = ""
+                    isSearchFieldFocused = true
+                } label: {
+                    Text(localization.string("settings.search.clear", defaultValue: "清除搜索"))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.vertical, PluginSettingsTheme.Spacing.pagePadding)
+            Spacer()
         }
     }
 
@@ -36,9 +217,9 @@ struct AppHotkeyManagerView: View {
         }
     }
 
-    private var entryList: some View {
+    private func entryList(_ entries: [AppShortcutEntry]) -> some View {
         VStack(spacing: 0) {
-            ForEach(store.entries) { entry in
+            ForEach(entries) { entry in
                 AppShortcutEntryRow(
                     entry: entry,
                     localization: localization,
@@ -47,10 +228,46 @@ struct AppHotkeyManagerView: View {
                         onUpdate()
                     }
                 )
-                if entry.id != store.entries.last?.id {
+                .pluginSettingsSearchAnchor(
+                    pluginID: pluginID,
+                    entryID: AppHotkeySettingsSearchEntryID.entry(entry.id)
+                )
+                if entry.id != entries.last?.id {
                     PluginSettingsListDivider()
                 }
             }
+        }
+    }
+
+    private func focusSearchIfRequested() {
+        guard searchFocusController.consumePendingFocusRequest() else {
+            return
+        }
+        guard !store.entries.isEmpty else {
+            return
+        }
+        isShowingSearchField = true
+        isSearchFieldFocused = true
+    }
+
+    private func dismissSearch() {
+        searchQuery = ""
+        isShowingSearchField = false
+        isSearchFieldFocused = false
+    }
+
+    private func revealSearchTargetIfNeeded(_ target: PluginSettingsSearchTarget?) {
+        guard let target, target.pluginID == pluginID, !searchQuery.isEmpty else {
+            return
+        }
+        let targetIsConfiguredEntry = store.entries.contains {
+            AppHotkeySettingsSearchEntryID.entry($0.id) == target.entryID
+        }
+        let targetIsCurrentlyVisible = filteredEntries.contains {
+            AppHotkeySettingsSearchEntryID.entry($0.id) == target.entryID
+        }
+        if targetIsConfiguredEntry && !targetIsCurrentlyVisible {
+            searchQuery = ""
         }
     }
 

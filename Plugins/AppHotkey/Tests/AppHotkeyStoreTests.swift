@@ -162,6 +162,115 @@ final class AppHotkeyPluginTests: XCTestCase {
         }
     }
 
+    func testSettingsSearchEntriesIncludeCoreEntriesAndConfiguredApps() throws {
+        let emptyPlugin = makePlugin()
+        let emptyEntries = emptyPlugin.settingsSearchEntries
+        XCTAssertEqual(
+            emptyEntries.map(\.id),
+            [
+                AppHotkeySettingsSearchEntryID.bindings,
+                AppHotkeySettingsSearchEntryID.addApp,
+                AppHotkeySettingsSearchEntryID.launchBehavior,
+            ]
+        )
+        for entry in emptyEntries {
+            XCTAssertFalse(entry.title.isEmpty)
+            XCTAssertFalse(entry.description.isEmpty)
+            XCTAssertFalse(entry.keywords.isEmpty)
+            XCTAssertFalse(entry.systemImage.isEmpty)
+        }
+
+        let storage = InMemoryPluginStorage()
+        let store = AppHotkeyStore(storage: storage)
+        let safari = AppShortcutEntry(
+            bundleURL: URL(fileURLWithPath: "/Applications/Safari.app"),
+            displayName: "Safari"
+        )
+        let missing = AppShortcutEntry(
+            bundleURL: nil,
+            displayName: "MissingApp"
+        )
+        store.addEntry(safari)
+        store.addEntry(missing)
+
+        let plugin = makePlugin(storage: storage)
+        let entries = plugin.settingsSearchEntries
+        XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
+        XCTAssertEqual(entries.count, 5)
+
+        let safariSearchEntry = try XCTUnwrap(
+            entries.first { $0.id == AppHotkeySettingsSearchEntryID.entry(safari.id) }
+        )
+        XCTAssertEqual(safariSearchEntry.title, "Safari")
+        XCTAssertEqual(safariSearchEntry.description, "/Applications/Safari.app")
+
+        let missingSearchEntry = try XCTUnwrap(
+            entries.first { $0.id == AppHotkeySettingsSearchEntryID.entry(missing.id) }
+        )
+        XCTAssertEqual(missingSearchEntry.title, "MissingApp")
+        XCTAssertFalse(missingSearchEntry.description.isEmpty)
+    }
+
+    func testSettingsSearchFocusMetadataReflectsAvailabilityAndQueuesFocusOnce() throws {
+        let emptyPlugin = makePlugin()
+        XCTAssertFalse(emptyPlugin.isSettingsSearchAvailable)
+        XCTAssertNil(emptyPlugin.settingsSearchFocusTarget)
+        emptyPlugin.focusSettingsSearch()
+        XCTAssertEqual(emptyPlugin.settingsSearchFocusController.requestID, 0)
+        XCTAssertFalse(emptyPlugin.settingsSearchFocusController.consumePendingFocusRequest())
+
+        let storage = InMemoryPluginStorage()
+        AppHotkeyStore(storage: storage).addEntry(
+            AppShortcutEntry(
+                bundleURL: URL(fileURLWithPath: "/Applications/Terminal.app"),
+                displayName: "Terminal"
+            )
+        )
+        let populatedPlugin = makePlugin(storage: storage)
+        XCTAssertTrue(populatedPlugin.isSettingsSearchAvailable)
+        XCTAssertEqual(
+            populatedPlugin.settingsSearchFocusTarget,
+            PluginSettingsSearchTarget(
+                pluginID: populatedPlugin.metadata.id,
+                entryID: AppHotkeySettingsSearchEntryID.bindings
+            )
+        )
+
+        populatedPlugin.focusSettingsSearch()
+        XCTAssertEqual(populatedPlugin.settingsSearchFocusController.requestID, 1)
+        XCTAssertTrue(populatedPlugin.settingsSearchFocusController.consumePendingFocusRequest())
+        XCTAssertFalse(populatedPlugin.settingsSearchFocusController.consumePendingFocusRequest())
+
+        populatedPlugin.focusSettingsSearch()
+        let emptyBackup = try XCTUnwrap(emptyPlugin.makePortablePreferencesBackup())
+        XCTAssertTrue(populatedPlugin.restorePortablePreferencesReportingResult(from: emptyBackup))
+        XCTAssertFalse(populatedPlugin.isSettingsSearchAvailable)
+        XCTAssertFalse(populatedPlugin.settingsSearchFocusController.consumePendingFocusRequest())
+    }
+
+    func testSearchFilterMatchesDisplayNameAndBundlePathCaseInsensitively() {
+        let safari = AppShortcutEntry(
+            bundleURL: URL(fileURLWithPath: "/Applications/Safari.app"),
+            displayName: "Web Browser"
+        )
+        let terminal = AppShortcutEntry(
+            bundleURL: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
+            displayName: "Terminal"
+        )
+        let unavailable = AppShortcutEntry(
+            bundleURL: nil,
+            displayName: "Archived Utility"
+        )
+        let entries = [safari, terminal, unavailable]
+
+        XCTAssertEqual(AppHotkeySearchFilter.filter(entries, query: "   "), entries)
+        XCTAssertEqual(AppHotkeySearchFilter.filter(entries, query: "safari"), [safari])
+        XCTAssertEqual(AppHotkeySearchFilter.filter(entries, query: "browser"), [safari])
+        XCTAssertEqual(AppHotkeySearchFilter.filter(entries, query: "UTILITIES"), [terminal])
+        XCTAssertEqual(AppHotkeySearchFilter.filter(entries, query: "archived"), [unavailable])
+        XCTAssertTrue(AppHotkeySearchFilter.filter(entries, query: "nonexistent").isEmpty)
+    }
+
     private func makePlugin() -> AppHotkeyPlugin {
         makePlugin(storage: InMemoryPluginStorage())
     }
