@@ -96,6 +96,7 @@ public enum FileSystemDirectoryReader {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         defer { closedir(directory) }
+        let dot = UInt8(ascii: ".")
         var result = FileSystemDirectoryListing()
         while true {
             if cancelled() { throw CancellationError() }
@@ -105,10 +106,22 @@ public enum FileSystemDirectoryReader {
                 if !result.entries.isEmpty || result.skippedCount > 0 { try consume(result) }
                 return
             }
-            let name: [CChar] = withUnsafeBytes(of: pointer.pointee.d_name) { bytes in
-                Array(bytes.prefix { $0 != 0 }.map { CChar(bitPattern: $0) }) + [0]
+            let nameCapacity = MemoryLayout.size(ofValue: pointer.pointee.d_name)
+            let rawStart = UnsafeRawPointer(pointer.pointer(to: \.d_name)!)
+            let length = memchr(rawStart, 0, nameCapacity).map { rawStart.distance(to: $0) } ?? nameCapacity
+            if (length == 1 && rawStart.load(fromByteOffset: 0, as: UInt8.self) == dot)
+                || (length == 2
+                    && rawStart.load(fromByteOffset: 0, as: UInt8.self) == dot
+                    && rawStart.load(fromByteOffset: 1, as: UInt8.self) == dot) {
+                continue
             }
-            if name == [46, 0] || name == [46, 46, 0] { continue }
+            let name = Array<CChar>(unsafeUninitializedCapacity: length + 1) { destination, initializedCount in
+                if length > 0 {
+                    memcpy(destination.baseAddress!, rawStart, length)
+                }
+                destination[length] = 0
+                initializedCount = length + 1
+            }
             if let entry = statEntry(name: name, fd: fd) { result.entries.append(entry) }
             else { result.skippedCount += 1 }
             if result.entries.count + result.skippedCount >= 256 {

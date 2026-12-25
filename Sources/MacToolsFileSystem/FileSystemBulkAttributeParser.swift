@@ -28,8 +28,11 @@ public struct FileSystemBulkAttributeEntry: Equatable, Sendable {
 
     public var displayName: String? {
         guard let nameBytes else { return nil }
-        let bytes = nameBytes.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-        return String(decoding: bytes, as: UTF8.self)
+        return nameBytes.withUnsafeBytes { raw in
+            guard let baseAddress = raw.baseAddress, raw.count > 0 else { return "" }
+            let length = memchr(baseAddress, 0, raw.count).map { baseAddress.distance(to: $0) } ?? raw.count
+            return String(decoding: UnsafeRawBufferPointer(start: baseAddress, count: length), as: UTF8.self)
+        }
     }
 
     /// Whether required attributes are present. Directories omit `ATTR_FILE_*`, so missing linkCount/dataLength is allowed for them.
@@ -98,6 +101,9 @@ public enum FileSystemBulkAttributeParser {
             return FileSystemBulkAttributeParseResult(entries: [], isTruncated: false)
         }
 
+        guard let baseAddress = buffer.baseAddress else {
+            return FileSystemBulkAttributeParseResult(entries: [], isTruncated: true)
+        }
         var entries: [FileSystemBulkAttributeEntry] = []
         entries.reserveCapacity(entryCount)
         var cursor = 0
@@ -113,7 +119,7 @@ public enum FileSystemBulkAttributeParser {
 
             entries.append(
                 parseEntry(
-                    buffer: UnsafeRawBufferPointer(rebasing: buffer[cursor..<(cursor + entryLength)])
+                    buffer: UnsafeRawBufferPointer(start: baseAddress.advanced(by: cursor), count: entryLength)
                 )
             )
             cursor += entryLength
@@ -236,18 +242,19 @@ public enum FileSystemBulkAttributeParser {
         offset: Int,
         length: Int
     ) -> [CChar]? {
-        guard offset >= 0, length > 0, offset < buffer.count else { return nil }
-        let available = min(length, buffer.count - offset)
-        var bytes: [CChar] = []
-        bytes.reserveCapacity(available)
-        for index in 0..<available {
-            let byte = buffer.loadUnaligned(fromByteOffset: offset + index, as: UInt8.self)
-            if byte == 0 { break }
-            bytes.append(CChar(bitPattern: byte))
+        guard offset >= 0, length > 0, offset < buffer.count,
+              let baseAddress = buffer.baseAddress else {
+            return nil
         }
-        guard !bytes.isEmpty else { return nil }
-        bytes.append(0)
-        return bytes
+        let available = min(length, buffer.count - offset)
+        let start = baseAddress.advanced(by: offset)
+        let nameLength = memchr(start, 0, available).map { start.distance(to: $0) } ?? available
+        guard nameLength > 0 else { return nil }
+        return Array<CChar>(unsafeUninitializedCapacity: nameLength + 1) { destination, initializedCount in
+            memcpy(destination.baseAddress!, start, nameLength)
+            destination[nameLength] = 0
+            initializedCount = nameLength + 1
+        }
     }
 
     private static func fileType(objectType: UInt32) -> FileSystemEntryType {
