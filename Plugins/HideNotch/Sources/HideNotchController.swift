@@ -19,11 +19,13 @@ final class HideNotchController: HideNotchWallpaperControlling {
     private let workspaceNotificationCenter: NotificationCenter
     private let logger = HideNotchLog.controller
 
+    private var isActive = true
     private var isProcessing = false
     private var pendingRefresh = false
     private var errorMessage: String?
     private var observationTokens: [NotificationObservation] = []
     private var debouncedRefreshTask: Task<Void, Never>?
+    private var syncWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(
         displayCatalog: HideNotchDisplayCatalogProviding = SystemHideNotchDisplayCatalog(),
@@ -79,6 +81,20 @@ final class HideNotchController: HideNotchWallpaperControlling {
         )
     }
 
+    func activate() {
+        isActive = true
+        refresh()
+    }
+
+    func deactivate(reason: PluginDeactivationReason) {
+        isActive = false
+        debouncedRefreshTask?.cancel()
+        debouncedRefreshTask = nil
+        if reason.requiresStateCleanup {
+            maskManager.hideAllMasks()
+        }
+    }
+
     func refresh() {
         scheduleSync()
     }
@@ -90,15 +106,63 @@ final class HideNotchController: HideNotchWallpaperControlling {
     }
 
     func setEnabledAndWait(_ isEnabled: Bool) async -> HideNotchSyncResult {
+        guard isActive, !Task.isCancelled else {
+            return .failed(message: PluginKitLocalization.actionUnavailable)
+        }
         let previousValue = stateStore.desiredEnabled
-        setEnabled(isEnabled)
-        await waitForSynchronization()
-        guard let targetError = errorMessage else {
-            return stateStore.desiredEnabled == isEnabled
-                ? .succeeded
-                : .failed(message: PluginKitLocalization.actionUnavailable)
+        let currentSnapshot = snapshot()
+        if !currentSnapshot.hasSupportedDisplay && (isEnabled || !previousValue) {
+            return .failed(message: noSupportedDisplayMessage)
         }
 
+        setEnabled(isEnabled)
+        await waitForSynchronization()
+
+        if !isActive {
+            if stateStore.desiredEnabled != previousValue {
+                stateStore.desiredEnabled = previousValue
+            }
+            return .failed(message: PluginKitLocalization.actionUnavailable)
+        }
+
+        if let targetError = errorMessage {
+            return await rollbackAfterFailure(
+                targetError: targetError,
+                previousValue: previousValue
+            )
+        }
+
+        if Task.isCancelled {
+            if stateStore.desiredEnabled != previousValue {
+                await rollbackAfterCancellation(previousValue: previousValue)
+            }
+            return .failed(message: PluginKitLocalization.actionUnavailable)
+        }
+
+        if isEnabled && !snapshot().hasSupportedDisplay {
+            if !previousValue {
+                stateStore.desiredEnabled = false
+                onStateChange?()
+            }
+            return .failed(message: noSupportedDisplayMessage)
+        }
+
+        return stateStore.desiredEnabled == isEnabled
+            ? .succeeded
+            : .failed(message: PluginKitLocalization.actionUnavailable)
+    }
+
+    private var noSupportedDisplayMessage: String {
+        localization.string(
+            "panel.subtitle.noSupportedDisplay",
+            defaultValue: "未检测到刘海屏"
+        )
+    }
+
+    private func rollbackAfterFailure(
+        targetError: String,
+        previousValue: Bool
+    ) async -> HideNotchSyncResult {
         stateStore.desiredEnabled = previousValue
         if !previousValue {
             maskManager.hideAllMasks()
@@ -107,21 +171,44 @@ final class HideNotchController: HideNotchWallpaperControlling {
         scheduleSync(forceNotify: true)
         await waitForSynchronization()
         if let rollbackError = errorMessage {
-            return .failed(message: localizationFailure(
+            let combinedError = localizationFailure(
                 target: targetError,
                 rollback: rollbackError
-            ))
+            )
+            errorMessage = combinedError
+            onStateChange?()
+            return .failed(message: combinedError)
         }
         errorMessage = targetError
         onStateChange?()
         return .failed(message: targetError)
     }
 
+    private func rollbackAfterCancellation(previousValue: Bool) async {
+        stateStore.desiredEnabled = previousValue
+        if !previousValue {
+            maskManager.hideAllMasks()
+        }
+        errorMessage = nil
+        scheduleSync(forceNotify: true)
+        await waitForSynchronization()
+    }
+
     private func waitForSynchronization() async {
         while isProcessing || pendingRefresh {
-            guard !Task.isCancelled else { return }
-            try? await Task.sleep(for: .milliseconds(10))
+            await withCheckedContinuation { continuation in
+                syncWaiters.append(continuation)
+            }
         }
+    }
+
+    private func resumeSyncWaiters() {
+        guard !isProcessing, !pendingRefresh, !syncWaiters.isEmpty else {
+            return
+        }
+        let waiters = syncWaiters
+        syncWaiters.removeAll()
+        waiters.forEach { $0.resume() }
     }
 
     private func localizationFailure(target: String, rollback: String) -> String {
@@ -129,6 +216,10 @@ final class HideNotchController: HideNotchWallpaperControlling {
     }
 
     private func scheduleSync(forceNotify: Bool = false) {
+        guard isActive else {
+            resumeSyncWaiters()
+            return
+        }
         if isProcessing {
             pendingRefresh = true
             if forceNotify {
@@ -141,6 +232,7 @@ final class HideNotchController: HideNotchWallpaperControlling {
            !stateStore.desiredEnabled,
            maskManager.managedDisplayIdentifiers.isEmpty {
             onStateChange?()
+            resumeSyncWaiters()
             return
         }
 
@@ -153,6 +245,12 @@ final class HideNotchController: HideNotchWallpaperControlling {
     }
 
     private func performSync() {
+        guard isActive else {
+            isProcessing = false
+            pendingRefresh = false
+            resumeSyncWaiters()
+            return
+        }
         let supportedRecords = displayCatalog.listDisplayRecords().filter { $0.context.isSupported }
 
         do {
@@ -185,6 +283,8 @@ final class HideNotchController: HideNotchWallpaperControlling {
         if pendingRefresh {
             pendingRefresh = false
             scheduleSync()
+        } else {
+            resumeSyncWaiters()
         }
     }
 
@@ -230,6 +330,9 @@ final class HideNotchController: HideNotchWallpaperControlling {
     }
 
     private func scheduleDebouncedRefresh() {
+        guard isActive else {
+            return
+        }
         debouncedRefreshTask?.cancel()
         debouncedRefreshTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -238,7 +341,10 @@ final class HideNotchController: HideNotchWallpaperControlling {
             }
 
             await MainActor.run { [weak self] in
-                self?.refresh()
+                guard let self, self.isActive else {
+                    return
+                }
+                self.refresh()
             }
         }
     }

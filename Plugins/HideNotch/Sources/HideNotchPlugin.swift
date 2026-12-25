@@ -43,6 +43,15 @@ final class HideNotchPlugin: MacToolsPlugin, PluginActionProviding {
         static let toggle = "toggle"
     }
 
+    private enum ParameterID {
+        static let enabled = "enabled"
+    }
+
+    private enum ResolvedAction: Equatable {
+        case toggle
+        case setEnabled(Bool)
+    }
+
     var metadata: PluginMetadata {
         PluginMetadata(
             id: "hide-notch",
@@ -65,6 +74,7 @@ final class HideNotchPlugin: MacToolsPlugin, PluginActionProviding {
 
     private let controller: HideNotchWallpaperControlling
     private let localization: PluginLocalization
+    private var isActive = true
 
     init(
         context: PluginRuntimeContext = PluginRuntimeContext(pluginID: "hide-notch"),
@@ -89,7 +99,7 @@ final class HideNotchPlugin: MacToolsPlugin, PluginActionProviding {
         if !snapshot.hasSupportedDisplay {
             let subtitle = snapshot.isEnabled
                 ? localization.string("panel.subtitle.enabled", defaultValue: "已开启")
-                : localization.string("panel.subtitle.noSupportedDisplay", defaultValue: "未检测到刘海屏")
+                : noSupportedDisplayMessage
 
             return PluginPanelRowState(
                 subtitle: subtitle,
@@ -113,7 +123,7 @@ final class HideNotchPlugin: MacToolsPlugin, PluginActionProviding {
         return PluginPanelRowState(
             subtitle: subtitle,
             isOn: snapshot.isEnabled,
-            isEnabled: !snapshot.isProcessing,
+            isEnabled: isActive && !snapshot.isProcessing,
             isAvailable: true,
             detail: nil,
             errorMessage: snapshot.errorMessage
@@ -129,7 +139,7 @@ final class HideNotchPlugin: MacToolsPlugin, PluginActionProviding {
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.toggle),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "notch"],
+                keywords: actionKeywords(extra: ["toggle", "切换"]),
                 systemImage: metadata.iconName,
                 externalInvocationPolicy: .allowed,
                 capabilities: [.automatic, .background, .foregroundInteractive]
@@ -138,10 +148,10 @@ final class HideNotchPlugin: MacToolsPlugin, PluginActionProviding {
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.setEnabled),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "notch"],
+                keywords: actionKeywords(extra: ["enable", "disable", "on", "off", "开启", "关闭"]),
                 systemImage: metadata.iconName,
                 parameters: [
-                    ActionParameterDefinition(id: "enabled", title: metadata.title, kind: .boolean),
+                    ActionParameterDefinition(id: ParameterID.enabled, title: metadata.title, kind: .boolean),
                 ],
                 externalInvocationPolicy: .allowed,
                 capabilities: [.automatic, .background, .foregroundInteractive]
@@ -174,58 +184,67 @@ final class HideNotchPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     func actionAvailability(for reference: ActionReference) -> ActionAvailability {
-        let snapshot = controller.snapshot()
-        guard snapshot.hasSupportedDisplay || snapshot.isEnabled else {
-            return .unavailable(localization.string(
-                "panel.subtitle.noSupportedDisplay",
-                defaultValue: "未检测到刘海屏"
-            ))
+        guard let action = resolveAction(for: reference) else {
+            return .unavailable(PluginKitLocalization.actionInvalidParameters)
         }
-        guard !snapshot.isProcessing else {
-            return .unavailable(localization.string("panel.subtitle.closing", defaultValue: "正在关闭"))
+        if let reason = unavailabilityReason(for: action, snapshot: controller.snapshot()) {
+            return .unavailable(reason)
         }
         return .available
     }
 
+    func activate(context: PluginRuntimeContext) {
+        isActive = true
+        if let concreteController = controller as? HideNotchController {
+            concreteController.activate()
+        } else {
+            controller.refresh()
+        }
+        onStateChange?()
+    }
+
+    func deactivate(reason: PluginDeactivationReason) {
+        isActive = false
+        (controller as? HideNotchController)?.deactivate(reason: reason)
+    }
+
     func refresh() {
+        guard isActive else {
+            return
+        }
         controller.refresh()
     }
 
     func handleAction(_ action: PluginPanelAction) {
-        guard case let .setSwitch(isEnabled) = action else {
+        guard isActive, case let .setSwitch(isEnabled) = action else {
             return
         }
 
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.isActive else { return }
             _ = await controller.setEnabledAndWait(isEnabled)
             onStateChange?()
         }
     }
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        let enabled: Bool
-        switch invocation.reference.key.actionID {
-        case ActionID.toggle:
-            enabled = !controller.snapshot().isEnabled
-        case ActionID.setEnabled:
-            guard case let .boolean(value)? = invocation.reference.parameters["enabled"] else {
-                return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
-            }
-            enabled = value
-        default:
+        guard let action = resolveAction(for: invocation.reference) else {
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
         }
-        let availability = actionAvailability(for: invocation.reference)
-        guard availability.isAvailable else {
-            return ActionExecutionHandle {
-                .failed(message: availability.reason ?? PluginKitLocalization.actionUnavailable)
-            }
+        if let reason = unavailabilityReason(for: action, snapshot: controller.snapshot()) {
+            return ActionExecutionHandle { .failed(message: reason) }
         }
-        let controller = controller
         return ActionExecutionHandle { [weak self] in
-            let result = await controller.setEnabledAndWait(enabled)
-            self?.onStateChange?()
+            guard let self else {
+                return .cancelled
+            }
+            let snapshot = self.controller.snapshot()
+            if let reason = self.unavailabilityReason(for: action, snapshot: snapshot) {
+                return .failed(message: reason)
+            }
+            let targetEnabled = self.targetEnabled(for: action, snapshot: snapshot)
+            let result = await self.controller.setEnabledAndWait(targetEnabled)
+            self.onStateChange?()
             switch result {
             case .succeeded:
                 return .succeeded()
@@ -243,10 +262,88 @@ final class HideNotchPlugin: MacToolsPlugin, PluginActionProviding {
     func handleSettingsAction(_ action: PluginSettingsAction) {}
     func handleShortcutAction(id: String) {}
 
+    private var noSupportedDisplayMessage: String {
+        localization.string(
+            "panel.subtitle.noSupportedDisplay",
+            defaultValue: "未检测到刘海屏"
+        )
+    }
+
+    private func resolveAction(for reference: ActionReference) -> ResolvedAction? {
+        guard reference.key.providerID == metadata.id,
+              reference.schemaVersion == 1
+        else {
+            return nil
+        }
+
+        switch reference.key.actionID {
+        case ActionID.toggle:
+            guard reference.parameters == .empty else {
+                return nil
+            }
+            return .toggle
+        case ActionID.setEnabled:
+            guard reference.parameters.entries.count == 1,
+                  case let .boolean(value)? = reference.parameters[ParameterID.enabled]
+            else {
+                return nil
+            }
+            return .setEnabled(value)
+        default:
+            return nil
+        }
+    }
+
+    private func targetEnabled(for action: ResolvedAction, snapshot: HideNotchSnapshot) -> Bool {
+        switch action {
+        case .toggle:
+            return !snapshot.isEnabled
+        case let .setEnabled(value):
+            return value
+        }
+    }
+
+    private func unavailabilityReason(
+        for action: ResolvedAction,
+        snapshot: HideNotchSnapshot
+    ) -> String? {
+        guard isActive else {
+            return PluginKitLocalization.actionUnavailable
+        }
+        let targetEnabled = targetEnabled(for: action, snapshot: snapshot)
+        if !snapshot.hasSupportedDisplay && (targetEnabled || !snapshot.isEnabled) {
+            return noSupportedDisplayMessage
+        }
+        if snapshot.isProcessing {
+            return localization.string("panel.subtitle.closing", defaultValue: "正在关闭")
+        }
+        return nil
+    }
+
+    private func actionKeywords(extra: [String]) -> [String] {
+        let candidates = [
+            metadata.title,
+            metadata.defaultDescription,
+            localization.string("action.enable.title", defaultValue: "隐藏刘海"),
+            localization.string("action.disable.title", defaultValue: "显示刘海"),
+            "Hide Notch",
+            "Show Notch",
+            "notch",
+            "menu bar",
+            "display",
+            "刘海",
+            "刘海屏",
+            "遮挡刘海",
+            "菜单栏",
+        ] + extra
+        var seen: Set<String> = []
+        return candidates.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
     private func actionReference(enabled: Bool) -> ActionReference {
         ActionReference(
             key: ActionKey(providerID: metadata.id, actionID: ActionID.setEnabled),
-            parameters: try! ActionParameterSet(["enabled": .boolean(enabled)])
+            parameters: try! ActionParameterSet([ParameterID.enabled: .boolean(enabled)])
         )
     }
 
