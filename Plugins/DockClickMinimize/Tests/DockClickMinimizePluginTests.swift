@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import MacToolsPluginKit
@@ -248,18 +249,165 @@ final class DockClickMinimizePluginTests: XCTestCase {
         XCTAssertTrue(applicationHider.hiddenProcessIdentifiers.isEmpty)
     }
 
+    func testSettingsPageExposesLocalizedSearchKeywordsAndSectionIconography() throws {
+        let original = UserDefaults.standard.string(
+            forKey: PluginRuntimeLocalization.preferenceUserDefaultsKey
+        )
+        defer { PluginRuntimeLocalization.source.setPreference(original) }
+
+        let resource = try makeLocalizationBundle(
+            translations: [
+                "en": [
+                    "settings.enable.keywords": "Dock, minimize, hide active app, taskbar",
+                    "widget.title": "Click to Hide",
+                ],
+                "ja": [
+                    "settings.enable.keywords": "Dock, 最小化, タスクバー",
+                    "widget.title": "クリックで隠す",
+                ],
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: resource.directory) }
+
+        PluginRuntimeLocalization.source.setPreference("en")
+        let plugin = makePlugin(localization: PluginLocalization(bundle: resource.bundle))
+
+        XCTAssertFalse((plugin as any MacToolsPlugin) is any PluginSettingsSearchProviding)
+
+        guard case let .form(sections) = try XCTUnwrap(plugin.settingsPage).body,
+              let section = sections.first,
+              case let .rows(rows) = section.content,
+              let row = rows.first
+        else {
+            return XCTFail("Expected declarative form section and row")
+        }
+
+        XCTAssertEqual(section.systemImage, "dock.rectangle")
+        XCTAssertEqual(row.systemImage, "power")
+        XCTAssertTrue(row.keywords.contains("minimize"))
+        XCTAssertTrue(row.keywords.contains("taskbar"))
+        XCTAssertTrue(row.keywords.contains("Click to Hide"))
+        XCTAssertEqual(Set(row.keywords.map { $0.lowercased() }).count, row.keywords.count)
+
+        PluginRuntimeLocalization.source.setPreference("ja")
+        guard case let .form(localizedSections) = try XCTUnwrap(plugin.settingsPage).body,
+              let localizedSection = localizedSections.first,
+              case let .rows(localizedRows) = localizedSection.content,
+              let localizedRow = localizedRows.first
+        else {
+            return XCTFail("Expected declarative form section and row after language switch")
+        }
+
+        XCTAssertTrue(localizedRow.keywords.contains("最小化"))
+        XCTAssertTrue(localizedRow.keywords.contains("タスクバー"))
+        XCTAssertTrue(localizedRow.keywords.contains("クリックで隠す"))
+        XCTAssertTrue(localizedRow.keywords.contains("minimize"))
+    }
+
+    func testDeactivatedPluginDoesNotRestartMonitoringOnRefreshOrLateActivation() async {
+        let monitor = MockDockClickMonitor()
+        let applicationHider = MockDockApplicationHider(hasVisibleWindow: true)
+        let scheduler = ManualScheduler()
+        let notificationCenter = NotificationCenter()
+        let context = makeContext(isEnabled: true)
+        let plugin = makePlugin(
+            context: context,
+            monitor: monitor,
+            applicationHider: applicationHider,
+            scheduler: scheduler,
+            notificationCenter: notificationCenter
+        )
+        plugin.activate(context: context)
+        XCTAssertEqual(monitor.startCallCount, 1)
+
+        notificationCenter.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        plugin.deactivate(reason: .updating)
+        await Task.yield()
+        await Task.yield()
+
+        plugin.refresh()
+        plugin.refreshAccessibilityPermission()
+        if let backup = plugin.makePortablePreferencesBackup() {
+            XCTAssertTrue(plugin.restorePortablePreferencesReportingResult(from: backup))
+        }
+        monitor.emit(target: safariTarget, frontmostApplication: safariApplication)
+        await Task.yield()
+
+        XCTAssertEqual(monitor.startCallCount, 1)
+        XCTAssertTrue(scheduler.actions.isEmpty)
+        XCTAssertTrue(applicationHider.hiddenProcessIdentifiers.isEmpty)
+
+        plugin.activate(context: context)
+        XCTAssertEqual(monitor.startCallCount, 2)
+    }
+
+    func testRevokingInputMonitoringInvalidatesPendingHide() async {
+        let monitor = MockDockClickMonitor()
+        let applicationHider = MockDockApplicationHider(hasVisibleWindow: true)
+        let permissions = PermissionState(accessibilityGranted: true, inputMonitoringStatus: .granted)
+        let scheduler = ManualScheduler()
+        let context = makeContext(isEnabled: true)
+        let plugin = makePlugin(
+            context: context,
+            monitor: monitor,
+            applicationHider: applicationHider,
+            permissions: permissions,
+            scheduler: scheduler
+        )
+        plugin.activate(context: context)
+
+        monitor.emit(target: safariTarget, frontmostApplication: safariApplication)
+        await waitUntil { !scheduler.actions.isEmpty }
+
+        permissions.inputMonitoringStatus = .denied
+        plugin.refresh()
+        permissions.inputMonitoringStatus = .granted
+        plugin.refresh()
+
+        scheduler.runNext()
+
+        XCTAssertTrue(applicationHider.hiddenProcessIdentifiers.isEmpty)
+    }
+
+    func testOverlappingDockClicksSupersedeEarlierPendingHide() async {
+        let monitor = MockDockClickMonitor()
+        let applicationHider = MockDockApplicationHider(hasVisibleWindow: true)
+        let scheduler = ManualScheduler()
+        let context = makeContext(isEnabled: true)
+        let plugin = makePlugin(
+            context: context,
+            monitor: monitor,
+            applicationHider: applicationHider,
+            scheduler: scheduler
+        )
+        plugin.activate(context: context)
+
+        monitor.emit(target: safariTarget, frontmostApplication: safariApplication)
+        await waitUntil { scheduler.actions.count == 1 }
+
+        monitor.emit(target: safariTarget, frontmostApplication: safariApplication)
+        await waitUntil { scheduler.actions.count == 2 }
+
+        scheduler.runNext()
+        scheduler.runNext()
+
+        XCTAssertEqual(applicationHider.hiddenProcessIdentifiers, [safariApplication.processIdentifier])
+    }
+
     private var safariTarget: DockApplicationTarget {
         DockApplicationTarget(bundleIdentifier: "com.apple.Safari")
     }
 
-    private func makeLocalizationBundle() throws -> (bundle: Bundle, directory: URL) {
+    private func makeLocalizationBundle(
+        translations: [String: [String: String]] = [
+            "en": ["error.accessibilityRequired": "English permission error"],
+            "ar": ["error.accessibilityRequired": "خطأ الأذونات"],
+        ]
+    ) throws -> (bundle: Bundle, directory: URL) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let bundleURL = directory.appendingPathComponent("LocalizationTests.bundle", isDirectory: true)
-        for (language, values) in [
-            "en": ["error.accessibilityRequired": "English permission error"],
-            "ar": ["error.accessibilityRequired": "خطأ الأذونات"],
-        ] {
+        for (language, values) in translations {
             let languageURL = bundleURL.appendingPathComponent("\(language).lproj", isDirectory: true)
             try FileManager.default.createDirectory(at: languageURL, withIntermediateDirectories: true)
             try values.map { "\"\($0.key)\" = \"\($0.value)\";" }
@@ -284,7 +432,8 @@ final class DockClickMinimizePluginTests: XCTestCase {
         frontmostApplicationProvider: MutableFrontmostApplicationProvider? = nil,
         permissions: PermissionState? = nil,
         scheduler: ManualScheduler? = nil,
-        localization: PluginLocalization = PluginLocalization(bundle: .main)
+        localization: PluginLocalization = PluginLocalization(bundle: .main),
+        notificationCenter: NotificationCenter = NotificationCenter()
     ) -> DockClickMinimizePlugin {
         let monitor = monitor ?? MockDockClickMonitor()
         let applicationHider = applicationHider ?? MockDockApplicationHider(hasVisibleWindow: true)
@@ -306,7 +455,8 @@ final class DockClickMinimizePluginTests: XCTestCase {
             accessibilityTrusted: { permissions.accessibilityGranted },
             requestAccessibilityTrust: { _ in permissions.accessibilityGranted },
             inputMonitoringStatus: { permissions.inputMonitoringStatus },
-            scheduleDelayedAction: { scheduler.schedule($0) }
+            scheduleDelayedAction: { scheduler.schedule($0) },
+            notificationCenter: notificationCenter
         )
     }
 
