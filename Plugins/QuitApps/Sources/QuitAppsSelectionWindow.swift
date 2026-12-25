@@ -20,17 +20,44 @@ struct QuitAppEntry: Identifiable {
     }
 }
 
+struct QuitAppsQuitOutcome: Equatable {
+    let requestedAppCount: Int
+    let failedAppNames: [String]
+    let errorMessage: String?
+
+    var didSucceed: Bool {
+        requestedAppCount > 0 && failedAppNames.isEmpty && errorMessage == nil
+    }
+}
+
 // MARK: - View Model
 
 @MainActor
 final class QuitAppsViewModel: ObservableObject {
     @Published var entries: [QuitAppEntry] = []
+    @Published private(set) var errorMessage: String?
+
     private let localization: PluginLocalization
+    private let excludingBundleIdentifier: String?
+    private let excludingProcessIdentifier: pid_t?
+    private let onQuitOutcome: ((QuitAppsQuitOutcome) -> Void)?
+    private let onErrorMessageChange: ((String?) -> Void)?
+    private var failedEntryIDs: Set<String> = []
 
     var selectedEntries: [QuitAppEntry] { entries.filter(\.isSelected) }
 
-    init(localization: PluginLocalization = PluginLocalization(bundle: .main)) {
+    init(
+        localization: PluginLocalization = PluginLocalization(bundle: .main),
+        excludingBundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        excludingProcessIdentifier: pid_t? = ProcessInfo.processInfo.processIdentifier,
+        onQuitOutcome: ((QuitAppsQuitOutcome) -> Void)? = nil,
+        onErrorMessageChange: ((String?) -> Void)? = nil
+    ) {
         self.localization = localization
+        self.excludingBundleIdentifier = excludingBundleIdentifier
+        self.excludingProcessIdentifier = excludingProcessIdentifier
+        self.onQuitOutcome = onQuitOutcome
+        self.onErrorMessageChange = onErrorMessageChange
     }
 
     var confirmTitle: String {
@@ -42,13 +69,17 @@ final class QuitAppsViewModel: ObservableObject {
     }
 
     func load() {
-        apply(groups: QuitAppsApplicationCatalog.currentGroups())
+        apply(groups: QuitAppsApplicationCatalog.currentGroups(
+            excludingBundleIdentifier: excludingBundleIdentifier,
+            excludingProcessIdentifier: excludingProcessIdentifier
+        ))
     }
 
     func load(applications: [any QuitAppRunningApplication]) {
         apply(groups: QuitAppsApplicationCatalog.groups(
             from: applications,
-            excludingBundleIdentifier: Bundle.main.bundleIdentifier
+            excludingBundleIdentifier: excludingBundleIdentifier,
+            excludingProcessIdentifier: excludingProcessIdentifier
         ))
     }
 
@@ -60,25 +91,133 @@ final class QuitAppsViewModel: ObservableObject {
                 isSelected: currentSelectionIDs.contains(group.id)
             )
         }
+        if !failedEntryIDs.isEmpty {
+            let activeIDs = Set(entries.map(\.id))
+            let remainingFailedIDs = failedEntryIDs.intersection(activeIDs)
+            if remainingFailedIDs.isEmpty {
+                failedEntryIDs.removeAll()
+                updateErrorMessage(nil)
+            } else if remainingFailedIDs != failedEntryIDs {
+                failedEntryIDs = remainingFailedIDs
+                let remainingNames = entries
+                    .filter { remainingFailedIDs.contains($0.id) }
+                    .map(\.displayName)
+                updateErrorMessage(
+                    localization.format(
+                        "error.quitFailedFormat",
+                        defaultValue: "未能退出以下应用：%@",
+                        remainingNames.joined(separator: ", ")
+                    )
+                )
+            }
+        } else if !entries.isEmpty {
+            updateErrorMessage(nil)
+        }
+    }
+
+    private func updateErrorMessage(_ message: String?) {
+        guard errorMessage != message else { return }
+        errorMessage = message
+        onErrorMessageChange?(message)
     }
 
     func invertSelection() {
+        failedEntryIDs.removeAll()
+        updateErrorMessage(nil)
         entries = entries.map { var e = $0; e.isSelected = !e.isSelected; return e }
     }
 
     func toggleEntry(id: String) {
         guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
+        failedEntryIDs.removeAll()
+        updateErrorMessage(nil)
         entries[idx].isSelected.toggle()
     }
 
-    func confirmQuit(onDone: () -> Void) {
+    @discardableResult
+    func confirmQuit(onDone: () -> Void = {}) -> QuitAppsQuitOutcome {
         let targets = selectedEntries.isEmpty ? entries : selectedEntries
+        var requestedAppCount = 0
+        var nextFailedEntryIDs = Set<String>()
+        var failedAppNames: [String] = []
+
         for entry in targets {
-            for application in entry.applications where !application.isTerminated {
-                application.terminate()
+            let eligibleApplications = entry.applications.filter { application in
+                QuitAppsApplicationCatalog.eligibleBundleIdentifier(
+                    for: application,
+                    excludingBundleIdentifier: excludingBundleIdentifier,
+                    excludingProcessIdentifier: excludingProcessIdentifier
+                ) != nil
+            }
+            guard !eligibleApplications.isEmpty else {
+                continue
+            }
+
+            var entryFailed = false
+            for application in eligibleApplications {
+                if !application.terminate() {
+                    entryFailed = true
+                }
+            }
+
+            if entryFailed {
+                nextFailedEntryIDs.insert(entry.id)
+                failedAppNames.append(entry.displayName)
+            } else {
+                requestedAppCount += 1
             }
         }
-        onDone()
+
+        let outcome: QuitAppsQuitOutcome
+        if !failedAppNames.isEmpty {
+            let failedList = failedAppNames.joined(separator: ", ")
+            let message = requestedAppCount > 0
+                ? localization.format(
+                    "error.quitPartialFailedFormat",
+                    defaultValue: "已请求退出 %d 个应用，%d 个未能退出：%@",
+                    requestedAppCount,
+                    failedAppNames.count,
+                    failedList
+                )
+                : localization.format(
+                    "error.quitFailedFormat",
+                    defaultValue: "未能退出以下应用：%@",
+                    failedList
+                )
+            failedEntryIDs = nextFailedEntryIDs
+            errorMessage = message
+            outcome = QuitAppsQuitOutcome(
+                requestedAppCount: requestedAppCount,
+                failedAppNames: failedAppNames,
+                errorMessage: message
+            )
+        } else if requestedAppCount == 0 {
+            let message = localization.string(
+                "error.noEligibleApps",
+                defaultValue: "没有可退出的应用"
+            )
+            failedEntryIDs.removeAll()
+            errorMessage = message
+            outcome = QuitAppsQuitOutcome(
+                requestedAppCount: 0,
+                failedAppNames: [],
+                errorMessage: message
+            )
+        } else {
+            failedEntryIDs.removeAll()
+            errorMessage = nil
+            outcome = QuitAppsQuitOutcome(
+                requestedAppCount: requestedAppCount,
+                failedAppNames: [],
+                errorMessage: nil
+            )
+        }
+
+        onQuitOutcome?(outcome)
+        if outcome.didSucceed {
+            onDone()
+        }
+        return outcome
     }
 }
 
@@ -94,16 +233,26 @@ final class QuitAppsSelectionWindow: NSPanel {
     private var onDismiss: (() -> Void)?
     private var isDismissing = false
 
+    var isEmpty: Bool {
+        viewModel.entries.isEmpty
+    }
+
     override func cancelOperation(_ sender: Any?) {
         dismiss()
     }
 
     init(
         localization: PluginLocalization = PluginLocalization(bundle: .main),
+        onQuitOutcome: ((QuitAppsQuitOutcome) -> Void)? = nil,
+        onErrorMessageChange: ((String?) -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.localization = localization
-        self.viewModel = QuitAppsViewModel(localization: localization)
+        self.viewModel = QuitAppsViewModel(
+            localization: localization,
+            onQuitOutcome: onQuitOutcome,
+            onErrorMessageChange: onErrorMessageChange
+        )
         let size = NSSize(width: 360, height: 460)
         super.init(
             contentRect: NSRect(origin: .zero, size: size),
@@ -306,6 +455,25 @@ private struct QuitAppsSelectionView: View {
 
     private var footerView: some View {
         VStack(spacing: 6) {
+            if let errorMessage = viewModel.errorMessage {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    Text(errorMessage)
+                        .font(PluginTypography.detail.font)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.red.opacity(0.1))
+                )
+            }
+
             Button(action: {
                 viewModel.confirmQuit(onDone: onDismiss)
             }) {

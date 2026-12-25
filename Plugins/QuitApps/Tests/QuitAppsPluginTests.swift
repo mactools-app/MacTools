@@ -21,7 +21,7 @@ final class QuitAppsPluginTests: XCTestCase {
         let plugin = QuitAppsPlugin(
             localization: PluginLocalization(bundle: resource.bundle),
             runningAppCountProvider: { 2 },
-            selectionPresenter: { presentationCount += 1 }
+            selectionPresenter: { presentationCount += 1; return true }
         )
         plugin.refresh()
         let metadata = plugin.metadata
@@ -184,7 +184,7 @@ final class QuitAppsPluginTests: XCTestCase {
         var presentationCount = 0
         let plugin = QuitAppsPlugin(
             runningAppCountProvider: { 2 },
-            selectionPresenter: { presentationCount += 1 }
+            selectionPresenter: { presentationCount += 1; return true }
         )
         plugin.refresh()
         let definition = try XCTUnwrap(plugin.actionDefinitions.first)
@@ -207,6 +207,380 @@ final class QuitAppsPluginTests: XCTestCase {
         let reference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
 
         XCTAssertFalse(plugin.actionAvailability(for: reference).isAvailable)
+    }
+
+    func testActionValidationRejectsUnknownKeyUnsupportedSchemaAndUnexpectedParameters() async throws {
+        var presentationCount = 0
+        let plugin = QuitAppsPlugin(
+            runningAppCountProvider: { 2 },
+            selectionPresenter: { presentationCount += 1; return true }
+        )
+        plugin.refresh()
+        let validReference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+
+        let unknownReferences = [
+            ActionReference(key: ActionKey(providerID: "other-plugin", actionID: "choose-apps")),
+            ActionReference(key: ActionKey(providerID: "quit-apps", actionID: "unknown-action")),
+        ]
+        for reference in unknownReferences {
+            XCTAssertEqual(
+                plugin.actionAvailability(for: reference),
+                .unavailable(PluginKitLocalization.actionUnavailable)
+            )
+            let result = try await plugin.beginAction(
+                ActionInvocation(reference: reference, source: .test, mode: .foreground)
+            ).result()
+            XCTAssertEqual(result, .failed(message: PluginKitLocalization.actionUnavailable))
+        }
+
+        let invalidParameterReferences = [
+            ActionReference(key: validReference.key, schemaVersion: 0),
+            ActionReference(key: validReference.key, schemaVersion: 2),
+            ActionReference(
+                key: validReference.key,
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["force": .boolean(true)])
+            ),
+        ]
+        for reference in invalidParameterReferences {
+            XCTAssertEqual(
+                plugin.actionAvailability(for: reference),
+                .unavailable(PluginKitLocalization.actionInvalidParameters)
+            )
+            let result = try await plugin.beginAction(
+                ActionInvocation(reference: reference, source: .test, mode: .foreground)
+            ).result()
+            XCTAssertEqual(result, .failed(message: PluginKitLocalization.actionInvalidParameters))
+        }
+
+        XCTAssertEqual(presentationCount, 0)
+    }
+
+    func testBeginActionRejectsBackgroundAutomaticAndExternalSources() async throws {
+        var presentationCount = 0
+        let plugin = QuitAppsPlugin(
+            runningAppCountProvider: { 2 },
+            selectionPresenter: { presentationCount += 1; return true }
+        )
+        plugin.refresh()
+        let reference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+
+        let disallowedInvocations = [
+            ActionInvocation(reference: reference, source: .test, mode: .background),
+            ActionInvocation(reference: reference, source: .automaticRule, mode: .foreground),
+            ActionInvocation(reference: reference, source: .runLink, mode: .foreground),
+            ActionInvocation(reference: reference, source: .appIntent, mode: .foreground),
+            ActionInvocation(reference: reference, source: .cli, mode: .foreground),
+        ]
+
+        for invocation in disallowedInvocations {
+            let result = try await plugin.beginAction(invocation).result()
+            XCTAssertEqual(result, .failed(message: PluginKitLocalization.actionUnavailable))
+        }
+
+        XCTAssertEqual(presentationCount, 0)
+    }
+
+    func testBeginActionRefreshesCountAndFailsTruthfullyWhenNoAppsRemainOrPresenterFails() async throws {
+        var currentCount = 2
+        var presentationCount = 0
+        let plugin = QuitAppsPlugin(
+            runningAppCountProvider: { currentCount },
+            selectionPresenter: { presentationCount += 1; return true }
+        )
+        plugin.refresh()
+        let reference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+
+        let cancelledHandle = try plugin.beginAction(
+            ActionInvocation(reference: reference, source: .test, mode: .foreground)
+        )
+        cancelledHandle.cancel()
+        let cancelledResult = await cancelledHandle.result()
+        XCTAssertEqual(cancelledResult, .cancelled)
+        XCTAssertEqual(presentationCount, 0)
+
+        plugin.handleQuitOutcome(QuitAppsQuitOutcome(
+            requestedAppCount: 0,
+            failedAppNames: ["OldApp"],
+            errorMessage: "Failed to quit: OldApp"
+        ))
+        XCTAssertEqual(plugin.rowState.errorMessage, "Failed to quit: OldApp")
+
+        currentCount = 0
+        let staleResult = try await plugin.beginAction(
+            ActionInvocation(reference: reference, source: .test, mode: .foreground)
+        ).result()
+        XCTAssertEqual(staleResult, .failed(message: "无正在运行的应用"))
+        XCTAssertFalse(plugin.rowState.isEnabled)
+        XCTAssertNil(plugin.rowState.errorMessage)
+        XCTAssertEqual(presentationCount, 0)
+
+        let failingPlugin = QuitAppsPlugin(
+            runningAppCountProvider: { 1 },
+            selectionPresenter: { false }
+        )
+        failingPlugin.refresh()
+        let failingResult = try await failingPlugin.beginAction(
+            ActionInvocation(reference: reference, source: .test, mode: .foreground)
+        ).result()
+        XCTAssertEqual(failingResult, .failed(message: PluginKitLocalization.actionFailed))
+        XCTAssertEqual(failingPlugin.rowState.errorMessage, PluginKitLocalization.actionFailed)
+
+        currentCount = 2
+        plugin.refresh()
+        plugin.deactivate(reason: .disabled)
+        XCTAssertFalse(plugin.actionAvailability(for: reference).isAvailable)
+        let deactivatedResult = try await plugin.beginAction(
+            ActionInvocation(reference: reference, source: .test, mode: .foreground)
+        ).result()
+        XCTAssertEqual(deactivatedResult, .failed(message: PluginKitLocalization.actionUnavailable))
+        XCTAssertEqual(presentationCount, 0)
+    }
+
+    func testCatalogAndViewModelExcludeProtectedSystemAppsAndSelfProcess() {
+        let hostPID: pid_t = 4242
+        let applications: [any QuitAppRunningApplication] = [
+            FakeQuitAppRunningApplication(processIdentifier: 100, bundleIdentifier: "com.apple.finder", localizedName: "Finder"),
+            FakeQuitAppRunningApplication(processIdentifier: 101, bundleIdentifier: " COM.APPLE.FINDER ", localizedName: "Finder Upper"),
+            FakeQuitAppRunningApplication(processIdentifier: 102, bundleIdentifier: "com.apple.dock", localizedName: "Dock"),
+            FakeQuitAppRunningApplication(processIdentifier: 103, bundleIdentifier: "com.apple.loginwindow", localizedName: "loginwindow"),
+            FakeQuitAppRunningApplication(processIdentifier: 104, bundleIdentifier: "com.apple.SystemUIServer", localizedName: "SystemUIServer"),
+            FakeQuitAppRunningApplication(processIdentifier: 105, bundleIdentifier: "com.apple.WindowManager", localizedName: "WindowManager"),
+            FakeQuitAppRunningApplication(processIdentifier: 106, bundleIdentifier: "com.apple.controlcenter", localizedName: "Control Center"),
+            FakeQuitAppRunningApplication(processIdentifier: 107, bundleIdentifier: "CC.GGBOND.MACTOOLS", localizedName: "MacTools"),
+            FakeQuitAppRunningApplication(processIdentifier: hostPID, bundleIdentifier: "com.example.samepid", localizedName: "Self PID"),
+            FakeQuitAppRunningApplication(processIdentifier: 108, bundleIdentifier: "   ", localizedName: "Whitespace"),
+            FakeQuitAppRunningApplication(processIdentifier: 200, bundleIdentifier: "com.example.notes", localizedName: "Notes"),
+        ]
+
+        let count = QuitAppsApplicationCatalog.applicationCount(
+            from: applications,
+            excludingBundleIdentifier: "cc.ggbond.mactools",
+            excludingProcessIdentifier: hostPID
+        )
+        XCTAssertEqual(count, 1)
+
+        let vm = QuitAppsViewModel(
+            excludingBundleIdentifier: "cc.ggbond.mactools",
+            excludingProcessIdentifier: hostPID
+        )
+        vm.load(applications: applications)
+
+        XCTAssertEqual(vm.entries.map(\.id), ["com.example.notes"])
+    }
+
+    func testConfirmQuitNeverTerminatesProtectedOrSelfAppsAndReportsNoEligibleApps() {
+        let hostPID: pid_t = 5151
+        let finder = FakeQuitAppRunningApplication(
+            processIdentifier: 10,
+            bundleIdentifier: "com.apple.finder",
+            localizedName: "Finder"
+        )
+        let selfByBundle = FakeQuitAppRunningApplication(
+            processIdentifier: 11,
+            bundleIdentifier: "cc.ggbond.mactools",
+            localizedName: "MacTools"
+        )
+        let selfByPID = FakeQuitAppRunningApplication(
+            processIdentifier: hostPID,
+            bundleIdentifier: "com.example.alias",
+            localizedName: "Alias"
+        )
+        let alreadyTerminated = FakeQuitAppRunningApplication(
+            processIdentifier: 12,
+            bundleIdentifier: "com.example.closed",
+            localizedName: "Closed",
+            isTerminated: true
+        )
+
+        let vm = QuitAppsViewModel(
+            excludingBundleIdentifier: "cc.ggbond.mactools",
+            excludingProcessIdentifier: hostPID
+        )
+        vm.entries = [
+            QuitAppEntry(group: QuitAppGroup(id: "com.apple.finder", displayName: "Finder", icon: nil, applications: [finder]), isSelected: false),
+            QuitAppEntry(group: QuitAppGroup(id: "cc.ggbond.mactools", displayName: "MacTools", icon: nil, applications: [selfByBundle]), isSelected: false),
+            QuitAppEntry(group: QuitAppGroup(id: "com.example.alias", displayName: "Alias", icon: nil, applications: [selfByPID]), isSelected: false),
+            QuitAppEntry(group: QuitAppGroup(id: "com.example.closed", displayName: "Closed", icon: nil, applications: [alreadyTerminated]), isSelected: false),
+        ]
+
+        var didFinish = false
+        let outcome = vm.confirmQuit { didFinish = true }
+
+        XCTAssertEqual(finder.terminateCallCount, 0)
+        XCTAssertEqual(selfByBundle.terminateCallCount, 0)
+        XCTAssertEqual(selfByPID.terminateCallCount, 0)
+        XCTAssertEqual(alreadyTerminated.terminateCallCount, 0)
+        XCTAssertFalse(outcome.didSucceed)
+        XCTAssertEqual(outcome.requestedAppCount, 0)
+        XCTAssertTrue(outcome.failedAppNames.isEmpty)
+        XCTAssertNotNil(outcome.errorMessage)
+        XCTAssertEqual(vm.errorMessage, outcome.errorMessage)
+        XCTAssertFalse(didFinish)
+    }
+
+    func testConfirmQuitReportsFailurePartialFailureAndMultiInstanceFailureTruthfully() {
+        let stubborn = FakeQuitAppRunningApplication(
+            processIdentifier: 301,
+            bundleIdentifier: "com.example.stubborn",
+            localizedName: "Stubborn",
+            terminateResult: false
+        )
+        let totalFailVM = QuitAppsViewModel(excludingBundleIdentifier: nil, excludingProcessIdentifier: 9999)
+        totalFailVM.load(applications: [stubborn])
+        var totalDidFinish = false
+        let totalOutcome = totalFailVM.confirmQuit { totalDidFinish = true }
+
+        XCTAssertFalse(totalOutcome.didSucceed)
+        XCTAssertEqual(totalOutcome.requestedAppCount, 0)
+        XCTAssertEqual(totalOutcome.failedAppNames, ["Stubborn"])
+        XCTAssertTrue(totalOutcome.errorMessage?.contains("Stubborn") == true)
+        XCTAssertEqual(totalFailVM.errorMessage, totalOutcome.errorMessage)
+        XCTAssertFalse(totalDidFinish)
+
+        let closingApp = FakeQuitAppRunningApplication(
+            processIdentifier: 302,
+            bundleIdentifier: "com.example.closing",
+            localizedName: "Closing",
+            terminateResult: true
+        )
+        let unsavedApp = FakeQuitAppRunningApplication(
+            processIdentifier: 303,
+            bundleIdentifier: "com.example.unsaved",
+            localizedName: "Unsaved Editor",
+            terminateResult: false
+        )
+        var reportedOutcomes: [QuitAppsQuitOutcome] = []
+        let partialVM = QuitAppsViewModel(
+            excludingBundleIdentifier: nil,
+            excludingProcessIdentifier: 9999,
+            onQuitOutcome: { reportedOutcomes.append($0) }
+        )
+        partialVM.load(applications: [closingApp, unsavedApp])
+        var partialDidFinish = false
+        let partialOutcome = partialVM.confirmQuit { partialDidFinish = true }
+
+        XCTAssertFalse(partialOutcome.didSucceed)
+        XCTAssertEqual(partialOutcome.requestedAppCount, 1)
+        XCTAssertEqual(partialOutcome.failedAppNames, ["Unsaved Editor"])
+        XCTAssertTrue(partialOutcome.errorMessage?.contains("Unsaved Editor") == true)
+        XCTAssertEqual(reportedOutcomes, [partialOutcome])
+        XCTAssertFalse(partialDidFinish)
+
+        partialVM.load(applications: [unsavedApp])
+        XCTAssertEqual(partialVM.errorMessage, partialOutcome.errorMessage)
+
+        partialVM.load(applications: [])
+        XCTAssertNil(partialVM.errorMessage)
+
+        let firstInstance = FakeQuitAppRunningApplication(
+            processIdentifier: 304,
+            bundleIdentifier: "com.example.multi",
+            localizedName: "Multi",
+            terminateResult: true
+        )
+        let secondInstance = FakeQuitAppRunningApplication(
+            processIdentifier: 305,
+            bundleIdentifier: "com.example.multi",
+            localizedName: "Multi",
+            terminateResult: false
+        )
+        let multiVM = QuitAppsViewModel(excludingBundleIdentifier: nil, excludingProcessIdentifier: 9999)
+        multiVM.load(applications: [firstInstance, secondInstance])
+        var multiDidFinish = false
+        let multiOutcome = multiVM.confirmQuit { multiDidFinish = true }
+
+        XCTAssertEqual(firstInstance.terminateCallCount, 1)
+        XCTAssertEqual(secondInstance.terminateCallCount, 1)
+        XCTAssertFalse(multiOutcome.didSucceed)
+        XCTAssertEqual(multiOutcome.requestedAppCount, 0)
+        XCTAssertEqual(multiOutcome.failedAppNames, ["Multi"])
+        XCTAssertFalse(multiDidFinish)
+    }
+
+    func testPluginSurfacesQuitOutcomeFailureAndClearsWhenNoAppsRemain() {
+        var runningCount = 2
+        let plugin = QuitAppsPlugin(runningAppCountProvider: { runningCount })
+        var stateChanges = 0
+        plugin.onStateChange = { stateChanges += 1 }
+        plugin.refresh()
+        stateChanges = 0
+
+        runningCount = 1
+        let failedOutcome = QuitAppsQuitOutcome(
+            requestedAppCount: 1,
+            failedAppNames: ["Editor"],
+            errorMessage: "Failed to quit: Editor"
+        )
+        plugin.handleQuitOutcome(failedOutcome)
+
+        XCTAssertEqual(plugin.rowState.errorMessage, "Failed to quit: Editor")
+        XCTAssertEqual(stateChanges, 1)
+
+        runningCount = 0
+        plugin.refresh()
+
+        XCTAssertNil(plugin.rowState.errorMessage)
+        XCTAssertFalse(plugin.rowState.isEnabled)
+        XCTAssertEqual(stateChanges, 2)
+    }
+
+    func testMultiAppFailureUpdatesRemainingFailedNamesAndPreservesCaseInsensitiveGroupIdentity() {
+        let appA = FakeQuitAppRunningApplication(
+            processIdentifier: 401,
+            bundleIdentifier: "com.example.a",
+            localizedName: "AppA",
+            terminateResult: false
+        )
+        let appB = FakeQuitAppRunningApplication(
+            processIdentifier: 402,
+            bundleIdentifier: "com.example.b",
+            localizedName: "AppB",
+            terminateResult: false
+        )
+        var syncedErrors: [String?] = []
+        let vm = QuitAppsViewModel(
+            excludingBundleIdentifier: nil,
+            excludingProcessIdentifier: 9999,
+            onErrorMessageChange: { syncedErrors.append($0) }
+        )
+        vm.load(applications: [appA, appB])
+        _ = vm.confirmQuit()
+        XCTAssertTrue(vm.errorMessage?.contains("AppA") == true)
+        XCTAssertTrue(vm.errorMessage?.contains("AppB") == true)
+
+        vm.load(applications: [appB])
+        XCTAssertEqual(vm.errorMessage?.contains("AppA"), false)
+        XCTAssertEqual(vm.errorMessage?.contains("AppB"), true)
+        XCTAssertEqual(syncedErrors.last ?? nil, vm.errorMessage)
+
+        vm.load(applications: [])
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertNil(syncedErrors.last ?? "unexpected")
+
+        let upperInstance = FakeQuitAppRunningApplication(
+            processIdentifier: 501,
+            bundleIdentifier: "com.example.MyApp",
+            localizedName: "MyApp",
+            terminateResult: true
+        )
+        let lowerInstance = FakeQuitAppRunningApplication(
+            processIdentifier: 502,
+            bundleIdentifier: "com.example.myapp",
+            localizedName: "MyApp",
+            terminateResult: false
+        )
+        let caseVM = QuitAppsViewModel(excludingBundleIdentifier: nil, excludingProcessIdentifier: 9999)
+        caseVM.load(applications: [upperInstance, lowerInstance])
+        XCTAssertEqual(caseVM.entries.map(\.id), ["com.example.myapp"])
+        caseVM.toggleEntry(id: "com.example.myapp")
+        _ = caseVM.confirmQuit()
+        XCTAssertNotNil(caseVM.errorMessage)
+
+        caseVM.load(applications: [lowerInstance])
+        XCTAssertEqual(caseVM.entries.map(\.id), ["com.example.myapp"])
+        XCTAssertEqual(caseVM.selectedEntries.map(\.id), ["com.example.myapp"])
+        XCTAssertNotNil(caseVM.errorMessage)
     }
 
     private func makeLocalizationBundle() throws -> (bundle: Bundle, directory: URL) {
@@ -244,30 +618,38 @@ final class QuitAppsPluginTests: XCTestCase {
 }
 
 private final class FakeQuitAppRunningApplication: QuitAppRunningApplication {
+    let processIdentifier: pid_t
     let activationPolicy: NSApplication.ActivationPolicy
     let bundleIdentifier: String?
     let localizedName: String?
     let icon: NSImage?
     var isTerminated: Bool
+    let terminateResult: Bool
     private(set) var terminateCallCount = 0
 
     init(
+        processIdentifier: pid_t = -1,
         activationPolicy: NSApplication.ActivationPolicy = .regular,
         bundleIdentifier: String?,
         localizedName: String? = "Example",
         icon: NSImage? = nil,
-        isTerminated: Bool = false
+        isTerminated: Bool = false,
+        terminateResult: Bool = true
     ) {
+        self.processIdentifier = processIdentifier
         self.activationPolicy = activationPolicy
         self.bundleIdentifier = bundleIdentifier
         self.localizedName = localizedName
         self.icon = icon
         self.isTerminated = isTerminated
+        self.terminateResult = terminateResult
     }
 
     func terminate() -> Bool {
         terminateCallCount += 1
-        isTerminated = true
-        return true
+        if terminateResult {
+            isTerminated = true
+        }
+        return terminateResult
     }
 }
