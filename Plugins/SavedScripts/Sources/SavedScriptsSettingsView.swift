@@ -5,9 +5,18 @@ import SwiftUI
 @MainActor
 final class SavedScriptsSettingsSearchFocusController: ObservableObject {
     @Published private(set) var requestID: UInt = 0
+    private var hasPendingFocusRequest = false
 
     func requestFocus() {
+        hasPendingFocusRequest = true
         requestID &+= 1
+    }
+
+    @discardableResult
+    func consumePendingFocusRequest() -> Bool {
+        guard hasPendingFocusRequest else { return false }
+        hasPendingFocusRequest = false
+        return true
     }
 }
 
@@ -21,6 +30,7 @@ struct SavedScriptsSettingsView: View {
     @ObservedObject private var searchFocusController: SavedScriptsSettingsSearchFocusController
 
     @State private var query = ""
+    @State private var selectedKind: SavedScriptKind?
     @State private var editorRequest: SavedScriptEditorRequest?
     @State private var deletionRequest: SavedScriptDeletionRequest?
     @FocusState private var isSearchFocused: Bool
@@ -74,13 +84,37 @@ struct SavedScriptsSettingsView: View {
                 )))
             )
         }
+        .onAppear {
+            if store.scripts.isEmpty {
+                query = ""
+                selectedKind = nil
+            } else if searchFocusController.consumePendingFocusRequest() {
+                isSearchFocused = true
+            }
+        }
+        .onChange(of: store.scripts.isEmpty) { _, isEmpty in
+            if isEmpty {
+                query = ""
+                selectedKind = nil
+            }
+        }
         .onChange(of: searchFocusController.requestID) {
-            isSearchFocused = true
+            if !store.scripts.isEmpty, searchFocusController.consumePendingFocusRequest() {
+                isSearchFocused = true
+            }
         }
     }
 
     private var librarySection: some View {
-        VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.sectionHeaderContent) {
+        let visibleScripts = store.filteredScripts(
+            query: query,
+            kind: selectedKind,
+            kindTitle: plugin.kindTitle
+        )
+        let hasActiveFilter = !store.scripts.isEmpty
+            && (selectedKind != nil || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        return VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.sectionHeaderContent) {
             HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
                 Label(
                     plugin.localized("settings.library.title", defaultValue: "脚本库"),
@@ -89,19 +123,16 @@ struct SavedScriptsSettingsView: View {
                 .font(PluginSettingsTheme.Typography.sectionTitle)
                 .foregroundStyle(.secondary)
 
-                Text("\(store.scripts.count)/\(SavedScriptsStore.maximumScriptCount)")
-                    .font(PluginSettingsTheme.Typography.statusBadge)
-                    .foregroundStyle(.tertiary)
+                Text(
+                    hasActiveFilter
+                        ? "\(visibleScripts.count)/\(store.scripts.count)"
+                        : "\(store.scripts.count)/\(SavedScriptsStore.maximumScriptCount)"
+                )
+                .font(PluginSettingsTheme.Typography.statusBadge)
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
 
                 Spacer()
-
-                TextField(
-                    plugin.localized("settings.search.placeholder", defaultValue: "搜索脚本"),
-                    text: $query
-                )
-                .focused($isSearchFocused)
-                .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 160, idealWidth: 220, maxWidth: 280)
 
                 Button {
                     editorRequest = SavedScriptEditorRequest(script: .draft(), isNew: true)
@@ -117,17 +148,19 @@ struct SavedScriptsSettingsView: View {
                 .accessibilityIdentifier("mactools.saved-scripts.add")
             }
 
+            if !store.scripts.isEmpty {
+                filterBar
+            }
+
             if store.scripts.isEmpty {
                 emptyLibrary
-            } else if filteredScripts.isEmpty {
-                ContentUnavailableView.search(text: query)
-                    .frame(maxWidth: .infinity, minHeight: 180)
-                    .pluginSettingsCardBackground(.standard)
+            } else if visibleScripts.isEmpty {
+                filteredEmptyLibrary
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(filteredScripts.enumerated()), id: \.element.id) { index, script in
+                    ForEach(Array(visibleScripts.enumerated()), id: \.element.id) { index, script in
                         scriptRow(script)
-                        if index < filteredScripts.count - 1 {
+                        if index < visibleScripts.count - 1 {
                             PluginSettingsListDivider()
                         }
                     }
@@ -149,6 +182,95 @@ struct SavedScriptsSettingsView: View {
                 .foregroundStyle(.red)
             }
         }
+        .pluginSettingsSearchAnchor(
+            pluginID: plugin.metadata.id,
+            entryID: SavedScriptsSettingsSearchEntryID.library
+        )
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(PluginSettingsTheme.Typography.rowDescription)
+                    .foregroundStyle(.secondary)
+
+                TextField(
+                    plugin.localized("settings.search.placeholder", defaultValue: "搜索脚本"),
+                    text: $query
+                )
+                .focused($isSearchFocused)
+                .textFieldStyle(.plain)
+                .font(PluginSettingsTheme.Typography.rowTitle)
+                .accessibilityIdentifier("mactools.saved-scripts.search")
+
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(PluginSettingsTheme.Typography.rowDescription)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(plugin.localized("settings.search.clear", defaultValue: "清除搜索"))
+                    .accessibilityLabel(
+                        plugin.localized("settings.search.clear", defaultValue: "清除搜索")
+                    )
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(minWidth: 160, idealWidth: 260, maxWidth: .infinity)
+            .background(
+                PluginSettingsTheme.Palette.fieldBackground,
+                in: RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.field, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.field, style: .continuous)
+                    .strokeBorder(PluginSettingsTheme.Palette.separator.opacity(0.45), lineWidth: 1)
+            )
+
+            Picker(
+                plugin.localized("editor.kind.title", defaultValue: "类型"),
+                selection: $selectedKind
+            ) {
+                Text(plugin.localized("settings.filter.all", defaultValue: "全部类型"))
+                    .tag(Optional<SavedScriptKind>.none)
+                Divider()
+                ForEach(SavedScriptKind.allCases) { kind in
+                    Label(
+                        plugin.kindTitle(kind),
+                        systemImage: PluginSystemImage.resolvedName(kind.systemImage)
+                    )
+                    .tag(Optional(kind))
+                }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(minWidth: 112, idealWidth: 132, maxWidth: 160)
+            .accessibilityLabel(plugin.localized("editor.kind.title", defaultValue: "类型"))
+            .accessibilityIdentifier("mactools.saved-scripts.filter.kind")
+        }
+    }
+
+    private var filteredEmptyLibrary: some View {
+        ContentUnavailableView {
+            Label(
+                plugin.localized("settings.filter.empty.title", defaultValue: "没有匹配的脚本"),
+                systemImage: "magnifyingglass"
+            )
+        } actions: {
+            Button(plugin.localized("settings.filter.clear", defaultValue: "清除筛选")) {
+                query = ""
+                selectedKind = nil
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, minHeight: 180)
+        .pluginSettingsCardBackground(.standard)
     }
 
     private var emptyLibrary: some View {
@@ -219,7 +341,7 @@ struct SavedScriptsSettingsView: View {
 
             if record != nil {
                 Button {
-                    executionStore.selectedScriptID = script.id
+                    plugin.selectOutput(for: script.id)
                 } label: {
                     Label(
                         plugin.localized("settings.output.show", defaultValue: "查看输出"),
@@ -337,6 +459,10 @@ struct SavedScriptsSettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .pluginSettingsCardBackground(.standard)
         }
+        .pluginSettingsSearchAnchor(
+            pluginID: plugin.metadata.id,
+            entryID: SavedScriptsSettingsSearchEntryID.output
+        )
     }
 
     private var safetySection: some View {
@@ -359,15 +485,10 @@ struct SavedScriptsSettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .pluginSettingsCardBackground(.standard)
         }
-    }
-
-    private var filteredScripts: [SavedScript] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return store.scripts }
-        return store.scripts.filter { script in
-            [script.name, plugin.kindTitle(script.kind), script.workingDirectory]
-                .contains { $0.localizedCaseInsensitiveContains(trimmed) }
-        }
+        .pluginSettingsSearchAnchor(
+            pluginID: plugin.metadata.id,
+            entryID: SavedScriptsSettingsSearchEntryID.safety
+        )
     }
 
     private var selectedRecord: SavedScriptRunRecord? {
