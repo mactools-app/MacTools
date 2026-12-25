@@ -336,6 +336,9 @@ final class LaunchControlFavoritesStore {
     }
 
     private let storage: PluginStorage
+    private var hasCachedFavorites = false
+    private var cachedRawIDs: [String]?
+    private var cachedFavoriteIDs: Set<String> = []
     var onMutation: (() -> Void)?
 
     init(
@@ -350,7 +353,15 @@ final class LaunchControlFavoritesStore {
     }
 
     func favoriteItemIDs() -> Set<String> {
-        Set(storage.stringArray(forKey: StorageKey.storage) ?? [])
+        let raw = storage.stringArray(forKey: StorageKey.storage)
+        if hasCachedFavorites && cachedRawIDs == raw {
+            return cachedFavoriteIDs
+        }
+        let parsed = Set(raw ?? [])
+        hasCachedFavorites = true
+        cachedRawIDs = raw
+        cachedFavoriteIDs = parsed
+        return parsed
     }
 
     func isFavorite(_ itemID: String) -> Bool {
@@ -359,14 +370,19 @@ final class LaunchControlFavoritesStore {
 
     @discardableResult
     func setFavorite(_ isFavorite: Bool, for itemID: String) -> Bool {
-        var favorites = favoriteItemIDs()
+        let current = favoriteItemIDs()
+        var favorites = current
         if isFavorite {
             favorites.insert(itemID)
         } else {
             favorites.remove(itemID)
         }
-        guard favorites != favoriteItemIDs() else { return true }
-        guard LaunchControlPortablePreferences.store(storage).commit([StorageKey.storage: .strings(favorites.sorted())]) else { return false }
+        guard favorites != current else { return true }
+        let sorted = favorites.sorted()
+        guard LaunchControlPortablePreferences.store(storage).commit([StorageKey.storage: .strings(sorted)]) else { return false }
+        hasCachedFavorites = true
+        cachedRawIDs = sorted
+        cachedFavoriteIDs = favorites
         onMutation?()
         return true
     }
@@ -381,6 +397,9 @@ final class LaunchControlNotesStore {
     }
 
     private let storage: PluginStorage
+    private var hasCachedData = false
+    private var cachedRawData: Data?
+    private var cachedNotes: [String: String] = [:]
     var onMutation: (() -> Void)?
 
     init(
@@ -393,13 +412,20 @@ final class LaunchControlNotesStore {
     }
 
     func allNotes() -> [String: String] {
-        guard
-            let data = storage.data(forKey: StorageKey.storage),
-            let notes = try? JSONDecoder().decode([String: String].self, from: data)
-        else {
-            return [:]
+        let data = storage.data(forKey: StorageKey.storage)
+        if hasCachedData && cachedRawData == data {
+            return cachedNotes
         }
-        return notes
+        let decoded: [String: String]
+        if let data, let notes = try? JSONDecoder().decode([String: String].self, from: data) {
+            decoded = notes
+        } else {
+            decoded = [:]
+        }
+        hasCachedData = true
+        cachedRawData = data
+        cachedNotes = decoded
+        return decoded
     }
 
     func note(for itemID: String) -> String {
@@ -408,18 +434,22 @@ final class LaunchControlNotesStore {
 
     @discardableResult
     func setNote(_ note: String, for itemID: String) -> Bool {
-        var notes = allNotes()
+        let current = allNotes()
+        var notes = current
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             notes.removeValue(forKey: itemID)
         } else {
             notes[itemID] = trimmed
         }
-        guard notes != allNotes() else { return true }
+        guard notes != current else { return true }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(notes),
               LaunchControlPortablePreferences.store(storage).commit([StorageKey.storage: .data(data)]) else { return false }
+        hasCachedData = true
+        cachedRawData = data
+        cachedNotes = notes
         onMutation?()
         return true
     }
