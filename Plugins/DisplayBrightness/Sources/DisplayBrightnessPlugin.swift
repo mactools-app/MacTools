@@ -6,6 +6,7 @@ import MacToolsPluginKit
 
 private enum DisplayBrightnessSettingsSearchEntryID {
     static let shortcutTarget = "shortcut-target"
+    static let actionShortcuts = PluginActionShortcutSettingsConfiguration.settingsSearchEntryID
 }
 
 public final class DisplayBrightnessPluginFactory: NSObject, MacToolsPluginBundleFactory {
@@ -124,7 +125,12 @@ private struct DisplayBrightnessShortcutSession {
 
 @MainActor
 final class DisplayBrightnessPlugin:
-    MacToolsPlugin, PluginShortcutEventHandling, DisplayTopologyRefreshing, PluginSettingsSearchProviding, PluginActionProviding {
+    MacToolsPlugin,
+    PluginShortcutEventHandling,
+    DisplayTopologyRefreshing,
+    PluginSettingsSearchProviding,
+    PluginActionProviding,
+    PluginActionShortcutSettingsProviding {
     var panelItems: [PluginPanelItem] {
         return [
             .row(id: "control", initialPlacement: .featurePanel,
@@ -264,7 +270,7 @@ final class DisplayBrightnessPlugin:
             description: metadata.defaultDescription,
             sections: [
                 PluginSettingsSection(
-                    id: "shortcut-target",
+                    id: DisplayBrightnessSettingsSearchEntryID.shortcutTarget,
                     title: localization.string("settings.shortcutTarget.sectionTitle", defaultValue: "作用范围"),
                     systemImage: "display.2",
                     rows: [
@@ -273,6 +279,16 @@ final class DisplayBrightnessPlugin:
                             title: localization.string("settings.shortcutTarget.title", defaultValue: "快捷键目标"),
                             description: shortcutPreferences.targetMode.description(localization: localization),
                             systemImage: "cursorarrow.motionlines",
+                            keywords: [
+                                localization.string(
+                                    "settings.shortcutTarget.searchKeyword",
+                                    defaultValue: "屏幕"
+                                ),
+                                localization.string(
+                                    "settings.shortcutTarget.searchDescription",
+                                    defaultValue: "选择亮度快捷键控制的显示器范围。"
+                                )
+                            ],
                             control: .picker(
                                 selectionID: shortcutPreferences.targetMode.rawValue,
                                 options: DisplayBrightnessShortcutPreferences.TargetMode.allCases.map {
@@ -287,6 +303,25 @@ final class DisplayBrightnessPlugin:
                     ]
                 )
             ]
+        )
+    }
+
+    var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
+        PluginActionShortcutSettingsConfiguration(
+            title: localization.string(
+                "settings.builtInDisplayShortcuts.title",
+                defaultValue: "内建显示屏快捷键"
+            ),
+            description: localization.string(
+                "settings.builtInDisplayShortcuts.description",
+                defaultValue: "为关闭或恢复内建显示屏分配全局快捷键。"
+            ),
+            systemImage: "display",
+            actionIDs: [
+                Constants.disableBuiltInDisplayActionID,
+                Constants.restoreBuiltInDisplayActionID
+            ],
+            placementAfterSectionID: DisplayBrightnessSettingsSearchEntryID.shortcutTarget
         )
     }
 
@@ -375,10 +410,12 @@ final class DisplayBrightnessPlugin:
 
     func actionAvailability(for reference: ActionReference) -> ActionAvailability {
         if reference.key.actionID == Constants.setBuiltInBrightnessActionID {
-            guard Self.builtInBrightnessPercentage(reference) != nil, controller.canSetBuiltInBrightness else {
-                return .unavailable(PluginKitLocalization.actionUnavailable)
+            guard Self.builtInBrightnessPercentage(reference) != nil else {
+                return .unavailable(PluginKitLocalization.actionInvalidParameters)
             }
-            return .available
+            return controller.canSetBuiltInBrightness
+                ? .available
+                : .unavailable(PluginKitLocalization.actionUnavailable)
         }
         if reference.key.actionID == Constants.setBrightnessActionID {
             return voiceBrightnessTarget(reference) == nil ? .unavailable(PluginKitLocalization.actionUnavailable) : .available
@@ -416,10 +453,11 @@ final class DisplayBrightnessPlugin:
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
         if invocation.reference.key.actionID == Constants.setBuiltInBrightnessActionID {
-            let percent = Self.builtInBrightnessPercentage(invocation.reference)
+            guard let percent = Self.builtInBrightnessPercentage(invocation.reference) else {
+                return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
+            }
             return ActionExecutionHandle { [controller] in
                 guard !Task.isCancelled else { return .cancelled }
-                guard let percent else { return .failed(message: PluginKitLocalization.actionUnavailable) }
                 switch await controller.setBuiltInBrightnessAndWait(Double(percent) / 100) {
                 case .succeeded: return .succeeded()
                 case let .failed(message): return .failed(message: message)
@@ -517,26 +555,30 @@ final class DisplayBrightnessPlugin:
     var settingsSearchEntries: [PluginSettingsSearchEntry] {
         [
             PluginSettingsSearchEntry(
-                id: DisplayBrightnessSettingsSearchEntryID.shortcutTarget,
+                id: DisplayBrightnessSettingsSearchEntryID.actionShortcuts,
                 title: localization.string(
-                    "settings.shortcutTarget.title",
-                    defaultValue: "快捷键目标"
+                    "settings.builtInDisplayShortcuts.title",
+                    defaultValue: "内建显示屏快捷键"
                 ),
                 description: localization.string(
-                    "settings.shortcutTarget.searchDescription",
-                    defaultValue: "选择亮度快捷键控制的显示器范围。"
+                    "settings.builtInDisplayShortcuts.description",
+                    defaultValue: "为关闭或恢复内建显示屏分配全局快捷键。"
                 ),
                 keywords: [
                     localization.string(
-                        "settings.shortcutTarget.sectionTitle",
-                        defaultValue: "作用范围"
+                        "displayDisable.builtInName",
+                        defaultValue: "内建显示屏"
                     ),
                     localization.string(
-                        "settings.shortcutTarget.searchKeyword",
-                        defaultValue: "屏幕"
+                        "displayDisable.action.disable",
+                        defaultValue: "关闭内建显示屏"
+                    ),
+                    localization.string(
+                        "displayDisable.action.restore",
+                        defaultValue: "恢复内建显示屏"
                     )
                 ],
-                systemImage: "display.2"
+                systemImage: "display"
             )
         ]
     }
