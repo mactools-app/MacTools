@@ -47,9 +47,17 @@ final class ClipboardClearPlugin: MacToolsPlugin, PluginActionProviding {
         static let clear = "clear"
     }
 
-    private let pasteboard: NSPasteboard
     private let localization: PluginLocalization
+    private let hasContentsProvider: () -> Bool
+    private let clearContentsHandler: () -> Void
+    private let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools",
+        category: "ClipboardClearPlugin"
+    )
+    private var isActive = true
+    private var activationGeneration: UInt64 = 0
     private var canClearClipboard = false
+    private var didFailLastClear = false
 
     var metadata: PluginMetadata {
         PluginMetadata(
@@ -69,16 +77,23 @@ final class ClipboardClearPlugin: MacToolsPlugin, PluginActionProviding {
 
     init(
         pasteboard: NSPasteboard = .general,
-        localization: PluginLocalization = PluginLocalization(bundle: .main)
+        localization: PluginLocalization = PluginLocalization(bundle: .main),
+        hasContentsProvider: (() -> Bool)? = nil,
+        clearContentsHandler: (() -> Void)? = nil
     ) {
-        self.pasteboard = pasteboard
         self.localization = localization
+        self.hasContentsProvider = hasContentsProvider ?? {
+            Self.hasClipboardContents(in: pasteboard)
+        }
+        self.clearContentsHandler = clearContentsHandler ?? {
+            pasteboard.clearContents()
+        }
         self.rowDescriptor = PluginPanelRowDescriptor(
             controlStyle: .button,
             menuActionBehavior: .dismissBeforeHandling,
             buttonTitleProvider: { localization.string("panel.button.clear", defaultValue: "清空") }
         )
-        canClearClipboard = Self.hasClipboardContents(in: pasteboard)
+        canClearClipboard = self.hasContentsProvider()
     }
 
     var permissionRequirements: [PluginPermissionRequirement] { [] }
@@ -93,7 +108,7 @@ final class ClipboardClearPlugin: MacToolsPlugin, PluginActionProviding {
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.clear),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "clipboard", "pasteboard"],
+                keywords: clearActionKeywords,
                 systemImage: metadata.iconName,
                 risk: .confirmationRequired,
                 confirmation: ActionConfirmation(
@@ -108,40 +123,76 @@ final class ClipboardClearPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     func actionAvailability(for reference: ActionReference) -> ActionAvailability {
-        canClearClipboard
+        if let validationFailure = validationFailureMessage(for: reference) {
+            return .unavailable(validationFailure)
+        }
+        guard isActive else {
+            return .unavailable(PluginKitLocalization.actionUnavailable)
+        }
+        return hasContentsProvider()
             ? .available
-            : .unavailable(metadata.defaultDescription)
+            : .unavailable(emptyClipboardMessage)
     }
 
     var rowState: PluginPanelRowState {
         PluginPanelRowState(
             subtitle: metadata.defaultDescription,
             isOn: false,
-            isEnabled: canClearClipboard,
+            isEnabled: isActive && canClearClipboard,
             isAvailable: true,
             detail: nil,
-            errorMessage: nil
+            errorMessage: lastErrorMessage
         )
     }
 
     func handleAction(_ action: PluginPanelAction) {
+        guard isActive else { return }
         if case .invokeAction(let controlID) = action, controlID == "execute" {
-            clearClipboard()
+            guard hasContentsProvider() else {
+                updateEmptyPasteboardState()
+                return
+            }
+            _ = clearClipboard()
         }
     }
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        guard invocation.reference.key.actionID == ActionID.clear else {
-            return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
+        if let validationFailure = validationFailureMessage(for: invocation.reference) {
+            return ActionExecutionHandle { .failed(message: validationFailure) }
         }
-        guard canClearClipboard else {
-            return ActionExecutionHandle { .failed(message: self.metadata.defaultDescription) }
+        guard isActive else {
+            return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionUnavailable) }
         }
-        clearClipboard()
-        return ActionExecutionHandle { .succeeded() }
+        let expectedGeneration = activationGeneration
+        return ActionExecutionHandle { [weak self] in
+            guard let self, !Task.isCancelled else {
+                return .cancelled
+            }
+            guard self.isActive, self.activationGeneration == expectedGeneration else {
+                return .failed(message: PluginKitLocalization.actionUnavailable)
+            }
+            return self.performCanonicalClear()
+        }
+    }
+
+    func activate(context _: PluginRuntimeContext) {
+        let wasActive = isActive
+        let hadError = didFailLastClear
+        isActive = true
+        didFailLastClear = false
+        syncPasteboardState(forceNotify: !wasActive || hadError)
+    }
+
+    func deactivate(reason _: PluginDeactivationReason) {
+        guard isActive else { return }
+        isActive = false
+        activationGeneration &+= 1
+        didFailLastClear = false
+        onStateChange?()
     }
 
     func refresh() {
+        guard isActive else { return }
         syncPasteboardState(forceNotify: false)
     }
 
@@ -150,23 +201,96 @@ final class ClipboardClearPlugin: MacToolsPlugin, PluginActionProviding {
     func handleSettingsAction(_ action: PluginSettingsAction) {}
     func handleShortcutAction(id: String) {}
 
-    private func syncPasteboardState(forceNotify: Bool) {
-        let hasContents = Self.hasClipboardContents(in: pasteboard)
-        let didChange = canClearClipboard != hasContents
-        canClearClipboard = hasContents
+    private var lastErrorMessage: String? {
+        didFailLastClear ? clearFailedMessage : nil
+    }
 
-        if forceNotify || didChange {
+    private var clearActionKeywords: [String] {
+        var seen = Set<String>()
+        let candidates = [
+            metadata.title,
+            metadata.defaultDescription,
+            "clipboard",
+            "pasteboard",
+            "clear",
+            "clear clipboard",
+            "empty",
+            "wipe",
+            "剪贴板",
+            "剪貼板",
+            "剪貼簿",
+            "清空剪贴板",
+            "清除剪贴板",
+        ]
+        return candidates.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    }
+
+    private var emptyClipboardMessage: String {
+        localization.string("action.unavailable.empty", defaultValue: "剪贴板为空。")
+    }
+
+    private var clearFailedMessage: String {
+        localization.string("error.clearFailed", defaultValue: "无法清空剪贴板。")
+    }
+
+    private func validationFailureMessage(for reference: ActionReference) -> String? {
+        guard reference.key.providerID == metadata.id,
+              reference.key.actionID == ActionID.clear
+        else {
+            return PluginKitLocalization.actionUnavailable
+        }
+        guard reference.schemaVersion == 1,
+              reference.parameters == .empty
+        else {
+            return PluginKitLocalization.actionInvalidParameters
+        }
+        return nil
+    }
+
+    private func performCanonicalClear() -> ActionExecutionResult {
+        guard hasContentsProvider() else {
+            updateEmptyPasteboardState()
+            return .failed(message: emptyClipboardMessage)
+        }
+        return clearClipboard()
+    }
+
+    private func updateEmptyPasteboardState() {
+        let didChange = canClearClipboard || didFailLastClear
+        canClearClipboard = false
+        didFailLastClear = false
+        if didChange {
             onStateChange?()
         }
     }
 
-    private func clearClipboard() {
-        pasteboard.clearContents()
-        syncPasteboardState(forceNotify: true)
-        Logger(
-            subsystem: Bundle.main.bundleIdentifier ?? "com.example.mactools",
-            category: "ClipboardClearPlugin"
-        ).info("Clipboard cleared")
+    private func syncPasteboardState(forceNotify: Bool) {
+        let hasContents = hasContentsProvider()
+        let didChange = canClearClipboard != hasContents
+        canClearClipboard = hasContents
+        let clearedError = !hasContents && didFailLastClear
+        if clearedError {
+            didFailLastClear = false
+        }
+
+        if forceNotify || didChange || clearedError {
+            onStateChange?()
+        }
+    }
+
+    @discardableResult
+    private func clearClipboard() -> ActionExecutionResult {
+        clearContentsHandler()
+        let hasContents = hasContentsProvider()
+        canClearClipboard = hasContents
+        didFailLastClear = hasContents
+        onStateChange?()
+        if hasContents {
+            logger.error("Clipboard still contains items after clear request")
+            return .failed(message: clearFailedMessage)
+        }
+        logger.info("Clipboard cleared")
+        return .succeeded()
     }
 
     nonisolated private static func hasClipboardContents(in pasteboard: NSPasteboard) -> Bool {
