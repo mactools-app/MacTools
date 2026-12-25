@@ -34,10 +34,15 @@ enum JBLSenseLiteBLEBatteryParser {
 
     // MARK: - Feature IDs
 
+    private static let headerLength = 10
+    private static let featureRecordLength = 5
+    private static let minimumPacketLength = headerLength + featureRecordLength
+    private static let maxBatteryLevel: UInt8 = 100
+
     private static let leftBatteryFeatureID: UInt8 = 0x0D
     private static let rightBatteryFeatureID: UInt8 = 0x0E
     private static let caseBatteryFeatureID: UInt8 = 0x03
-    private static let statusFeatureID: UInt8 = 0x34
+    private static let caseBatterySubFeatureID: UInt8 = 0x1F
 
     // MARK: - Battery Reading
 
@@ -61,73 +66,76 @@ enum JBLSenseLiteBLEBatteryParser {
     /// - Parameter data: Raw notification data from RX characteristic
     /// - Returns: Parsed battery reading, or nil if data is invalid
     static func parseBatteryNotification(_ data: Data) -> BatteryReading? {
-        guard data.count >= 10 else { return nil }
+        guard data.count >= minimumPacketLength else { return nil }
 
-        // Verify header: 00 DD 03 00 01 00
-        let header: [UInt8] = [0x00, 0xDD, 0x03, 0x00, 0x01, 0x00]
-        guard data.prefix(6).elementsEqual(header) else { return nil }
+        return data.withUnsafeBytes { rawBuffer -> BatteryReading? in
+            guard hasValidHeader(rawBuffer) else { return nil }
 
-        let bytes = [UInt8](data)
-        var leftBattery: Int?
-        var rightBattery: Int?
-        var caseBattery: Int?
+            var leftBattery: Int?
+            var rightBattery: Int?
+            var caseBattery: Int?
 
-        // Scan for feature patterns: [ID] 00 01 00 [level]
-        var i = 6 // Skip header
-        while i + 4 < bytes.count {
-            // Left battery: 0D 00 01 00 [level]
-            if bytes[i] == leftBatteryFeatureID,
-               bytes[i + 1] == 0x00,
-               bytes[i + 2] == 0x01,
-               bytes[i + 3] == 0x00 {
-                let level = Int(bytes[i + 4])
-                if (0...100).contains(level) {
-                    leftBattery = level
+            let lastCandidateIndex = rawBuffer.count - featureRecordLength
+            var index = headerLength
+            while index <= lastCandidateIndex {
+                switch rawBuffer[index] {
+                case leftBatteryFeatureID
+                    where rawBuffer[index + 1] == 0x00
+                       && rawBuffer[index + 2] == 0x01
+                       && rawBuffer[index + 3] == 0x00:
+                    if let level = decodeBatteryLevel(rawBuffer[index + 4]) {
+                        leftBattery = level
+                    }
+                    index += featureRecordLength
+
+                case rightBatteryFeatureID
+                    where rawBuffer[index + 1] == 0x00
+                       && rawBuffer[index + 2] == 0x01
+                       && rawBuffer[index + 3] == 0x00:
+                    if let level = decodeBatteryLevel(rawBuffer[index + 4]) {
+                        rightBattery = level
+                    }
+                    index += featureRecordLength
+
+                case caseBatteryFeatureID
+                    where rawBuffer[index + 1] == caseBatterySubFeatureID
+                       && rawBuffer[index + 2] == 0x01
+                       && rawBuffer[index + 3] == 0x00:
+                    if let level = decodeBatteryLevel(rawBuffer[index + 4]) {
+                        caseBattery = level
+                    }
+                    index += featureRecordLength
+
+                default:
+                    index += 1
                 }
-                i += 5
-                continue
             }
 
-            // Right battery: 0E 00 01 00 [level]
-            if bytes[i] == rightBatteryFeatureID,
-               bytes[i + 1] == 0x00,
-               bytes[i + 2] == 0x01,
-               bytes[i + 3] == 0x00 {
-                let level = Int(bytes[i + 4])
-                if (0...100).contains(level) {
-                    rightBattery = level
-                }
-                i += 5
-                continue
+            guard leftBattery != nil || rightBattery != nil || caseBattery != nil else {
+                return nil
             }
 
-            // Case battery: 03 1F 01 00 [level]
-            if bytes[i] == caseBatteryFeatureID,
-               bytes[i + 1] == 0x1F,
-               bytes[i + 2] == 0x01,
-               bytes[i + 3] == 0x00 {
-                let level = Int(bytes[i + 4])
-                if (0...100).contains(level) {
-                    caseBattery = level
-                }
-                i += 5
-                continue
-            }
-
-            i += 1
+            return BatteryReading(
+                leftBattery: leftBattery,
+                rightBattery: rightBattery,
+                caseBattery: caseBattery,
+                isValid: true
+            )
         }
+    }
 
-        // At least one battery level must be present and valid
-        guard leftBattery != nil || rightBattery != nil || caseBattery != nil else {
-            return nil
-        }
+    private static func hasValidHeader(_ buffer: UnsafeRawBufferPointer) -> Bool {
+        buffer[0] == 0x00
+            && buffer[1] == 0xDD
+            && buffer[2] == 0x03
+            && buffer[3] == 0x00
+            && buffer[4] == 0x01
+            && buffer[5] == 0x00
+    }
 
-        return BatteryReading(
-            leftBattery: leftBattery,
-            rightBattery: rightBattery,
-            caseBattery: caseBattery,
-            isValid: true
-        )
+    private static func decodeBatteryLevel(_ rawLevel: UInt8) -> Int? {
+        guard rawLevel <= maxBatteryLevel else { return nil }
+        return Int(rawLevel)
     }
 
     /// Check if a device name matches JBL earbuds pattern.
