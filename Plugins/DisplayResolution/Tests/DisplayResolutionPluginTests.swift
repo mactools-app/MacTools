@@ -163,6 +163,207 @@ final class DisplayResolutionPluginTests: XCTestCase {
         XCTAssertEqual(controller.appliedDisplayIDs, [43])
     }
 
+    func testActionRejectsUnknownKeyAndUnsupportedSchemaVersion() async throws {
+        let display = DisplayInfo(
+            id: 42,
+            name: "Studio Display",
+            isBuiltin: false,
+            isMain: true,
+            vendorNumber: 1,
+            modelNumber: 2,
+            serialNumber: 3
+        )
+        let controller = MockDisplayResolutionController(
+            display: display,
+            modes: [makeMode(modeId: 9, width: 2560, height: 1440)]
+        )
+        let plugin = DisplayResolutionPlugin(controller: controller)
+        let validReference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+
+        let unknownAction = ActionReference(
+            key: ActionKey(providerID: plugin.metadata.id, actionID: "unknown-action"),
+            schemaVersion: 1,
+            parameters: validReference.parameters
+        )
+        let wrongProvider = ActionReference(
+            key: ActionKey(providerID: "other-plugin", actionID: validReference.key.actionID),
+            schemaVersion: 1,
+            parameters: validReference.parameters
+        )
+        for invalidKeyReference in [unknownAction, wrongProvider] {
+            XCTAssertEqual(
+                plugin.actionAvailability(for: invalidKeyReference),
+                .unavailable(PluginKitLocalization.actionUnavailable)
+            )
+            let result = try await plugin.beginAction(ActionInvocation(
+                reference: invalidKeyReference,
+                source: .test,
+                mode: .background
+            )).result()
+            XCTAssertEqual(result, .failed(message: PluginKitLocalization.actionUnavailable))
+        }
+
+        for schemaVersion in [0, 2] {
+            let unsupportedVersion = ActionReference(
+                key: validReference.key,
+                schemaVersion: schemaVersion,
+                parameters: validReference.parameters
+            )
+            XCTAssertEqual(
+                plugin.actionAvailability(for: unsupportedVersion),
+                .unavailable(PluginKitLocalization.actionInvalidParameters)
+            )
+            let result = try await plugin.beginAction(ActionInvocation(
+                reference: unsupportedVersion,
+                source: .test,
+                mode: .background
+            )).result()
+            XCTAssertEqual(result, .failed(message: PluginKitLocalization.actionInvalidParameters))
+        }
+
+        XCTAssertTrue(controller.appliedDisplayIDs.isEmpty)
+    }
+
+    func testActionRejectsUnknownMissingAndInvalidParameters() async throws {
+        let display = DisplayInfo(
+            id: 42,
+            name: "Studio Display",
+            isBuiltin: false,
+            isMain: true,
+            vendorNumber: 1,
+            modelNumber: 2,
+            serialNumber: 3
+        )
+        let controller = MockDisplayResolutionController(
+            display: display,
+            modes: [makeMode(modeId: 9, width: 2560, height: 1440)]
+        )
+        let plugin = DisplayResolutionPlugin(controller: controller)
+        let validReference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+        let baseParameters: [String: ActionParameterValue] = Dictionary(
+            uniqueKeysWithValues: validReference.parameters.entries.map { ($0.name, $0.value) }
+        )
+
+        var withUnknown = baseParameters
+        withUnknown["extra"] = .string("unexpected")
+
+        var missingRefreshRate = baseParameters
+        missingRefreshRate.removeValue(forKey: "refresh-rate")
+
+        var wrongTypeWidth = baseParameters
+        wrongTypeWidth["width"] = .string("2560")
+
+        var blankDisplay = baseParameters
+        blankDisplay["display"] = .string("   ")
+
+        var nonPositiveWidth = baseParameters
+        nonPositiveWidth["width"] = .integer(0)
+
+        var negativeRefreshRate = baseParameters
+        negativeRefreshRate["refresh-rate"] = .double(-60)
+
+        let invalidParameterSets = try [
+            withUnknown,
+            missingRefreshRate,
+            wrongTypeWidth,
+            blankDisplay,
+            nonPositiveWidth,
+            negativeRefreshRate,
+        ].map { try ActionParameterSet($0) }
+
+        for parameters in invalidParameterSets {
+            let reference = ActionReference(
+                key: validReference.key,
+                schemaVersion: 1,
+                parameters: parameters
+            )
+            XCTAssertEqual(
+                plugin.actionAvailability(for: reference),
+                .unavailable(PluginKitLocalization.actionInvalidParameters)
+            )
+            let result = try await plugin.beginAction(ActionInvocation(
+                reference: reference,
+                source: .test,
+                mode: .background
+            )).result()
+            XCTAssertEqual(result, .failed(message: PluginKitLocalization.actionInvalidParameters))
+        }
+
+        XCTAssertTrue(controller.appliedDisplayIDs.isEmpty)
+    }
+
+    func testActionRefreshesLiveStateAndDistinguishesDisconnectedDisplayFromVanishedMode() async throws {
+        let display = DisplayInfo(
+            id: 42,
+            name: "Studio Display",
+            isBuiltin: false,
+            isMain: true,
+            vendorNumber: 1,
+            modelNumber: 2,
+            serialNumber: 3
+        )
+        let controller = MockDisplayResolutionController(
+            display: display,
+            modes: [makeMode(modeId: 9, width: 2560, height: 1440)]
+        )
+        let plugin = DisplayResolutionPlugin(controller: controller)
+        let reference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+
+        controller.modes = [makeMode(modeId: 10, width: 1920, height: 1080)]
+        let vanishedModeResult = try await plugin.beginAction(ActionInvocation(
+            reference: reference,
+            source: .test,
+            mode: .background
+        )).result()
+        XCTAssertEqual(vanishedModeResult, .failed(message: "分辨率模式已失效"))
+        XCTAssertEqual(
+            plugin.actionAvailability(for: reference),
+            .unavailable("分辨率模式已失效")
+        )
+
+        controller.displays = []
+        let disconnectedResult = try await plugin.beginAction(ActionInvocation(
+            reference: reference,
+            source: .test,
+            mode: .background
+        )).result()
+        XCTAssertEqual(disconnectedResult, .failed(message: "显示器已断开连接"))
+        XCTAssertEqual(
+            plugin.actionAvailability(for: reference),
+            .unavailable("显示器已断开连接")
+        )
+        XCTAssertTrue(controller.appliedDisplayIDs.isEmpty)
+    }
+
+    func testActionConvertsControllerFailureIntoUserUnderstandableMessage() async throws {
+        let display = DisplayInfo(
+            id: 42,
+            name: "Studio Display",
+            isBuiltin: false,
+            isMain: true,
+            vendorNumber: 1,
+            modelNumber: 2,
+            serialNumber: 3
+        )
+        let controller = MockDisplayResolutionController(
+            display: display,
+            modes: [makeMode(modeId: 9, width: 2560, height: 1440, refreshRate: 0)]
+        )
+        controller.applyResult = .failure(.configureFailed(.cannotComplete))
+        let plugin = DisplayResolutionPlugin(controller: controller)
+        let reference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+
+        let result = try await plugin.beginAction(ActionInvocation(
+            reference: reference,
+            source: .test,
+            mode: .background
+        )).result()
+
+        XCTAssertEqual(result, .failed(message: "切换失败：配置显示模式失败"))
+        XCTAssertEqual(plugin.rowState.errorMessage, "切换失败：配置显示模式失败")
+        XCTAssertEqual(controller.appliedDisplayIDs, [42])
+    }
+
     private func makeMode(
         modeId: Int32,
         width: Int,
@@ -192,8 +393,9 @@ final class DisplayResolutionPluginTests: XCTestCase {
 
 @MainActor
 private final class MockDisplayResolutionController: DisplayResolutionControlling {
-    let displays: [DisplayInfo]
+    var displays: [DisplayInfo]
     var modes: [DisplayResolutionInfo]
+    var applyResult: Result<Void, DisplayResolutionError> = .success(())
     private(set) var appliedDisplayIDs: [CGDirectDisplayID] = []
     private(set) var appliedModes: [DisplayResolutionInfo] = []
 
@@ -221,6 +423,6 @@ private final class MockDisplayResolutionController: DisplayResolutionControllin
     ) -> Result<Void, DisplayResolutionError> {
         appliedDisplayIDs.append(displayID)
         appliedModes.append(info)
-        return .success(())
+        return applyResult
     }
 }
