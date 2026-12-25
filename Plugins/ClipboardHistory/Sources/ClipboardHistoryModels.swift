@@ -1437,83 +1437,224 @@ enum ClipboardRetentionPolicy {
         protectedItemIDs: Set<UUID> = [],
         shortcutRetainedItemIDs: Set<UUID> = []
     ) -> ClipboardRetentionResult {
-        let historyItems = items.filter(\.isInHistory)
-        let newestFirstItems: [ClipboardHistoryItem]
-        if zip(historyItems, historyItems.dropFirst()).allSatisfy({ pair in
-            pair.0.capturedAt >= pair.1.capturedAt
-        }) {
-            newestFirstItems = historyItems
-        } else {
-            newestFirstItems = historyItems.sorted(by: newestFirst)
-        }
-        let unexpired: [ClipboardHistoryItem]
-        if let interval = settings.expiration.interval {
-            let cutoff = now.addingTimeInterval(-interval)
-            unexpired = newestFirstItems.filter {
-                protectedItemIDs.contains($0.id)
-                    || shortcutRetainedItemIDs.contains($0.id)
-                    || $0.lastActivityAt >= cutoff
-            }
-        } else {
-            unexpired = newestFirstItems
-        }
-        let queueProtected = unexpired.filter {
-            protectedItemIDs.contains($0.id)
-        }
-        // Shortcut-retained History remains available until its timer ends, but it does not
-        // consume the ordinary History count or payload budget used for new captures.
-        let shortcutRetained = unexpired.filter {
-            !protectedItemIDs.contains($0.id) && shortcutRetainedItemIDs.contains($0.id)
-        }
-        let recent = unexpired.filter {
-            !protectedItemIDs.contains($0.id) && !shortcutRetainedItemIDs.contains($0.id)
-        }
         let maximumItemCount = max(0, settings.maximumItemCount)
+        let maximumTotalPayloadByteCount = settings.maximumTotalPayloadByteCount
+        let cutoff = settings.expiration.interval.map { now.addingTimeInterval(-$0) }
+        let hasProtectedIDs = !protectedItemIDs.isEmpty
+        let hasShortcutIDs = !shortcutRetainedItemIDs.isEmpty
 
-        // Active sequential queues protect their immutable snapshot until completion or
-        // cancellation. Shortcut-retained items are exempt from ordinary History retention.
-        var retained = queueProtected + shortcutRetained
-        let protectedItemCount = queueProtected.count
-        let protectedPayloadBytes = queueProtected.reduce(0) { $0 + $1.payloadByteCount }
-        var retainedPayloadBytes = protectedPayloadBytes
-        let availableRecentCount = max(0, maximumItemCount - queueProtected.count)
-        var retainedRecentCount = 0
-        for item in recent {
-            if retainedRecentCount >= availableRecentCount {
-                break
+        var isUnifiedSorted = true
+        var isHistoryNewestFirst = true
+        var lastHistoryCapturedAt: Date?
+        var historyCount = 0
+        var nonHistoryCount = 0
+        var protectedItemCount = 0
+        var protectedPayloadBytes = 0
+        var hasProtectedPayloadOverflow = false
+        var recentCount = 0
+        var recentPayloadBytes = 0
+        var fastPathViable = true
+
+        for index in items.indices {
+            let item = items[index]
+            if fastPathViable && isUnifiedSorted && index > 0 && unifiedOrder(item, items[index - 1]) {
+                isUnifiedSorted = false
             }
-            let byteCount = item.payloadByteCount
-            guard retainedPayloadBytes + byteCount <= settings.maximumTotalPayloadByteCount else {
-                continue
+            if item.isInHistory {
+                historyCount += 1
+                if isHistoryNewestFirst {
+                    if let previous = lastHistoryCapturedAt, !(previous >= item.capturedAt) {
+                        isHistoryNewestFirst = false
+                    }
+                    lastHistoryCapturedAt = item.capturedAt
+                }
+                let isProtected = hasProtectedIDs && protectedItemIDs.contains(item.id)
+                let isShortcutRetained = !isProtected && hasShortcutIDs && shortcutRetainedItemIDs.contains(item.id)
+                if isProtected {
+                    protectedItemCount += 1
+                    let (sum, overflow) = protectedPayloadBytes.addingReportingOverflow(item.payloadByteCount)
+                    if overflow {
+                        hasProtectedPayloadOverflow = true
+                        fastPathViable = false
+                    } else {
+                        protectedPayloadBytes = sum
+                    }
+                } else if !isShortcutRetained {
+                    if let cutoff, !(item.lastActivityAt >= cutoff) {
+                        fastPathViable = false
+                    } else {
+                        recentCount += 1
+                        let byteCount = item.payloadByteCount
+                        if byteCount < 0 {
+                            fastPathViable = false
+                        } else if fastPathViable {
+                            let (sum, overflow) = recentPayloadBytes.addingReportingOverflow(byteCount)
+                            if overflow {
+                                fastPathViable = false
+                            } else {
+                                recentPayloadBytes = sum
+                            }
+                        }
+                    }
+                }
+            } else {
+                nonHistoryCount += 1
+                if !item.isSaved {
+                    fastPathViable = false
+                }
             }
-            retained.append(item)
-            retainedPayloadBytes += byteCount
-            retainedRecentCount += 1
         }
-        let retainedIDs = Set(retained.map(\.id))
-        let unifiedItems = items.compactMap { item -> ClipboardHistoryItem? in
-            if retainedIDs.contains(item.id) {
-                var retainedItem = item
-                retainedItem.setHistoryMembership(true)
-                return retainedItem
+
+        if fastPathViable {
+            let totalBytes = protectedPayloadBytes.addingReportingOverflow(recentPayloadBytes)
+            let fitsAllRecent = recentCount == 0
+                || (protectedItemCount + recentCount <= maximumItemCount
+                    && !totalBytes.overflow
+                    && totalBytes.partialValue <= maximumTotalPayloadByteCount)
+            if fitsAllRecent {
+                let resultItems = isUnifiedSorted ? items : items.sorted(by: unifiedOrder)
+                return ClipboardRetentionResult(
+                    items: resultItems,
+                    evictedItemCount: 0,
+                    isCaptureBlockedByProtectedItems:
+                        protectedItemCount >= maximumItemCount
+                        || protectedPayloadBytes >= maximumTotalPayloadByteCount
+                )
             }
-            guard item.isSaved else { return nil }
-            var savedOnlyItem = item
-            savedOnlyItem.setHistoryMembership(false)
-            return savedOnlyItem
-        }.sorted(by: unifiedOrder)
-        let evictedItemCount = historyItems.lazy.filter { !retainedIDs.contains($0.id) }.count
+        }
+
+        return evaluateWithEviction(
+            items,
+            historyCount: historyCount,
+            nonHistoryCount: nonHistoryCount,
+            isHistoryNewestFirst: isHistoryNewestFirst,
+            maximumItemCount: maximumItemCount,
+            maximumTotalPayloadByteCount: maximumTotalPayloadByteCount,
+            cutoff: cutoff,
+            protectedItemIDs: protectedItemIDs,
+            shortcutRetainedItemIDs: shortcutRetainedItemIDs,
+            protectedItemCount: protectedItemCount,
+            protectedPayloadBytes: hasProtectedPayloadOverflow ? nil : protectedPayloadBytes
+        )
+    }
+
+    private static func evaluateWithEviction(
+        _ items: [ClipboardHistoryItem],
+        historyCount: Int,
+        nonHistoryCount: Int,
+        isHistoryNewestFirst: Bool,
+        maximumItemCount: Int,
+        maximumTotalPayloadByteCount: Int,
+        cutoff: Date?,
+        protectedItemIDs: Set<UUID>,
+        shortcutRetainedItemIDs: Set<UUID>,
+        protectedItemCount: Int,
+        protectedPayloadBytes precomputedProtectedPayloadBytes: Int?
+    ) -> ClipboardRetentionResult {
+        let hasProtectedIDs = !protectedItemIDs.isEmpty
+        let hasShortcutIDs = !shortcutRetainedItemIDs.isEmpty
+
+        let sortedHistoryIndices: [Int]?
+        if isHistoryNewestFirst {
+            sortedHistoryIndices = nil
+        } else {
+            var indices: [Int] = []
+            indices.reserveCapacity(historyCount)
+            for index in items.indices where items[index].isInHistory {
+                indices.append(index)
+            }
+            indices.sort { items[$0].capturedAt > items[$1].capturedAt }
+            sortedHistoryIndices = indices
+        }
+
+        let protectedPayloadBytes: Int
+        if let precomputedProtectedPayloadBytes {
+            protectedPayloadBytes = precomputedProtectedPayloadBytes
+        } else if let sortedHistoryIndices {
+            protectedPayloadBytes = sortedHistoryIndices.reduce(0) { sum, index in
+                let item = items[index]
+                return protectedItemIDs.contains(item.id) ? sum + item.payloadByteCount : sum
+            }
+        } else {
+            protectedPayloadBytes = items.reduce(0) { sum, item in
+                guard item.isInHistory && protectedItemIDs.contains(item.id) else { return sum }
+                return sum + item.payloadByteCount
+            }
+        }
+
+        var isSelected = Array(repeating: false, count: items.count)
+        var selectedHistoryCount = 0
+        var retainedPayloadBytes = protectedPayloadBytes
+        let availableRecentCount = max(0, maximumItemCount - protectedItemCount)
+        var retainedRecentCount = 0
+
+        func selectIfRetained(at index: Int) {
+            let item = items[index]
+            let isProtected = hasProtectedIDs && protectedItemIDs.contains(item.id)
+            let isShortcutRetained = !isProtected && hasShortcutIDs && shortcutRetainedItemIDs.contains(item.id)
+            if isProtected || isShortcutRetained {
+                isSelected[index] = true
+                selectedHistoryCount += 1
+                return
+            }
+            if let cutoff, !(item.lastActivityAt >= cutoff) {
+                return
+            }
+            if retainedRecentCount < availableRecentCount {
+                let byteCount = item.payloadByteCount
+                if retainedPayloadBytes + byteCount <= maximumTotalPayloadByteCount {
+                    isSelected[index] = true
+                    selectedHistoryCount += 1
+                    retainedPayloadBytes += byteCount
+                    retainedRecentCount += 1
+                }
+            }
+        }
+
+        if let sortedHistoryIndices {
+            for index in sortedHistoryIndices {
+                selectIfRetained(at: index)
+            }
+        } else {
+            for index in items.indices where items[index].isInHistory {
+                selectIfRetained(at: index)
+            }
+        }
+
+        var unifiedItems: [ClipboardHistoryItem] = []
+        unifiedItems.reserveCapacity(min(items.count, selectedHistoryCount + nonHistoryCount))
+        var evictedItemCount = 0
+        var outputSorted = true
+        for index in items.indices {
+            let item = items[index]
+            if isSelected[index] {
+                if outputSorted, let previous = unifiedItems.last, unifiedOrder(item, previous) {
+                    outputSorted = false
+                }
+                unifiedItems.append(item)
+            } else {
+                if item.isInHistory {
+                    evictedItemCount += 1
+                }
+                guard item.isSaved else { continue }
+                var savedOnlyItem = item
+                savedOnlyItem.setHistoryMembership(false)
+                if outputSorted, let previous = unifiedItems.last, unifiedOrder(savedOnlyItem, previous) {
+                    outputSorted = false
+                }
+                unifiedItems.append(savedOnlyItem)
+            }
+        }
+        if !outputSorted {
+            unifiedItems.sort(by: unifiedOrder)
+        }
         return ClipboardRetentionResult(
             items: unifiedItems,
             evictedItemCount: evictedItemCount,
             isCaptureBlockedByProtectedItems:
                 protectedItemCount >= maximumItemCount
-                || protectedPayloadBytes >= settings.maximumTotalPayloadByteCount
+                || protectedPayloadBytes >= maximumTotalPayloadByteCount
         )
-    }
-
-    private static func newestFirst(_ lhs: ClipboardHistoryItem, _ rhs: ClipboardHistoryItem) -> Bool {
-        lhs.capturedAt > rhs.capturedAt
     }
 
     private static func unifiedOrder(
@@ -1528,7 +1669,28 @@ enum ClipboardRetentionPolicy {
             let rhsActivity = rhs.savedActivityAt ?? rhs.capturedAt
             if lhsActivity != rhsActivity { return lhsActivity > rhsActivity }
         }
-        return lhs.id.uuidString < rhs.id.uuidString
+        return uuidLessThan(lhs.id, rhs.id)
+    }
+
+    private static func uuidLessThan(_ lhs: UUID, _ rhs: UUID) -> Bool {
+        let a = lhs.uuid
+        let b = rhs.uuid
+        if a.0 != b.0 { return a.0 < b.0 }
+        if a.1 != b.1 { return a.1 < b.1 }
+        if a.2 != b.2 { return a.2 < b.2 }
+        if a.3 != b.3 { return a.3 < b.3 }
+        if a.4 != b.4 { return a.4 < b.4 }
+        if a.5 != b.5 { return a.5 < b.5 }
+        if a.6 != b.6 { return a.6 < b.6 }
+        if a.7 != b.7 { return a.7 < b.7 }
+        if a.8 != b.8 { return a.8 < b.8 }
+        if a.9 != b.9 { return a.9 < b.9 }
+        if a.10 != b.10 { return a.10 < b.10 }
+        if a.11 != b.11 { return a.11 < b.11 }
+        if a.12 != b.12 { return a.12 < b.12 }
+        if a.13 != b.13 { return a.13 < b.13 }
+        if a.14 != b.14 { return a.14 < b.14 }
+        return a.15 < b.15
     }
 }
 

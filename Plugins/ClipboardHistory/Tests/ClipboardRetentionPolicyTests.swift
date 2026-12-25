@@ -244,6 +244,92 @@ final class ClipboardRetentionPolicyTests: XCTestCase {
         XCTAssertEqual(afterShortcutExpires.map(\.id), [recent.id])
     }
 
+    func testFastPathSortsUnorderedItemsAndDropsUnsavedNonHistoryItems() {
+        let now = Date(timeIntervalSince1970: 10_000_000)
+        var settings = ClipboardHistorySettings.defaults
+        settings.expiration = .never
+        settings.maximumItemCount = 10
+
+        let older = item(text: "older", date: now.addingTimeInterval(-60), pinned: false)
+        let newer = item(text: "newer", date: now, pinned: false)
+        var orphan = item(text: "orphan", date: now.addingTimeInterval(-30), pinned: false)
+        orphan.setHistoryMembership(false)
+        var savedOnly = item(text: "saved", date: now.addingTimeInterval(-120), pinned: false)
+        savedOnly.setHistoryMembership(false)
+        savedOnly.setSavedMetadata(ClipboardHistorySavedMetadata(title: "Saved", savedAt: now))
+
+        let unorderedResult = ClipboardRetentionPolicy.evaluate(
+            [savedOnly, older, newer],
+            settings: settings,
+            now: now
+        )
+        XCTAssertEqual(unorderedResult.items.map(\.id), [newer.id, older.id, savedOnly.id])
+        XCTAssertEqual(unorderedResult.evictedItemCount, 0)
+
+        let droppedOrphanResult = ClipboardRetentionPolicy.evaluate(
+            [newer, orphan, savedOnly],
+            settings: settings,
+            now: now
+        )
+        XCTAssertEqual(droppedOrphanResult.items.map(\.id), [newer.id, savedOnly.id])
+        XCTAssertEqual(droppedOrphanResult.evictedItemCount, 0)
+    }
+
+    func testNaNTimestampTreatedAsExpired() {
+        let now = Date(timeIntervalSince1970: 10_000_000)
+        var settings = ClipboardHistorySettings.defaults
+        settings.expiration = .oneDay
+        settings.maximumItemCount = 10
+
+        let nanItem = item(
+            text: "nan",
+            date: Date(timeIntervalSinceReferenceDate: .nan),
+            pinned: false
+        )
+        let result = ClipboardRetentionPolicy.evaluate([nanItem], settings: settings, now: now)
+        XCTAssertTrue(result.items.isEmpty)
+        XCTAssertEqual(result.evictedItemCount, 1)
+    }
+
+    func testNegativePayloadByteCountStillRejectsEarlierOversizedItem() {
+        let now = Date(timeIntervalSince1970: 10_000_000)
+        var settings = ClipboardHistorySettings.defaults
+        settings.expiration = .never
+        settings.maximumItemCount = 10
+        settings.maximumTotalPayloadByteCount = 50
+
+        let oversized = logicalItem(text: "oversized", date: now, payloadByteCount: 100)
+        let negative = logicalItem(
+            text: "negative",
+            date: now.addingTimeInterval(-10),
+            payloadByteCount: -60
+        )
+
+        let result = ClipboardRetentionPolicy.evaluate(
+            [oversized, negative],
+            settings: settings,
+            now: now
+        )
+        XCTAssertEqual(result.items.map(\.id), [negative.id])
+        XCTAssertEqual(result.evictedItemCount, 1)
+    }
+
+    func testEqualTimestampTieBreakMatchesUUIDStringOrder() {
+        let now = Date(timeIntervalSince1970: 10_000_000)
+        var settings = ClipboardHistorySettings.defaults
+        settings.expiration = .never
+        settings.maximumItemCount = 10
+
+        let items = (0..<8).map { index in
+            item(text: "tie-\(index)", date: now, pinned: false)
+        }
+        let result = ClipboardRetentionPolicy.evaluate(items, settings: settings, now: now)
+        XCTAssertEqual(
+            result.items.map(\.id.uuidString),
+            items.map(\.id.uuidString).sorted()
+        )
+    }
+
     func testSearchMatchesEachQueryTokenByWordPrefix() {
         let matching = item(text: "foo bar baz", date: Date(), pinned: false)
         let unrelated = item(text: "food bar qux", date: Date(), pinned: false)
