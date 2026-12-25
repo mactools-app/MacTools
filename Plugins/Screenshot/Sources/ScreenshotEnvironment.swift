@@ -87,15 +87,12 @@ final class ScreenshotEnvironment {
         }
     }
 
-    func stamp() -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss.SSS"
-        return formatter.string(from: Date())
+    func stamp(for date: Date = Date()) -> String {
+        ScreenshotTimestampFormatter.shared.string(from: date)
     }
 
-    func fileURL(prefix: String, ext: String) -> URL {
-        saveFolder.appendingPathComponent("\(prefix) \(stamp()).\(ext)")
+    func fileURL(prefix: String, ext: String, date: Date = Date()) -> URL {
+        saveFolder.appendingPathComponent("\(prefix) \(stamp(for: date)).\(ext)")
     }
 
     func pin(_ png: Data, at frame: NSRect, bakedShadow: Bool, name: String, isResult: Bool = false) {
@@ -160,5 +157,53 @@ final class ScreenshotEnvironment {
         savePanel = nil
         for pin in pins { pin.close() }
         pins.removeAll()
+    }
+}
+
+final class ScreenshotTimestampFormatter: @unchecked Sendable {
+    static let shared = ScreenshotTimestampFormatter()
+    static let filenameDateFormat = "yyyy-MM-dd 'at' HH.mm.ss.SSS"
+    static let posixLocale = Locale(identifier: "en_US_POSIX")
+
+    private struct CacheKey: Hashable {
+        let format: String
+        let localeIdentifier: String
+        let timeZone: TimeZone
+    }
+
+    private let lock = NSLock()
+    private var formatters: [CacheKey: DateFormatter] = [:]
+
+    func string(
+        from date: Date,
+        format: String = ScreenshotTimestampFormatter.filenameDateFormat,
+        locale: Locale = ScreenshotTimestampFormatter.posixLocale,
+        timeZone: TimeZone = .current
+    ) -> String {
+        let key = CacheKey(
+            format: format,
+            localeIdentifier: locale.identifier,
+            timeZone: timeZone
+        )
+        lock.lock()
+        defer { lock.unlock() }
+        let formatter: DateFormatter
+        if let cached = formatters[key] {
+            formatter = cached
+        } else {
+            let created = DateFormatter()
+            created.locale = locale
+            created.timeZone = timeZone
+            created.dateFormat = format
+            formatters[key] = created
+            formatter = created
+        }
+        return formatter.string(from: date)
+    }
+
+    var cachedFormatterCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return formatters.count
     }
 }

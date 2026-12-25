@@ -227,6 +227,158 @@ final class ScreenshotPluginTests: XCTestCase {
         XCTAssertEqual(picked, countBeforeDeactivation)
     }
 
+    func testTimestampFormatterCacheMatchesFreshDateFormatterAndKeysByConfiguration() throws {
+        let cache = ScreenshotTimestampFormatter()
+        let date = Date(timeIntervalSince1970: 1_700_000_123.456)
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+
+        func expected(format: String, locale: Locale, timeZone: TimeZone) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.timeZone = timeZone
+            formatter.dateFormat = format
+            return formatter.string(from: date)
+        }
+
+        let utcStamp = cache.string(from: date, timeZone: utc)
+        XCTAssertEqual(
+            utcStamp,
+            expected(
+                format: ScreenshotTimestampFormatter.filenameDateFormat,
+                locale: ScreenshotTimestampFormatter.posixLocale,
+                timeZone: utc
+            )
+        )
+        XCTAssertEqual(cache.cachedFormatterCount, 1)
+
+        XCTAssertEqual(cache.string(from: date, timeZone: utc), utcStamp)
+        XCTAssertEqual(cache.cachedFormatterCount, 1)
+
+        let tokyoStamp = cache.string(from: date, timeZone: tokyo)
+        XCTAssertEqual(
+            tokyoStamp,
+            expected(
+                format: ScreenshotTimestampFormatter.filenameDateFormat,
+                locale: ScreenshotTimestampFormatter.posixLocale,
+                timeZone: tokyo
+            )
+        )
+        XCTAssertNotEqual(tokyoStamp, utcStamp)
+        XCTAssertEqual(cache.cachedFormatterCount, 2)
+
+        let compactStamp = cache.string(from: date, format: "yyyyMMdd-HHmmss", timeZone: utc)
+        XCTAssertEqual(
+            compactStamp,
+            expected(format: "yyyyMMdd-HHmmss", locale: ScreenshotTimestampFormatter.posixLocale, timeZone: utc)
+        )
+        XCTAssertEqual(cache.cachedFormatterCount, 3)
+
+        let frenchLocale = Locale(identifier: "fr_FR")
+        let frenchStamp = cache.string(from: date, format: "EEEE yyyy-MM-dd", locale: frenchLocale, timeZone: utc)
+        XCTAssertEqual(
+            frenchStamp,
+            expected(format: "EEEE yyyy-MM-dd", locale: frenchLocale, timeZone: utc)
+        )
+        XCTAssertEqual(cache.cachedFormatterCount, 4)
+
+        let environment = ScreenshotEnvironment(
+            storage: ScreenshotTestStorage(),
+            localization: PluginLocalization(bundle: .main)
+        )
+        let url = environment.fileURL(prefix: "Fixture", ext: "png", date: date)
+        XCTAssertEqual(
+            url.lastPathComponent,
+            "Fixture \(expected(format: ScreenshotTimestampFormatter.filenameDateFormat, locale: ScreenshotTimestampFormatter.posixLocale, timeZone: .current)).png"
+        )
+    }
+
+    func testTimestampFormatterCacheIsThreadSafeUnderConcurrentFormatting() async throws {
+        let cache = ScreenshotTimestampFormatter()
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let newYork = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let dates = (0..<24).map { Date(timeIntervalSince1970: 1_700_000_000.125 + Double($0) * 3_600.007) }
+        let expectedUTC = dates.map { date -> String in
+            let formatter = DateFormatter()
+            formatter.locale = ScreenshotTimestampFormatter.posixLocale
+            formatter.timeZone = utc
+            formatter.dateFormat = ScreenshotTimestampFormatter.filenameDateFormat
+            return formatter.string(from: date)
+        }
+        let expectedNY = dates.map { date -> String in
+            let formatter = DateFormatter()
+            formatter.locale = ScreenshotTimestampFormatter.posixLocale
+            formatter.timeZone = newYork
+            formatter.dateFormat = ScreenshotTimestampFormatter.filenameDateFormat
+            return formatter.string(from: date)
+        }
+
+        let mismatches = await withTaskGroup(of: Int.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    var errors = 0
+                    for iteration in 0..<50 {
+                        let index = (worker + iteration) % dates.count
+                        let useUTC = (worker + iteration).isMultiple(of: 2)
+                        let actual = cache.string(
+                            from: dates[index],
+                            timeZone: useUTC ? utc : newYork
+                        )
+                        let expected = useUTC ? expectedUTC[index] : expectedNY[index]
+                        if actual != expected {
+                            errors += 1
+                        }
+                    }
+                    return errors
+                }
+            }
+            var total = 0
+            for await count in group {
+                total += count
+            }
+            return total
+        }
+
+        XCTAssertEqual(mismatches, 0)
+        XCTAssertEqual(cache.cachedFormatterCount, 2)
+    }
+
+    func testSettingsPageEnrichesDeclarativeRowsWithSearchKeywords() throws {
+        let storage = ScreenshotTestStorage()
+        let customFolder = "/tmp/ScreenshotSearchFixture"
+        storage.set(customFolder, forKey: "saveFolder")
+        let plugin = makePlugin(storage: storage)
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        guard case let .form(sections) = page.body else {
+            return XCTFail("Expected declarative form settings page")
+        }
+
+        let outputSection = try XCTUnwrap(sections.first { $0.id == "output" })
+        XCTAssertEqual(outputSection.systemImage, "folder")
+        guard case let .rows(outputRows) = outputSection.content else {
+            return XCTFail("Expected rows in output section")
+        }
+        let folderRow = try XCTUnwrap(outputRows.first { $0.id == "save-folder" })
+        XCTAssertEqual(folderRow.systemImage, "folder")
+        XCTAssertTrue(folderRow.keywords.contains("PNG"))
+        XCTAssertTrue(folderRow.keywords.contains("MOV"))
+        XCTAssertTrue(folderRow.keywords.contains("folder"))
+        XCTAssertTrue(folderRow.keywords.contains("ScreenshotSearchFixture"))
+        XCTAssertFalse(folderRow.keywords.contains(outputSection.footer ?? ""))
+
+        let recordingSection = try XCTUnwrap(sections.first { $0.id == "recording" })
+        XCTAssertEqual(recordingSection.systemImage, "record.circle")
+        guard case let .rows(recordingRows) = recordingSection.content else {
+            return XCTFail("Expected rows in recording section")
+        }
+        let autoZoomRow = try XCTUnwrap(recordingRows.first { $0.id == "recording-auto-zoom" })
+        XCTAssertEqual(autoZoomRow.systemImage, "plus.magnifyingglass")
+        XCTAssertTrue(autoZoomRow.keywords.contains("screen recording"))
+        XCTAssertTrue(autoZoomRow.keywords.contains("auto zoom"))
+        XCTAssertTrue(autoZoomRow.keywords.contains("MOV"))
+    }
+
     private func makePlugin(
         storage: PluginStorage? = nil,
         screenAccess: @escaping @MainActor @Sendable () -> Bool = { true },

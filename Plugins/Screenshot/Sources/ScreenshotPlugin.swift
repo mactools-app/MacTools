@@ -32,6 +32,8 @@ final class ScreenshotPlugin: MacToolsPlugin, PluginActionProviding, PluginActio
         static let capture = "capture"
         static let quickCapture = "quick-capture"
         static let shortcutPlacement = "shortcut-placement"
+        static let outputSection = "output"
+        static let recordingSection = "recording"
         static let execute = "execute"
         static let permission = "screen-recording"
         static let folder = "save-folder"
@@ -157,12 +159,17 @@ final class ScreenshotPlugin: MacToolsPlugin, PluginActionProviding, PluginActio
     }
 
     var settingsPage: PluginSettingsPage? {
-        .form(description: metadata.defaultDescription, sections: [
+        let chooseFolderTitle = environment.string("settings.folder.choose", "选择文件夹…")
+        let recordingTitle = environment.string("settings.recording.title", "录屏")
+        let recordingFilename = environment.string("record.filename", "录屏")
+        let scrollingScreenshotName = environment.string("output.longScreenshotName", "长截图")
+
+        return .form(description: metadata.defaultDescription, sections: [
             // The host inserts the canonical action-shortcut section after this
             // zero-row anchor, keeping output settings below the shortcuts.
             PluginSettingsSection(id: ID.shortcutPlacement, rows: []),
             PluginSettingsSection(
-                id: "output",
+                id: ID.outputSection,
                 title: environment.string("settings.output.title", "保存"),
                 systemImage: "folder",
                 footer: environment.string("settings.output.description", "截图完成后默认复制；使用保存按钮可保存 PNG。录屏保存为 MOV，需要 macOS 15 或更高版本。"),
@@ -171,18 +178,42 @@ final class ScreenshotPlugin: MacToolsPlugin, PluginActionProviding, PluginActio
                     title: environment.string("settings.folder.title", "保存位置"),
                     description: environment.saveFolder.path,
                     systemImage: "folder",
-                    control: .action(title: environment.string("settings.folder.choose", "选择文件夹…"), role: .normal)
+                    keywords: [
+                        metadata.title,
+                        chooseFolderTitle,
+                        environment.saveFolderDisplayName,
+                        scrollingScreenshotName,
+                        recordingTitle,
+                        recordingFilename,
+                        "screenshot",
+                        "folder",
+                        "directory",
+                        "path",
+                        "PNG",
+                        "MOV",
+                    ],
+                    control: .action(title: chooseFolderTitle, role: .normal)
                 )]
             ),
             PluginSettingsSection(
-                id: "recording",
-                title: environment.string("settings.recording.title", "录屏"),
+                id: ID.recordingSection,
+                title: recordingTitle,
                 systemImage: "record.circle",
                 rows: [PluginSettingsRow(
                     id: ID.autoZoom,
                     title: environment.string("settings.autoZoom.title", "自动缩放"),
                     description: environment.string("settings.autoZoom.description", "点击或滚动时放大该位置，随后恢复全景。在保存的视频中生成，录制时不改变桌面。"),
                     systemImage: "plus.magnifyingglass",
+                    keywords: [
+                        metadata.title,
+                        recordingFilename,
+                        environment.string("overlay.record.start", "开始录制"),
+                        "screenshot",
+                        "screen recording",
+                        "auto zoom",
+                        "video",
+                        "MOV",
+                    ],
                     control: .toggle(isOn: environment.recordingAutoZoom)
                 )]
             ),
