@@ -13,6 +13,7 @@ final class RightClickSettingsSession: ObservableObject {
     private var isReloading = false
     @Published private(set) var reloadRevision: UInt64 = 0
     var onCommit: (() -> Void)?
+    var onOpenWithAppsChange: (() -> Void)?
     @Published var configuration: RightClickConfiguration {
         didSet {
             guard !isReloading else { return }
@@ -28,6 +29,9 @@ final class RightClickSettingsSession: ObservableObject {
                 return
             }
             onCommit?()
+            if value.openWithApps != oldValue.openWithApps {
+                onOpenWithAppsChange?()
+            }
         }
     }
 
@@ -57,13 +61,30 @@ struct RightClickMenuSettingsView: View {
 
     @ViewBuilder
     var body: some View {
+        Group {
+            switch section {
+            case .directory:
+                directorySection
+            case .copy:
+                copySection
+            case .openWith:
+                openWithSection
+            }
+        }
+        .pluginSettingsSearchAnchor(
+            pluginID: RightClickPlugin.pluginID,
+            entryID: searchEntryID
+        )
+    }
+
+    private var searchEntryID: String {
         switch section {
         case .directory:
-            directorySection
+            RightClickSettingsSearchEntryID.directoryActions
         case .copy:
-            copySection
+            RightClickSettingsSearchEntryID.copyActions
         case .openWith:
-            openWithSection
+            RightClickSettingsSearchEntryID.openWith
         }
     }
 
@@ -112,6 +133,10 @@ struct RightClickMenuSettingsView: View {
                         session.configuration.openWithApps.removeAll { $0.id == app.id }
                     }
                     .environment(\.rightClickLocalization, localization)
+                    .pluginSettingsSearchAnchor(
+                        pluginID: RightClickPlugin.pluginID,
+                        entryID: RightClickSettingsSearchEntryID.openWithApp(app.id)
+                    )
                     if app.id != session.configuration.openWithApps.last?.id {
                         PluginSettingsListDivider()
                     }

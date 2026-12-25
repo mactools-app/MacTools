@@ -64,4 +64,110 @@ final class RightClickPreferencesBackupTests: XCTestCase {
         try FileManager.default.createDirectory(at: fileURL, withIntermediateDirectories: false)
         XCTAssertNil(plugin.makePortablePreferencesBackup(), "An existing unreadable source is not an absent configuration")
     }
+
+    func testSettingsSearchEntriesCoverCustomSectionsWithoutDuplicatingPermissions() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("configuration.json")
+
+        let plugin = RightClickPlugin(configurationFileURL: fileURL)
+        let entries = plugin.settingsSearchEntries
+
+        XCTAssertEqual(
+            entries.map(\.id),
+            [
+                RightClickSettingsSearchEntryID.directoryActions,
+                RightClickSettingsSearchEntryID.copyActions,
+                RightClickSettingsSearchEntryID.openWith,
+            ]
+        )
+
+        if case let .form(sections) = plugin.settingsPage?.body {
+            XCTAssertEqual(sections.map(\.id), entries.map(\.id))
+        } else {
+            XCTFail("Expected form settings page")
+        }
+
+        XCTAssertFalse(entries.contains { $0.id.contains("finder-extension") })
+        XCTAssertFalse(entries.contains { $0.id.hasPrefix("open-with-app.") })
+
+        let directoryEntry = try XCTUnwrap(entries.first { $0.id == RightClickSettingsSearchEntryID.directoryActions })
+        XCTAssertEqual(directoryEntry.systemImage, "folder")
+        XCTAssertTrue(directoryEntry.keywords.contains("新建文件夹"))
+        XCTAssertTrue(directoryEntry.keywords.contains("新建文件"))
+        XCTAssertTrue(directoryEntry.keywords.contains("在终端打开"))
+
+        let copyEntry = try XCTUnwrap(entries.first { $0.id == RightClickSettingsSearchEntryID.copyActions })
+        XCTAssertEqual(copyEntry.systemImage, "doc.on.doc")
+        XCTAssertTrue(copyEntry.keywords.contains("复制文件名"))
+        XCTAssertTrue(copyEntry.keywords.contains("复制绝对路径"))
+        XCTAssertTrue(copyEntry.keywords.contains("复制相对路径"))
+        XCTAssertTrue(copyEntry.keywords.contains("复制转义路径"))
+        XCTAssertTrue(copyEntry.keywords.contains("复制 file:// 链接"))
+
+        let openWithEntry = try XCTUnwrap(entries.first { $0.id == RightClickSettingsSearchEntryID.openWith })
+        XCTAssertEqual(openWithEntry.systemImage, "app.badge")
+        XCTAssertTrue(openWithEntry.keywords.contains("添加"))
+        XCTAssertTrue(openWithEntry.keywords.contains("扩展名"))
+    }
+
+    func testSettingsSearchEntriesGateCustomAppsAndNotifyOnOpenWithChanges() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("configuration.json")
+
+        let resolvedApp = RightClickOpenWithApp(
+            name: "Visual Studio Code",
+            appPath: "/Applications/Visual Studio Code.app",
+            fileExtensions: ["swift", "md"]
+        )
+        let unresolvedApp = RightClickOpenWithApp(
+            name: "Missing Editor",
+            appPath: "",
+            fileExtensions: ["txt"]
+        )
+
+        var initial = RightClickConfiguration()
+        initial.openWithApps = [resolvedApp, unresolvedApp]
+        XCTAssertTrue(RightClickConfigurationStore.save(initial, to: fileURL))
+
+        let plugin = RightClickPlugin(configurationFileURL: fileURL)
+        let entries = plugin.settingsSearchEntries
+
+        XCTAssertEqual(
+            entries.map(\.id),
+            [
+                RightClickSettingsSearchEntryID.directoryActions,
+                RightClickSettingsSearchEntryID.copyActions,
+                RightClickSettingsSearchEntryID.openWith,
+                RightClickSettingsSearchEntryID.openWithApp(resolvedApp.id),
+                RightClickSettingsSearchEntryID.openWithApp(unresolvedApp.id),
+            ]
+        )
+
+        let resolvedEntry = try XCTUnwrap(entries.first { $0.id == RightClickSettingsSearchEntryID.openWithApp(resolvedApp.id) })
+        XCTAssertEqual(resolvedEntry.title, "Visual Studio Code")
+        XCTAssertEqual(resolvedEntry.description, "/Applications/Visual Studio Code.app")
+        XCTAssertEqual(resolvedEntry.systemImage, "app.badge")
+        XCTAssertTrue(resolvedEntry.keywords.contains("swift"))
+        XCTAssertTrue(resolvedEntry.keywords.contains("md"))
+
+        let unresolvedEntry = try XCTUnwrap(entries.first { $0.id == RightClickSettingsSearchEntryID.openWithApp(unresolvedApp.id) })
+        XCTAssertEqual(unresolvedEntry.title, "Missing Editor")
+        XCTAssertEqual(unresolvedEntry.description, "此 Mac 上找不到应用")
+        XCTAssertEqual(unresolvedEntry.systemImage, "exclamationmark.triangle")
+        XCTAssertTrue(unresolvedEntry.keywords.contains("txt"))
+
+        var stateChanges = 0
+        plugin.onStateChange = { stateChanges += 1 }
+
+        plugin.settingsSession.configuration.copyFileURL.toggle()
+        XCTAssertEqual(stateChanges, 0, "Toggling menu flags should not trigger unnecessary host rebuilds")
+
+        plugin.settingsSession.configuration.openWithApps.removeAll()
+        XCTAssertEqual(stateChanges, 1, "Removing configured apps should refresh host settings search entries")
+        XCTAssertFalse(plugin.settingsSearchEntries.contains { $0.id.hasPrefix("open-with-app.") })
+    }
 }
