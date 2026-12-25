@@ -20,12 +20,103 @@ enum SystemSettingCatalogValidationError: Error, Equatable {
 
 @MainActor
 struct SystemSettingCatalog {
+    private struct SearchCacheKey: Equatable {
+        let localizationRevision: Int
+        let runtimeLocaleIdentifier: String
+        let currentLocaleIdentifier: String
+        let bundleID: ObjectIdentifier
+    }
+
+    private struct SearchEntry {
+        let title: String
+        let lowercasedTitle: String
+        let document: String
+        let lowercasedTerms: Set<String>
+
+        init(definition: SystemSettingDefinition, categoryTitle: String, locale: Locale) {
+            let title = definition.title
+            self.title = title
+            self.lowercasedTitle = title.lowercased()
+            self.document = definition.makeSearchDocument(
+                title: title,
+                categoryTitle: categoryTitle,
+                locale: locale
+            )
+            self.lowercasedTerms = Set(definition.searchTerms.map { $0.lowercased() })
+        }
+    }
+
+    @MainActor
+    private final class SearchIndexCache {
+        private var key: SearchCacheKey?
+        private var entries: [SearchEntry] = []
+        private var entriesByID: [SystemSettingID: SearchEntry] = [:]
+
+        func index(
+            for records: [SystemSettingRecord],
+            locale: Locale
+        ) -> (entries: [SearchEntry], entriesByID: [SystemSettingID: SearchEntry]) {
+            let currentKey = SearchCacheKey(
+                localizationRevision: PluginRuntimeLocalization.source.revision,
+                runtimeLocaleIdentifier: PluginRuntimeLocalization.locale.identifier,
+                currentLocaleIdentifier: locale.identifier,
+                bundleID: ObjectIdentifier(MacSettingsStrings.activeBundle)
+            )
+            if key == currentKey {
+                return (entries, entriesByID)
+            }
+
+            var categoryTitles: [SystemSettingCategory: String] = [:]
+            var builtEntries: [SearchEntry] = []
+            builtEntries.reserveCapacity(records.count)
+            var builtByID: [SystemSettingID: SearchEntry] = [:]
+            builtByID.reserveCapacity(records.count)
+
+            for record in records {
+                let category = record.definition.category
+                let categoryTitle = categoryTitles[category] ?? {
+                    let title = category.title
+                    categoryTitles[category] = title
+                    return title
+                }()
+                let entry = SearchEntry(
+                    definition: record.definition,
+                    categoryTitle: categoryTitle,
+                    locale: locale
+                )
+                builtEntries.append(entry)
+                builtByID[record.id] = entry
+            }
+
+            key = currentKey
+            entries = builtEntries
+            entriesByID = builtByID
+            return (builtEntries, builtByID)
+        }
+    }
+
     let records: [SystemSettingRecord]
     // Retain validation metadata without exposing deferred adapters to execution.
     let deferredDefinitions: [SystemSettingID: SystemSettingDefinition]
+    let availableCategories: [SystemSettingCategory]
+    let profileEligibleRecords: [SystemSettingRecord]
+
+    private let recordsByID: [SystemSettingID: SystemSettingRecord]
+    private let recordsByCategory: [SystemSettingCategory: [SystemSettingRecord]]
+    private let searchCache = SearchIndexCache()
 
     init(records: [SystemSettingRecord], deferring deferredIDs: Set<SystemSettingID> = []) throws {
         var ids: Set<SystemSettingID> = []
+        ids.reserveCapacity(records.count)
+        var activeRecords: [SystemSettingRecord] = []
+        activeRecords.reserveCapacity(records.count)
+        var recordsByID: [SystemSettingID: SystemSettingRecord] = [:]
+        recordsByID.reserveCapacity(records.count)
+        var recordsByCategory: [SystemSettingCategory: [SystemSettingRecord]] = [:]
+        var profileEligibleRecords: [SystemSettingRecord] = []
+        var deferredDefinitions: [SystemSettingID: SystemSettingDefinition] = [:]
+        deferredDefinitions.reserveCapacity(deferredIDs.count)
+
         for record in records {
             let definition = record.definition
             guard !definition.id.rawValue.isEmpty else {
@@ -49,47 +140,93 @@ struct SystemSettingCatalog {
             guard !definition.isSensitive || definition.portability != .portable else {
                 throw SystemSettingCatalogValidationError.sensitivePortableValue(definition.id)
             }
+            if deferredIDs.contains(definition.id) {
+                deferredDefinitions[definition.id] = definition
+            } else {
+                activeRecords.append(record)
+                recordsByID[definition.id] = record
+                recordsByCategory[definition.category, default: []].append(record)
+                if definition.isProfileEligible {
+                    profileEligibleRecords.append(record)
+                }
+            }
         }
-        self.records = records.filter { !deferredIDs.contains($0.id) }
-        self.deferredDefinitions = Dictionary(uniqueKeysWithValues: records
-            .filter { deferredIDs.contains($0.id) }
-            .map { ($0.id, $0.definition) })
+        self.records = activeRecords
+        self.deferredDefinitions = deferredDefinitions
+        self.recordsByID = recordsByID
+        self.recordsByCategory = recordsByCategory
+        self.availableCategories = SystemSettingCategory.allCases.filter {
+            recordsByCategory[$0] != nil
+        }
+        self.profileEligibleRecords = profileEligibleRecords
     }
 
     subscript(id: SystemSettingID) -> SystemSettingRecord? {
-        records.first { $0.id == id }
+        recordsByID[id]
+    }
+
+    func records(in category: SystemSettingCategory) -> [SystemSettingRecord] {
+        recordsByCategory[category] ?? []
     }
 
     func search(_ query: String, in records: [SystemSettingRecord]? = nil) -> [SystemSettingRecord] {
         let candidates = records ?? self.records
+        guard !query.isEmpty else { return candidates }
+        let locale = Locale.current
         let tokens = query
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
             .lowercased()
             .split(whereSeparator: \.isWhitespace)
             .map(String.init)
         guard !tokens.isEmpty else { return candidates }
 
-        return candidates.compactMap { record -> (SystemSettingRecord, Int)? in
-            let definition = record.definition
-            let title = definition.title.lowercased()
-            let document = definition.searchDocument
-            guard tokens.allSatisfy({ document.contains($0) }) else { return nil }
-            let score = tokens.reduce(into: 0) { score, token in
-                if title == token { score += 100 }
-                else if title.hasPrefix(token) { score += 60 }
-                else if title.contains(token) { score += 40 }
-                else if definition.searchTerms.contains(where: { $0.lowercased() == token }) { score += 25 }
-                else { score += 10 }
+        let index = searchCache.index(for: self.records, locale: locale)
+        var matches: [(record: SystemSettingRecord, score: Int, title: String)] = []
+
+        if let customRecords = records {
+            matches.reserveCapacity(customRecords.count)
+            for record in customRecords {
+                let entry = index.entriesByID[record.id] ?? SearchEntry(
+                    definition: record.definition,
+                    categoryTitle: record.definition.category.title,
+                    locale: locale
+                )
+                if let score = Self.matchScore(for: entry, tokens: tokens) {
+                    matches.append((record, score, entry.title))
+                }
             }
-            return (record, score)
-        }
-        .sorted {
-            if $0.1 == $1.1 {
-                return $0.0.definition.title.localizedCompare($1.0.definition.title) == .orderedAscending
+        } else {
+            matches.reserveCapacity(self.records.count)
+            for position in self.records.indices {
+                let entry = index.entries[position]
+                if let score = Self.matchScore(for: entry, tokens: tokens) {
+                    matches.append((self.records[position], score, entry.title))
+                }
             }
-            return $0.1 > $1.1
         }
-        .map(\.0)
+
+        matches.sort {
+            if $0.score == $1.score {
+                return $0.title.localizedCompare($1.title) == .orderedAscending
+            }
+            return $0.score > $1.score
+        }
+        return matches.map(\.record)
+    }
+
+    private static func matchScore(for entry: SearchEntry, tokens: [String]) -> Int? {
+        for token in tokens {
+            guard entry.document.contains(token) else { return nil }
+        }
+        var score = 0
+        for token in tokens {
+            if entry.lowercasedTitle == token { score += 100 }
+            else if entry.lowercasedTitle.hasPrefix(token) { score += 60 }
+            else if entry.lowercasedTitle.contains(token) { score += 40 }
+            else if entry.lowercasedTerms.contains(token) { score += 25 }
+            else { score += 10 }
+        }
+        return score
     }
 }
 

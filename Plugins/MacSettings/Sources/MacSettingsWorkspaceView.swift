@@ -264,7 +264,7 @@ struct MacSettingsWorkspaceView: View {
                                         onApply: { controller.apply($0, to: record.id) },
                                         onFavorite: { controller.toggleFavorite(record.id) },
                                         favoriteIndex: section.kind == .favorites
-                                            ? controller.favoriteIDs.firstIndex(of: record.id)
+                                            ? controller.favoriteIndex(of: record.id)
                                             : nil,
                                         favoriteCount: controller.favoriteIDs.count,
                                         onMoveFavorite: { controller.moveFavorite(record.id, by: $0) },
@@ -334,7 +334,7 @@ struct MacSettingsWorkspaceView: View {
     ) -> [MacSettingsPaletteDisplayRow] {
         section.records.map { record in
             let isFavorite = section.kind == .favorites
-                || controller.favoriteIDs.contains(record.id)
+                || controller.isFavorite(record.id)
             return MacSettingsPaletteDisplayRow(
                 record: record,
                 isFavorite: isFavorite,

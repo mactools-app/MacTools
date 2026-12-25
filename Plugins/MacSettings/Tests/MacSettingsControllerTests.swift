@@ -296,4 +296,137 @@ final class MacSettingsControllerTests: XCTestCase {
         XCTAssertEqual(adapter.value, .boolean(true))
     }
 
+    func testCatalogIndexedLookupsAndSearchPreserveRankingAndCategoryOrder() throws {
+        let exact = makeTestRecord(
+            id: "finder.zoom",
+            title: "Zoom",
+            category: .finder,
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(false))
+        )
+        let prefix = makeTestRecord(
+            id: "accessibility.zoom-prefix",
+            title: "Zoom Speed",
+            category: .accessibility,
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(false))
+        )
+        let containsA = makeTestRecord(
+            id: "input.alpha-zoom",
+            title: "Alpha Zoom",
+            category: .input,
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(false))
+        )
+        let containsB = makeTestRecord(
+            id: "input.beta-zoom",
+            title: "Beta Zoom",
+            category: .input,
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(false))
+        )
+        let deferred = makeTestRecord(
+            id: "display.deferred-zoom",
+            title: "Deferred Zoom",
+            category: .display,
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(false))
+        )
+        let catalog = try SystemSettingCatalog(
+            records: [containsB, prefix, deferred, exact, containsA],
+            deferring: [deferred.id]
+        )
+
+        XCTAssertEqual(catalog[exact.id]?.id, exact.id)
+        XCTAssertNil(catalog[deferred.id])
+        XCTAssertEqual(catalog.deferredDefinitions[deferred.id]?.id, deferred.id)
+        XCTAssertEqual(catalog.availableCategories, [.accessibility, .input, .finder])
+        XCTAssertEqual(catalog.records(in: .input).map(\.id), [containsB.id, containsA.id])
+        XCTAssertTrue(catalog.records(in: .display).isEmpty)
+
+        let firstSearch = catalog.search("zoom").map(\.id)
+        let secondSearch = catalog.search("zoom").map(\.id)
+        XCTAssertEqual(firstSearch, [exact.id, prefix.id, containsA.id, containsB.id])
+        XCTAssertEqual(secondSearch, firstSearch)
+        XCTAssertEqual(catalog.search("   ").map(\.id), catalog.records.map(\.id))
+        XCTAssertEqual(catalog.search("zoom", in: [containsB, containsA]).map(\.id), [containsA.id, containsB.id])
+    }
+
+    func testControllerFavoriteAndRecentIndicesStayConsistentAcrossMutations() {
+        let first = makeTestRecord(
+            id: "finder.first",
+            title: "First",
+            category: .finder,
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(false))
+        )
+        let second = makeTestRecord(
+            id: "input.second",
+            title: "Second",
+            category: .input,
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(false))
+        )
+        let third = makeTestRecord(
+            id: "finder.third",
+            title: "Third",
+            category: .finder,
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(false))
+        )
+        let now = Date()
+        let historyStore = InMemorySystemSettingChangeHistoryStore(changes: [
+            SystemSettingChange(
+                settingID: second.id,
+                settingTitle: second.definition.title,
+                previousValue: .boolean(false),
+                newValue: .boolean(true),
+                date: now.addingTimeInterval(-30),
+                verification: .verified,
+                canRollback: true
+            ),
+            SystemSettingChange(
+                settingID: first.id,
+                settingTitle: first.definition.title,
+                previousValue: .boolean(false),
+                newValue: .boolean(true),
+                date: now.addingTimeInterval(-60),
+                verification: .verified,
+                canRollback: true
+            ),
+            SystemSettingChange(
+                settingID: second.id,
+                settingTitle: second.definition.title,
+                previousValue: .boolean(true),
+                newValue: .boolean(false),
+                date: now.addingTimeInterval(-120),
+                verification: .verified,
+                canRollback: true
+            ),
+        ])
+        let controller = MacSettingsController(
+            catalog: makeTestCatalog([first, second, third]),
+            storage: MacSettingsTestStorage(),
+            historyStore: historyStore,
+            profileStore: InMemorySystemSettingsProfileStore()
+        )
+
+        XCTAssertEqual(controller.recentRecords.map(\.id), [second.id, first.id])
+        XCTAssertEqual(controller.rowStates[second.id]?.changedAt, now.addingTimeInterval(-30))
+        XCTAssertEqual(controller.rowStates[first.id]?.changedAt, now.addingTimeInterval(-60))
+        XCTAssertNil(controller.rowStates[third.id]?.changedAt)
+
+        controller.toggleFavorite(third.id)
+        controller.toggleFavorite(first.id)
+        XCTAssertTrue(controller.isFavorite(third.id))
+        XCTAssertEqual(controller.favoriteIndex(of: third.id), 0)
+        XCTAssertEqual(controller.favoriteIndex(of: first.id), 1)
+        XCTAssertFalse(controller.isFavorite(second.id))
+
+        controller.moveFavorite(first.id, by: -1)
+        XCTAssertEqual(controller.favoriteIndex(of: first.id), 0)
+        XCTAssertEqual(controller.favoriteIndex(of: third.id), 1)
+        XCTAssertEqual(
+            controller.paletteSections.map(\.id),
+            ["favorites", "category.input"]
+        )
+
+        controller.toggleFavorite(first.id)
+        XCTAssertFalse(controller.isFavorite(first.id))
+        XCTAssertNil(controller.favoriteIndex(of: first.id))
+        XCTAssertEqual(controller.favoriteIndex(of: third.id), 0)
+    }
+
 }

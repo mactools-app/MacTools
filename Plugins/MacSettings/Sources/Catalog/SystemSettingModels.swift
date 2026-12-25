@@ -299,22 +299,26 @@ enum SystemSettingValueSchema: Codable, Equatable, Sendable {
 }
 
 struct SystemSettingSystemDestination: Codable, Equatable, Sendable {
+    private static let allowedPanes: Set<String> = [
+        "com.apple.Accessibility-Settings.extension", "com.apple.Appearance-Settings.extension",
+        "com.apple.Desktop-Settings.extension", "com.apple.Displays-Settings.extension",
+        "com.apple.Keyboard-Settings.extension", "com.apple.Trackpad-Settings.extension",
+        "com.apple.Mouse-Settings.extension",
+    ]
+    private static let allowedAccessibilityAnchors: Set<String> = [
+        "AX_FEATURE_POINTERCONTROL", "AX_CURSOR_SIZE", "AX_FEATURE_ZOOM", "AX_FEATURE_KEYBOARD",
+    ]
+
     let pane: String
     let anchor: String?
 
     var url: URL? {
         // System Settings uses an opaque URL, not a //host URL or an anchor= query.
         // Only offer destinations whose pane and optional native anchor are known.
-        let panes: Set<String> = [
-            "com.apple.Accessibility-Settings.extension", "com.apple.Appearance-Settings.extension",
-            "com.apple.Desktop-Settings.extension", "com.apple.Displays-Settings.extension",
-            "com.apple.Keyboard-Settings.extension", "com.apple.Trackpad-Settings.extension",
-            "com.apple.Mouse-Settings.extension",
-        ]
-        guard panes.contains(pane) else { return nil }
+        guard Self.allowedPanes.contains(pane) else { return nil }
         if let anchor {
-            let anchors: Set<String> = ["AX_FEATURE_POINTERCONTROL", "AX_CURSOR_SIZE", "AX_FEATURE_ZOOM", "AX_FEATURE_KEYBOARD"]
-            guard pane == "com.apple.Accessibility-Settings.extension", anchors.contains(anchor) else { return nil }
+            guard pane == "com.apple.Accessibility-Settings.extension",
+                  Self.allowedAccessibilityAnchors.contains(anchor) else { return nil }
         }
         var components = URLComponents()
         components.scheme = "x-apple.systempreferences"
@@ -374,12 +378,12 @@ struct SystemSettingDefinition: Identifiable {
             && executionClass != .managedOnly
     }
 
-    var searchDocument: String {
-        ([title, description, category.title] + searchTerms
+    func makeSearchDocument(title: String, categoryTitle: String, locale: Locale) -> String {
+        ([title, description, categoryTitle] + searchTerms
             + MacSettingsStrings.searchAliases(for: $title)
             + MacSettingsStrings.searchAliases(for: $description))
             .joined(separator: " ")
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
             .lowercased()
     }
 

@@ -30,10 +30,22 @@ enum SystemSettingsProgressEvent {
 
 struct SystemSettingsOperationProgress {
     let total: Int
-    var results: [SystemSettingsProfileApplyResult] = []
+    private(set) var results: [SystemSettingsProfileApplyResult] = []
+    private var resultsByID: [SystemSettingID: SystemSettingsProfileApplyResult] = [:]
     var activeSettingID: SystemSettingID?
     var phase: SystemSettingOperationPhase?
     var completed: Int { results.count }
+
+    mutating func append(_ result: SystemSettingsProfileApplyResult) {
+        results.append(result)
+        if resultsByID[result.settingID] == nil {
+            resultsByID[result.settingID] = result
+        }
+    }
+
+    func result(for settingID: SystemSettingID) -> SystemSettingsProfileApplyResult? {
+        resultsByID[settingID]
+    }
 }
 
 struct SystemSettingRecovery: Codable, Equatable, Identifiable {
