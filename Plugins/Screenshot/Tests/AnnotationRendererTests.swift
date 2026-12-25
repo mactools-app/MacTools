@@ -175,6 +175,138 @@ final class AnnotationRendererTests: XCTestCase {
         }
     }
 
+    func testZeroSizeBoundsEmptySelectionAndExtremeScaleReturnNilWithoutCrashing() throws {
+        let source = try checkerboard(width: 64, height: 64)
+        let validSelection = NSRect(x: 0, y: 0, width: 32, height: 32)
+        let rectItem = [Item(shape: .rect(NSRect(x: 4, y: 4, width: 20, height: 20)), stroke: Stroke(color: .red, width: 2))]
+
+        for badSize in [NSSize.zero, NSSize(width: -10, height: 32), NSSize(width: CGFloat.nan, height: 32), NSSize(width: CGFloat.infinity, height: 32)] {
+            let renderer = AnnotationRenderer(image: source, scale: 1, size: badSize)
+            XCTAssertNil(renderer.crop(validSelection, selection: validSelection))
+            XCTAssertNil(renderer.render(selection: validSelection, items: rectItem, radius: 0, shadowSize: 0, shadowColor: .black))
+        }
+
+        let validRenderer = AnnotationRenderer(image: source, scale: 1, size: NSSize(width: 64, height: 64))
+        for badSelection in [NSRect.zero, NSRect(x: 0, y: 0, width: -10, height: 10),
+                             NSRect(x: 0, y: 0, width: CGFloat.nan, height: 10), NSRect(x: CGFloat.infinity, y: 0, width: 10, height: 10)] {
+            XCTAssertNil(validRenderer.crop(badSelection, selection: badSelection))
+            XCTAssertNil(validRenderer.render(selection: badSelection, items: rectItem, radius: 0, shadowSize: 0, shadowColor: .black))
+        }
+
+        for badScale: CGFloat in [0, -1, .nan, .infinity, 10_000] {
+            let renderer = AnnotationRenderer(image: source, scale: badScale, size: NSSize(width: 64, height: 64))
+            XCTAssertNil(renderer.render(selection: validSelection, items: [], radius: 0, shadowSize: 0, shadowColor: .black))
+            XCTAssertNil(renderer.render(selection: validSelection, items: rectItem, radius: 0, shadowSize: 0, shadowColor: .black))
+        }
+
+        XCTAssertEqual(AnnotationRenderer.shadowMargin(for: 0), 0)
+        XCTAssertEqual(AnnotationRenderer.shadowMargin(for: -8), 0)
+        XCTAssertEqual(AnnotationRenderer.shadowMargin(for: .nan), 0)
+        XCTAssertEqual(AnnotationRenderer.shadowMargin(for: .infinity), 0)
+        XCTAssertEqual(AnnotationRenderer.shadowMargin(for: .greatestFiniteMagnitude), 0)
+
+        let zeroEllipse = Item(shape: .ellipse(.zero), stroke: Stroke(color: .red, width: 2))
+        XCTAssertFalse(zeroEllipse.contains(.zero))
+        let validEllipse = Item(shape: .ellipse(NSRect(x: 0, y: 0, width: 20, height: 20)), stroke: Stroke(color: .red, width: 2))
+        XCTAssertFalse(validEllipse.contains(NSPoint(x: CGFloat.nan, y: 10)))
+    }
+
+    func testEmptyTextZeroSizeShapesAndZeroLengthArrowLeaveCanvasUnchanged() throws {
+        let renderer = try whiteRenderer(scale: 2)
+        let selection = NSRect(x: 10, y: 10, width: 120, height: 80)
+        let baseline = try XCTUnwrap(renderer.render(
+            selection: selection, items: [], radius: 0, shadowSize: 0, shadowColor: .black
+        ))
+        let baselinePNG = try ScreenshotImageEncoder.encodePNG(baseline)
+
+        let stroke = Stroke(color: .systemRed, width: 4)
+        let filled = Stroke(color: .systemRed, width: 2, filled: true)
+        let degenerateItems: [Item] = [
+            Item(shape: .text("", at: NSPoint(x: 20, y: 20)), stroke: stroke),
+            Item(shape: .text("NaN", at: NSPoint(x: CGFloat.nan, y: 20)), stroke: stroke),
+            Item(shape: .rect(NSRect(x: 20.25, y: 20.25, width: 0, height: 40)), stroke: filled),
+            Item(shape: .ellipse(NSRect(x: 30, y: 30, width: 20, height: 0)), stroke: stroke),
+            Item(shape: .redaction(NSRect(x: 40.25, y: 20.25, width: 0, height: 40)), stroke: Stroke(color: .black, width: 0)),
+            Item(shape: .mosaic(NSRect(x: 50.25, y: 20.25, width: 0, height: 40)), stroke: stroke),
+            Item(shape: .arrow(from: NSPoint(x: 60, y: 40), to: NSPoint(x: 60, y: 40)), stroke: stroke),
+            Item(shape: .pen([NSPoint(x: 70, y: 40)]), stroke: stroke),
+            Item(shape: .spotlight(NSRect(x: 20, y: 20, width: 0, height: 30)), stroke: stroke),
+        ]
+        let rendered = try XCTUnwrap(renderer.render(
+            selection: selection, items: degenerateItems, radius: .nan, shadowSize: .infinity, shadowColor: .black
+        ))
+        XCTAssertEqual(try ScreenshotImageEncoder.encodePNG(rendered), baselinePNG)
+    }
+
+    func testZeroWidthStrokeDrawsHairlineAcrossAllStrokedShapes() throws {
+        let selection = NSRect(x: 0, y: 0, width: 160, height: 120)
+        let hairline = Stroke(color: .systemRed, width: 0)
+        let shapes: [Shape] = [
+            .rect(NSRect(x: 20, y: 20, width: 80, height: 60)),
+            .ellipse(NSRect(x: 20, y: 20, width: 80, height: 60)),
+            .line(from: NSPoint(x: 20, y: 20), to: NSPoint(x: 100, y: 80)),
+            .arrow(from: NSPoint(x: 20, y: 20), to: NSPoint(x: 100, y: 80)),
+            .pen([NSPoint(x: 20, y: 20), NSPoint(x: 60, y: 80), NSPoint(x: 100, y: 40)]),
+        ]
+
+        for scale: CGFloat in [1, 2] {
+            let renderer = try whiteRenderer(scale: scale)
+            let baselinePNG = try ScreenshotImageEncoder.encodePNG(try XCTUnwrap(
+                renderer.render(selection: selection, items: [], radius: 0, shadowSize: 0, shadowColor: .black)
+            ))
+            for shape in shapes {
+                let raster = try XCTUnwrap(renderer.render(
+                    selection: selection,
+                    items: [Item(shape: shape, stroke: hairline)],
+                    radius: 0, shadowSize: 0, shadowColor: .black
+                ))
+                XCTAssertNotEqual(try ScreenshotImageEncoder.encodePNG(raster), baselinePNG)
+            }
+        }
+    }
+
+    func testRepeatedRendersAndCacheClearPreserveSpotlightTagsTextAndMosaicOutput() throws {
+        let source = try checkerboard(width: 320, height: 240)
+        let size = NSSize(width: 160, height: 120)
+        let selection = NSRect(x: 10, y: 10, width: 140, height: 100)
+        let renderer = AnnotationRenderer(image: source, scale: 2, size: size)
+        let red = Stroke(color: .systemRed, width: 2)
+        let white = Stroke(color: .white, width: 4)
+        let items: [Item] = [
+            Item(shape: .spotlight(NSRect(x: 20, y: 20, width: 45, height: 45)), stroke: red),
+            Item(shape: .spotlight(NSRect(x: 45, y: 35, width: 45, height: 45)), stroke: red),
+            Item(shape: .spotlight(NSRect(x: 105, y: 55, width: 35, height: 40)), stroke: red),
+            Item(shape: .text("Cached", at: NSPoint(x: 24, y: 78)), stroke: red),
+            Item(shape: .tag(1, at: NSPoint(x: 120, y: 32)), stroke: red),
+            Item(shape: .tag(2, at: NSPoint(x: 92, y: 32)), stroke: white),
+            Item(shape: .mosaic(NSRect(x: 20, y: 72, width: 40, height: 28)), stroke: red),
+        ]
+        func export(items: [Item] = items, draft: Item? = nil) throws -> Data {
+            let raster = try XCTUnwrap(renderer.render(
+                selection: selection, items: items, draft: draft,
+                radius: 6, shadowSize: 4, shadowColor: .black
+            ))
+            return try ScreenshotImageEncoder.encodePNG(raster)
+        }
+
+        let first = try export()
+        let second = try export()
+        let third = try export()
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(second, third)
+
+        let withDraft = try export(draft: Item(shape: .spotlight(NSRect(x: 70, y: 70, width: 30, height: 30)), stroke: red))
+        XCTAssertNotEqual(withDraft, first)
+        XCTAssertEqual(try export(), first, "Draft spotlight must not corrupt the cached committed spotlight overlay")
+
+        let movedItems = [Item(shape: .spotlight(NSRect(x: 50, y: 40, width: 45, height: 45)), stroke: red)]
+        XCTAssertNotEqual(try export(items: movedItems), first)
+        XCTAssertEqual(try export(), first)
+
+        renderer.clearCache()
+        XCTAssertEqual(try export(), first)
+    }
+
     private func textImage(_ text: String, scale: CGFloat) throws -> (CGImage, NSSize, NSRect) {
         let size = NSSize(width: 360, height: 90)
         let rep = try XCTUnwrap(NSBitmapImageRep(
