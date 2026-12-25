@@ -459,6 +459,98 @@ final class MouseEnhancerPluginTests: XCTestCase {
         XCTAssertTrue((1.0...4.0).contains(elapsed), "drain took \(elapsed)s")
     }
 
+    func testSettingsPageSearchIndexesVisibleRowsWithoutDuplicates() async throws {
+        let plugin = makePlugin(hostVersion: "1.3.1")
+        plugin.store.setMiddleClickEnabled(true)
+        let host = makePluginHostForTests(
+            plugins: [plugin],
+            loadDynamicPluginsOnInit: false
+        )
+
+        let initialIndex = try await MacToolsSearchIndexBuilder.build(pluginHost: host)
+        XCTAssertEqual(
+            settingsSearchEntryIDs(in: initialIndex, pluginID: plugin.metadata.id),
+            [
+                "mouse-vertical",
+                "mouse-horizontal",
+                "mouse-scroll-step",
+                "mouse-scroll-gain",
+                "mouse-smooth-scrolling",
+                "trackpad-vertical",
+                "trackpad-horizontal",
+                "trackpad-scroll-step",
+                "trackpad-scroll-gain"
+            ]
+        )
+        XCTAssertTrue(
+            matchingEntryIDs(in: initialIndex, query: "Magic Mouse", pluginID: plugin.metadata.id)
+                .isSuperset(of: ["trackpad-vertical", "trackpad-horizontal"])
+        )
+        XCTAssertEqual(
+            matchingEntryIDs(in: initialIndex, query: "smooth scrolling", pluginID: plugin.metadata.id),
+            ["mouse-smooth-scrolling"]
+        )
+        XCTAssertEqual(
+            matchingEntryIDs(in: initialIndex, query: "scroll speed", pluginID: plugin.metadata.id),
+            ["mouse-scroll-gain", "trackpad-scroll-gain"]
+        )
+
+        host.performSettingsAction(
+            pluginID: plugin.metadata.id,
+            action: .setBoolean(controlID: "mouse-smooth-scrolling", value: true)
+        )
+        let smoothIndex = try await MacToolsSearchIndexBuilder.build(pluginHost: host)
+        let smoothEntryIDs = settingsSearchEntryIDs(in: smoothIndex, pluginID: plugin.metadata.id)
+        XCTAssertEqual(smoothEntryIDs.filter { $0 == "mouse-scroll-duration" }.count, 1)
+        XCTAssertTrue(
+            matchingEntryIDs(in: smoothIndex, query: "scroll duration", pluginID: plugin.metadata.id)
+                .contains("mouse-scroll-duration")
+        )
+
+        host.performSettingsAction(
+            pluginID: plugin.metadata.id,
+            action: .setBoolean(controlID: "mouse-smooth-scrolling", value: false)
+        )
+        let disabledIndex = try await MacToolsSearchIndexBuilder.build(pluginHost: host)
+        XCTAssertFalse(
+            settingsSearchEntryIDs(in: disabledIndex, pluginID: plugin.metadata.id)
+                .contains("mouse-scroll-duration")
+        )
+    }
+
+    private func settingsSearchEntryIDs(
+        in index: MacToolsSearchIndex,
+        pluginID: String
+    ) -> [String] {
+        index.items.compactMap { item in
+            guard item.kind == .setting,
+                  case let .navigate(_, .plugin(target)) = item.action,
+                  target.pluginID == pluginID
+            else {
+                return nil
+            }
+            return target.entryID
+        }
+    }
+
+    private func matchingEntryIDs(
+        in index: MacToolsSearchIndex,
+        query: String,
+        pluginID: String
+    ) -> Set<String> {
+        Set(
+            index.results(matching: query).compactMap { item in
+                guard item.kind == .setting,
+                      case let .navigate(_, .plugin(target)) = item.action,
+                      target.pluginID == pluginID
+                else {
+                    return nil
+                }
+                return target.entryID
+            }
+        )
+    }
+
     private func makePlugin(
         storage: MouseEnhancerMemoryStorage? = nil,
         session: MockMouseEnhancerSession? = nil,
