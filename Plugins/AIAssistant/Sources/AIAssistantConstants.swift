@@ -10,6 +10,27 @@ enum AIAssistantConstants {
         static let automation = "automation"
     }
 
+    enum ShortcutGroupID {
+        static let prompts = "ai-assistant-prompts"
+    }
+
+    enum SettingsSectionID {
+        static let preferencesBackup = "preferences-backup"
+        static let service = "ai-service"
+        static let shortcutInput = "shortcut-input"
+        static let selectionCapture = "selection-capture"
+        static let prompts = "ai-prompts"
+    }
+
+    enum SettingsSearchEntryID {
+        static let service = "ai-service"
+        static let serviceBaseURL = "ai-service.base-url"
+        static let serviceAPIKey = "ai-service.api-key"
+        static let serviceModel = "ai-service.model"
+        static let serviceReasoning = "ai-service.reasoning"
+        static let prompts = "ai-prompts"
+    }
+
     enum StorageKey {
         static let shortcutEnabled = "ai-assistant.shortcut.enabled"
         static let shortcutUsesClipboard = "ai-assistant.shortcut.uses-clipboard"
