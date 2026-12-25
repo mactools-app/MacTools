@@ -1,8 +1,46 @@
 import Foundation
 import MacToolsPluginKit
 
+struct AIAssistantPromptStoreValidationError: Error, Equatable, Sendable, LocalizedError {
+    enum Reason: Equatable, Sendable {
+        case blankPromptID
+        case duplicatePromptID(String)
+        case blankPromptName
+        case blankPromptTemplate
+        case nonFiniteTemperature
+    }
+
+    let reason: Reason
+    let errorDescription: String?
+
+    init(
+        reason: Reason,
+        localization: PluginLocalization = PluginLocalization(bundle: .main)
+    ) {
+        self.reason = reason
+        self.errorDescription = Self.localizedMessage(for: reason, localization: localization)
+    }
+
+    private static func localizedMessage(
+        for reason: Reason,
+        localization: PluginLocalization
+    ) -> String {
+        switch reason {
+        case .blankPromptName:
+            return localization.string("settings.prompt.error.emptyName", defaultValue: "模板名称不能为空")
+        case .blankPromptTemplate:
+            return localization.string("prompt.error.missingTextPlaceholder", defaultValue: "提示词必须包含 {{text}}。")
+        case .blankPromptID, .duplicatePromptID, .nonFiniteTemperature:
+            return CocoaError(.fileWriteUnknown).localizedDescription
+        }
+    }
+}
+
 @MainActor
 struct AIAssistantPromptStore {
+    private static let encoder = JSONEncoder()
+    private static let decoder = JSONDecoder()
+
     let storage: PluginStorage
     let localization: PluginLocalization
 
@@ -16,7 +54,8 @@ struct AIAssistantPromptStore {
 
     func loadPrompts() -> [AIAssistantPrompt] {
         if let data = storage.data(forKey: AIAssistantConstants.StorageKey.prompts),
-           let prompts = try? JSONDecoder().decode([AIAssistantPrompt].self, from: data) {
+           let decoded = try? Self.decoder.decode([AIAssistantPrompt].self, from: data),
+           let prompts = Self.sanitizeLoadedPrompts(decoded) {
             return prompts
         }
 
@@ -24,13 +63,30 @@ struct AIAssistantPromptStore {
     }
 
     func savePrompts(_ prompts: [AIAssistantPrompt]) throws {
-        let data = try JSONEncoder().encode(prompts)
-        let previous = storage.object(forKey: AIAssistantConstants.StorageKey.prompts)
-        storage.set(data, forKey: AIAssistantConstants.StorageKey.prompts)
-        guard storage.data(forKey: AIAssistantConstants.StorageKey.prompts) == data else {
-            if let previous { storage.set(previous, forKey: AIAssistantConstants.StorageKey.prompts) }
-            else { storage.removeObject(forKey: AIAssistantConstants.StorageKey.prompts) }
+        try validatePrompts(prompts)
+
+        let data = try Self.encoder.encode(prompts)
+        let key = AIAssistantConstants.StorageKey.prompts
+        let previous = storage.object(forKey: key)
+        storage.set(data, forKey: key)
+        guard storage.data(forKey: key) == data else {
+            if let previous {
+                storage.set(previous, forKey: key)
+            } else {
+                storage.removeObject(forKey: key)
+            }
             throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    func validatePrompts(_ prompts: [AIAssistantPrompt]) throws {
+        var seenIDs = Set<String>()
+        seenIDs.reserveCapacity(prompts.count)
+
+        for prompt in prompts {
+            if let reason = Self.validationFailure(for: prompt, seenIDs: &seenIDs) {
+                throw AIAssistantPromptStoreValidationError(reason: reason, localization: localization)
+            }
         }
     }
 
@@ -66,6 +122,47 @@ struct AIAssistantPromptStore {
             systemPrompt: nil,
             isEnabled: true
         )
+    }
+
+    private static func validationFailure(
+        for prompt: AIAssistantPrompt,
+        seenIDs: inout Set<String>
+    ) -> AIAssistantPromptStoreValidationError.Reason? {
+        let normalizedID = prompt.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedID.isEmpty else {
+            return .blankPromptID
+        }
+        guard !prompt.normalizedName.isEmpty else {
+            return .blankPromptName
+        }
+        if prompt.isEnabled,
+           prompt.template.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .blankPromptTemplate
+        }
+        guard prompt.temperature.isFinite else {
+            return .nonFiniteTemperature
+        }
+        guard seenIDs.insert(normalizedID).inserted else {
+            return .duplicatePromptID(normalizedID)
+        }
+        return nil
+    }
+
+    private static func sanitizeLoadedPrompts(_ prompts: [AIAssistantPrompt]) -> [AIAssistantPrompt]? {
+        if prompts.isEmpty {
+            return []
+        }
+
+        var seenIDs = Set<String>()
+        seenIDs.reserveCapacity(prompts.count)
+        var valid: [AIAssistantPrompt] = []
+        valid.reserveCapacity(prompts.count)
+
+        for prompt in prompts where validationFailure(for: prompt, seenIDs: &seenIDs) == nil {
+            valid.append(prompt)
+        }
+
+        return valid.isEmpty ? nil : valid
     }
 
     static func defaultPrompts(localization: PluginLocalization = PluginLocalization(bundle: .main)) -> [AIAssistantPrompt] {
