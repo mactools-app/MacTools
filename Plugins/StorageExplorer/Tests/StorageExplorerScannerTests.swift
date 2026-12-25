@@ -187,4 +187,88 @@ final class StorageExplorerScannerTests: XCTestCase {
         XCTAssertLessThan(result.size, 10_000)
         XCTAssertEqual(result.childCount, 3)
     }
+
+    func testLowercasePathExtensionMatchesNSStringEdgeCases() {
+        let samples = [
+            "",
+            ".",
+            "..",
+            "...",
+            "....foo",
+            "....TXT",
+            "....app",
+            ".gitignore",
+            "..foo",
+            "...foo",
+            "foo.",
+            "foo..",
+            ".a.b",
+            "a..B",
+            "Mr. Smith",
+            "01. Intro",
+            "report.txt copy",
+            "file.txt ",
+            "foo.bar/baz",
+            "foo.bar/",
+            "a.@",
+            "a.[",
+            "Archive.TAR.GZ",
+            "MyApp.APP",
+            "café.PNG",
+            "文档.PDF",
+            "noext",
+        ]
+        for sample in samples {
+            let expected = (sample as NSString).pathExtension.lowercased()
+            let actual = StorageExplorerScanner.lowercasePathExtension(of: sample)
+            XCTAssertEqual(actual, expected, "Mismatch for \(sample)")
+        }
+    }
+
+    func testCompactScanAggregatesFileTypeTotalsAndLargestFilePerDirectory() async throws {
+        let compactScanner = StorageExplorerScanner(
+            workerCount: 2,
+            publishesItems: false,
+            collectsFileTypeTotals: true,
+            maximumRetainedFiles: 1
+        )
+        let sub = tempDirectory.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let alphaURL = tempDirectory.appendingPathComponent("alpha.TXT")
+        let betaURL = tempDirectory.appendingPathComponent("beta.txt")
+        let spaceURL = tempDirectory.appendingPathComponent("notes.txt copy")
+        let gammaURL = sub.appendingPathComponent("gamma.Bin")
+        let hiddenURL = sub.appendingPathComponent(".hidden")
+        try Data(repeating: 0x01, count: 10000).write(to: alphaURL)
+        try Data(repeating: 0x02, count: 1000).write(to: betaURL)
+        try Data(repeating: 0x05, count: 300).write(to: spaceURL)
+        try Data(repeating: 0x03, count: 8500).write(to: gammaURL)
+        try Data(repeating: 0x04, count: 500).write(to: hiddenURL)
+
+        var snapshot = try await compactScanner.scanSnapshot(rootURL: tempDirectory) { _ in }
+        XCTAssertEqual(snapshot.fileTypeTotals["txt"]?.count, 2)
+        XCTAssertEqual(snapshot.fileTypeTotals["txt"]?.size, 11000)
+        XCTAssertEqual(snapshot.fileTypeTotals["bin"]?.count, 1)
+        XCTAssertEqual(snapshot.fileTypeTotals["bin"]?.size, 8500)
+        XCTAssertEqual(snapshot.fileTypeTotals["—"]?.count, 2)
+        XCTAssertEqual(snapshot.fileTypeTotals["—"]?.size, 800)
+        XCTAssertNil(snapshot.fileTypeTotals["txt copy"])
+
+        let itemNames = Set(snapshot.items.values.map(\.name))
+        XCTAssertTrue(itemNames.contains("alpha.TXT"))
+        XCTAssertTrue(itemNames.contains("gamma.Bin"))
+        XCTAssertFalse(itemNames.contains("beta.txt"))
+        XCTAssertFalse(itemNames.contains(".hidden"))
+
+        let root = try XCTUnwrap(snapshot.tree())
+        XCTAssertEqual(root.size, 20300)
+
+        let fullScanner = StorageExplorerScanner(workerCount: 2, publishesItems: true)
+        var fullSnapshot = try await fullScanner.scanSnapshot(rootURL: tempDirectory) { _ in }
+        let spaceItem = try XCTUnwrap(fullSnapshot.items.values.first { $0.name == "notes.txt copy" })
+        _ = fullSnapshot.removeSubtrees(at: [spaceItem.path])
+        XCTAssertEqual(fullSnapshot.fileTypeTotals["—"]?.count, 1)
+        XCTAssertEqual(fullSnapshot.fileTypeTotals["—"]?.size, 500)
+        XCTAssertNil(fullSnapshot.fileTypeTotals["txt copy"])
+    }
 }
