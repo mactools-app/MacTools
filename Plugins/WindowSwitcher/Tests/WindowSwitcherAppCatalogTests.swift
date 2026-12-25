@@ -1584,6 +1584,132 @@ final class WindowSwitcherAppCatalogTests: XCTestCase {
         XCTAssertEqual(opening.entries.first?.id, helperRow.id)
         XCTAssertEqual(opening.focusedWindowID, helperRow.id)
     }
+
+    func testFixedAndRecentEntryCachesInvalidateOnPolicyAndSnapshotChanges() async throws {
+        let terminal = CatalogAXAccess(number: 10, elementPID: 301)
+        let safari = CatalogAXAccess(number: 11, elementPID: 302)
+        safari.update { $0.focused = true }
+        let offSpace = WindowSwitcherWindowRecord(
+            windowNumber: 12,
+            processIdentifier: 42,
+            title: "  Zeta Window  ",
+            isOnScreen: false,
+            bounds: CGRect(x: 20, y: 20, width: 800, height: 600),
+            hasSpace: true,
+            isOnActiveSpace: false
+        )
+        let catalog = WindowSwitcherAppCatalog(
+            notificationCenter: NotificationCenter(),
+            accessFactory: { $0 == 42 ? terminal : safari },
+            allSpacesCatalog: .init(windowRecordProvider: {
+                [visibleRecord(10, owner: 42), visibleRecord(11, owner: 43), offSpace]
+            }),
+            discovery: .init(
+                applications: {
+                    [.init(processIdentifier: 42, bundleIdentifier: "bench.terminal",
+                           bundlePath: "/Terminal.app", localizedName: "Terminal"),
+                     .init(processIdentifier: 43, bundleIdentifier: "bench.safari",
+                           bundlePath: "/Safari.app", localizedName: "safari", isActive: true)]
+                },
+                isAccessibilityTrusted: { true },
+                isDragging: { false },
+                foregroundPID: { 43 }
+            )
+        )
+        defer { catalog.stop() }
+        catalog.start()
+        try await waitUntil { catalog.isInvocationReady }
+
+        let fixedFirst = fixtureEntries(catalog, sortMode: .fixed)
+        let fixedCached = fixtureEntries(catalog, sortMode: .fixed)
+        XCTAssertEqual(fixedFirst, fixedCached)
+        XCTAssertEqual(fixedFirst.compactMap(\.windowNumber), [11, 10, 12])
+
+        let recentFirst = fixtureEntries(catalog, sortMode: .recentUse)
+        XCTAssertEqual(recentFirst.first?.windowNumber, 11)
+
+        catalog.listingPolicy = WindowSwitcherListingPolicy(
+            includesMinimizedWindows: true,
+            includesOtherDesktopWindows: false,
+            includesFullscreenSpaceWindows: true
+        )
+        XCTAssertEqual(fixtureEntries(catalog, sortMode: .fixed).compactMap(\.windowNumber), [11, 10])
+        XCTAssertEqual(fixtureEntries(catalog, sortMode: .recentUse).compactMap(\.windowNumber), [11, 10])
+
+        terminal.update { $0.number = 15 }
+        catalog.invalidate(processIdentifiers: [42], windowRecords: false)
+        try await waitUntil {
+            self.fixtureEntries(catalog, sortMode: .fixed).compactMap(\.windowNumber) == [11, 15]
+        }
+        XCTAssertEqual(fixtureEntries(catalog, sortMode: .recentUse).compactMap(\.windowNumber), [11, 15])
+    }
+
+    func testMergeAllSpacesEntriesSkipsUnnumberedDuplicatesAndWhitespaceOnlyTitles() {
+        let el1 = AXUIElementCreateApplication(401)
+        let el2 = AXUIElementCreateApplication(402)
+        let el3 = AXUIElementCreateApplication(403)
+        let launchDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let entries: [WindowSwitcherAppEntry] = [
+            WindowSwitcherAppEntry(id: "ax-1", processIdentifier: 42, bundleIdentifier: "fixture",
+                appName: "Fixture", windowTitle: "Alpha", icon: nil, windowElement: el1,
+                isMinimized: false, windowNumber: 1, applicationLaunchDate: launchDate, shortcutToken: nil,
+                bounds: CGRect(x: 10, y: 10, width: 600, height: 400)),
+            WindowSwitcherAppEntry(id: "ax-1-dup", processIdentifier: 42, bundleIdentifier: "fixture",
+                appName: "Fixture", windowTitle: "Duplicate", icon: nil, windowElement: el2,
+                isMinimized: false, windowNumber: 1, applicationLaunchDate: launchDate, shortcutToken: nil,
+                bounds: CGRect(x: 10, y: 10, width: 600, height: 400)),
+            WindowSwitcherAppEntry(id: "ax-unnumbered", processIdentifier: 42, bundleIdentifier: "fixture",
+                appName: "Fixture", windowTitle: "Unnumbered", icon: nil, windowElement: el3,
+                isMinimized: false, windowNumber: nil, applicationLaunchDate: launchDate, shortcutToken: nil,
+                bounds: CGRect(x: 80, y: 80, width: 500, height: 300)),
+        ]
+        let records: [WindowSwitcherWindowRecord] = [
+            visibleRecord(1, owner: 42),
+            WindowSwitcherWindowRecord(windowNumber: 2, processIdentifier: 42, title: "Ambiguous",
+                isOnScreen: true, bounds: CGRect(x: 81, y: 80, width: 500, height: 300), hasSpace: true, isOnActiveSpace: true),
+            WindowSwitcherWindowRecord(windowNumber: 3, processIdentifier: 42, title: " \t\n\u{00A0} ",
+                isOnScreen: true, bounds: CGRect(x: 200, y: 200, width: 500, height: 300), hasSpace: true, isOnActiveSpace: true),
+            WindowSwitcherWindowRecord(windowNumber: 4, processIdentifier: 43, title: "Helper OffSpace",
+                isOnScreen: false, bounds: CGRect(x: 300, y: 200, width: 500, height: 300), hasSpace: true, isOnActiveSpace: false),
+        ]
+
+        let merged = WindowSwitcherAppCatalog.mergeAllSpacesEntries(
+            entries,
+            records: records,
+            knownWindowIDs: [1: "known-1"],
+            helperProcessIdentifiers: [43]
+        )
+        XCTAssertEqual(merged.map(\.id), ["known-1", "ax-unnumbered", "window:cg:42:1700000000.0:4"])
+        XCTAssertEqual(merged.last?.windowOwnerPID, 43)
+        XCTAssertEqual(merged.last?.isOnOtherDesktop, true)
+    }
+
+    func testMatchingFallbackWindowIDRejectsGhostAliasAndDisambiguatesByTitle() {
+        let el1 = AXUIElementCreateApplication(501)
+        let el2 = AXUIElementCreateApplication(502)
+        let bounds = CGRect(x: 20, y: 20, width: 800, height: 600)
+        let numberedTarget = catalogRow("target", owner: 42, number: 7)
+        let ghostRecord = WindowSwitcherWindowRecord(windowNumber: 7, processIdentifier: 42, title: "",
+            isOnScreen: false, bounds: bounds, hasSpace: false, isOnActiveSpace: false)
+        let ghostSnap = WindowSwitcherWindowSnapshot(id: "ghost", element: el1, title: "  \n ", minimized: false,
+            bounds: bounds, windowNumber: 7)
+        let realSnap = WindowSwitcherWindowSnapshot(id: "real", element: el2, title: "Real", minimized: false,
+            bounds: bounds, windowNumber: 7)
+
+        XCTAssertNil(WindowSwitcherAppCatalog.matchingFallbackWindowID(
+            numberedTarget, windows: [ghostSnap, realSnap], records: [ghostRecord]
+        ))
+        XCTAssertEqual(WindowSwitcherAppCatalog.matchingFallbackWindowID(
+            numberedTarget, windows: [realSnap, ghostSnap], records: [ghostRecord]
+        ), "real")
+
+        let unnumberedTarget = WindowSwitcherAppEntry(id: "unnumbered", processIdentifier: 42,
+            bundleIdentifier: "fixture.42", appName: "Fixture", windowTitle: "Real", icon: nil,
+            windowElement: nil, isMinimized: false, windowNumber: nil, shortcutToken: nil, bounds: bounds)
+        XCTAssertEqual(WindowSwitcherAppCatalog.matchingFallbackWindowID(
+            unnumberedTarget, windows: [ghostSnap, realSnap]
+        ), "real")
+    }
 }
 
 private func visibleRecord(_ number: CGWindowID, owner: pid_t, titleIsAvailable: Bool = true) -> WindowSwitcherWindowRecord {
