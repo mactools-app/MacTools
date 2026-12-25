@@ -170,6 +170,171 @@ final class AppleShortcutsPluginTests: XCTestCase {
         )
     }
 
+    func testSettingsSearchEntriesExposeWorkspaceAnchorsAndDiscoveredFolderKeywords() async throws {
+        let workFolder = AppleShortcutFolder(id: UUID(), name: "Work")
+        let personalFolder = AppleShortcutFolder(id: UUID(), name: "Personal")
+        let item = AppleShortcutItem(id: UUID(), name: "Daily Standup")
+        let runner = AppleShortcutsRunnerStub(
+            shortcuts: [item],
+            folders: [workFolder, personalFolder],
+            memberships: [workFolder.id: .success([item])]
+        )
+        let plugin = makePlugin(runner: runner)
+
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.map(\.id),
+            [
+                AppleShortcutsSettingsSearchEntryID.library,
+                AppleShortcutsSettingsSearchEntryID.folders,
+            ]
+        )
+
+        await plugin.controller.performRefresh()
+
+        let entries = plugin.settingsSearchEntries
+        XCTAssertEqual(
+            entries.map(\.id),
+            [
+                AppleShortcutsSettingsSearchEntryID.library,
+                AppleShortcutsSettingsSearchEntryID.folders,
+                AppleShortcutsSettingsSearchEntryID.runSettings,
+                AppleShortcutsSettingsSearchEntryID.globalShortcut,
+            ]
+        )
+        XCTAssertTrue(entries.allSatisfy { !$0.title.isEmpty && !$0.description.isEmpty && !$0.systemImage.isEmpty })
+        let foldersEntry = try XCTUnwrap(entries.first { $0.id == AppleShortcutsSettingsSearchEntryID.folders })
+        XCTAssertTrue(foldersEntry.keywords.contains("Work"))
+        XCTAssertTrue(foldersEntry.keywords.contains("Personal"))
+        XCTAssertEqual(plugin.folder(id: workFolder.id)?.name, "Work")
+        XCTAssertEqual(plugin.folder(id: personalFolder.id)?.name, "Personal")
+        XCTAssertNil(plugin.folder(id: UUID()))
+    }
+
+    func testInlineActionShortcutContextPrefersLiveProviderAndTracksAssignmentRevisions() async throws {
+        let id = UUID()
+        let item = AppleShortcutItem(id: id, name: "Launch Notes")
+        let runner = AppleShortcutsRunnerStub(shortcuts: [item])
+        let plugin = makePlugin(runner: runner)
+        await plugin.controller.performRefresh()
+
+        let fallbackContext = PluginSettingsContext(
+            pluginID: plugin.metadata.id,
+            actionShortcutItems: [
+                PluginSettingsActionShortcutItem(
+                    actionID: item.actionID,
+                    title: item.name,
+                    description: "Fallback",
+                    bindingText: "",
+                    canAssign: true,
+                    canClear: false
+                ),
+            ]
+        )
+
+        let fallbackIndexed = plugin.actionShortcutItemsByActionID(fallback: fallbackContext)
+        XCTAssertEqual(fallbackIndexed[item.actionID]?.bindingText, "")
+        XCTAssertEqual(fallbackIndexed[item.actionID]?.canClear, false)
+
+        var recordedActionID: String?
+        var clearedActionID: String?
+        plugin.inlineShortcutSettingsContextProvider = {
+            PluginSettingsContext(
+                pluginID: plugin.metadata.id,
+                actionShortcutItems: [
+                    PluginSettingsActionShortcutItem(
+                        actionID: item.actionID,
+                        title: item.name,
+                        description: "Live",
+                        bindingText: "⌘⇧N",
+                        canAssign: true,
+                        canClear: true
+                    ),
+                ],
+                recordActionShortcut: { actionID, _ in
+                    recordedActionID = actionID
+                    return nil
+                },
+                clearActionShortcut: { actionID in
+                    clearedActionID = actionID
+                }
+            )
+        }
+
+        let initialRevision = plugin.actionShortcutObserver.revision
+        plugin.actionShortcutAssignmentsDidChange()
+        XCTAssertEqual(plugin.actionShortcutObserver.revision, initialRevision &+ 1)
+
+        let liveContext = plugin.resolvedActionShortcutContext(fallback: fallbackContext)
+        let liveIndexed = plugin.actionShortcutItemsByActionID(fallback: fallbackContext)
+        XCTAssertEqual(liveIndexed[item.actionID]?.bindingText, "⌘⇧N")
+        XCTAssertEqual(liveIndexed[item.actionID]?.canClear, true)
+
+        let binding = ShortcutBinding(keyCode: 45, modifiers: [.command, .shift])
+        XCTAssertEqual(liveContext.recordActionShortcut(binding, for: item.actionID), .accepted)
+        XCTAssertEqual(recordedActionID, item.actionID)
+        liveContext.clearActionShortcut(for: item.actionID)
+        XCTAssertEqual(clearedActionID, item.actionID)
+    }
+
+    func testSettingsIndexOrdersShortcutsIndexesFoldersAndFiltersWithCachedFoldedKeys() throws {
+        let workFolder = AppleShortcutFolder(id: UUID(), name: "Work")
+        let cafeFolder = AppleShortcutFolder(id: UUID(), name: "Café")
+        let zID = try XCTUnwrap(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
+        let aID = try XCTUnwrap(UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"))
+        let cafeItem = AppleShortcutItem(
+            id: zID,
+            name: "Café Routine",
+            folderIDs: [workFolder.id, cafeFolder.id]
+        )
+        let alphaItem = AppleShortcutItem(
+            id: aID,
+            name: "Alpha Deploy",
+            folderIDs: [workFolder.id]
+        )
+        let discovery = AppleShortcutsDiscovery(
+            shortcuts: [cafeItem, alphaItem],
+            shortcutsByID: [cafeItem.id: cafeItem, alphaItem.id: alphaItem],
+            folders: [workFolder, cafeFolder],
+            folderMemberships: [
+                workFolder.id: [cafeItem.id, alphaItem.id],
+                cafeFolder.id: [cafeItem.id],
+            ],
+            failedFolderIDs: []
+        )
+
+        let index = AppleShortcutsSettingsIndex(discovery: discovery, locale: Locale(identifier: "en_US"))
+
+        XCTAssertEqual(index.rows.map(\.id), [alphaItem.id, cafeItem.id])
+        XCTAssertEqual(index.row(for: cafeItem.id)?.folderNames, ["Café", "Work"])
+        XCTAssertEqual(index.visibleRows(source: .all, searchText: "  cafe  ").map(\.id), [cafeItem.id])
+        XCTAssertEqual(index.visibleRows(source: .all, searchText: "work").map(\.id), [alphaItem.id, cafeItem.id])
+        XCTAssertEqual(index.visibleRows(source: .folder(cafeFolder.id), searchText: "").map(\.id), [cafeItem.id])
+        XCTAssertEqual(index.visibleRows(source: .folder(cafeFolder.id), searchText: "alpha").map(\.id), [])
+        XCTAssertEqual(index.visibleRows(source: .all, searchText: "AAAA-BBBB").map(\.id), [alphaItem.id])
+        XCTAssertEqual(index.visibleRows(source: .all, searchText: "   ").map(\.id), [alphaItem.id, cafeItem.id])
+        XCTAssertEqual(index.visibleRows(source: .all, searchText: "\u{0301}").map(\.id), [])
+        XCTAssertEqual(
+            AppleShortcutsSettingsFiltering.visibleRows(
+                from: index.rows,
+                source: .folder(workFolder.id),
+                searchText: "",
+                folderIDsByShortcut: [:],
+                locale: Locale(identifier: "en_US")
+            ).map(\.id),
+            []
+        )
+        XCTAssertEqual(
+            AppleShortcutsSettingsFiltering.visibleRows(
+                from: index.rows,
+                source: .folder(workFolder.id),
+                searchText: "alpha",
+                folderIDsByShortcut: [:],
+                locale: Locale(identifier: "en_US")
+            ).map(\.id),
+            []
+        )
+    }
+
     private func makePlugin(runner: AppleShortcutsRunnerStub) -> AppleShortcutsPlugin {
         AppleShortcutsPlugin(
             context: PluginRuntimeContext(
