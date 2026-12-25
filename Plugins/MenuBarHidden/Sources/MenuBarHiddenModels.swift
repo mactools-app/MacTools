@@ -26,6 +26,15 @@ enum MenuBarHiddenConstants {
     static let dividerVisibleLength: CGFloat = 16
 }
 
+enum MenuBarHiddenSettingsSearchEntryID {
+    static let hideIcons = "hide-icons"
+    static let showInPanel = "show-in-panel"
+    static let alwaysHidden = "always-hidden"
+    static let layoutVisible = "layout-visible"
+    static let layoutHidden = "layout-hidden"
+    static let layoutAlwaysHidden = "layout-always-hidden"
+}
+
 // MARK: - MenuBarItemTag
 
 /// Stable identity for a menu bar item across window-ID recycling and app restarts.
@@ -198,6 +207,17 @@ enum MenuBarHiddenSection: String, Codable, CaseIterable, Equatable {
             localization.string("section.hidden", defaultValue: "隐藏")
         case .alwaysHidden:
             localization.string("section.alwaysHidden", defaultValue: "永久隐藏")
+        }
+    }
+
+    var settingsSearchEntryID: String {
+        switch self {
+        case .visible:
+            MenuBarHiddenSettingsSearchEntryID.layoutVisible
+        case .hidden:
+            MenuBarHiddenSettingsSearchEntryID.layoutHidden
+        case .alwaysHidden:
+            MenuBarHiddenSettingsSearchEntryID.layoutAlwaysHidden
         }
     }
 }
