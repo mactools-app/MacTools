@@ -18,7 +18,7 @@ private struct WebWallpaperPluginProvider: PluginProvider {
 }
 
 @MainActor
-final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadInputServiceConsuming, DisplayTopologyRefreshing, PluginSettingsPresenting, PluginRuntimeLocalizationRefreshing, ObservableObject {
+final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, PluginActionShortcutSettingsProviding, PluginSettingsSearchProviding, TrackpadInputServiceConsuming, DisplayTopologyRefreshing, PluginSettingsPresenting, PluginRuntimeLocalizationRefreshing, ObservableObject {
     private enum ActionID {
         static let setEnabled = "set-enabled"
         static let toggle = "toggle"
@@ -264,13 +264,59 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
 
     // MARK: - Actions
 
+    private var shortcutSettingsTitle: String {
+        localization.string("settings.shortcuts.title", defaultValue: "快捷键")
+    }
+
+    private var shortcutSettingsDescription: String {
+        localization.string(
+            "settings.shortcuts.description",
+            defaultValue: "为网页遮罩的切换、开启和关闭操作分配全局快捷键。"
+        )
+    }
+
+    var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
+        PluginActionShortcutSettingsConfiguration(
+            title: shortcutSettingsTitle,
+            description: shortcutSettingsDescription,
+            systemImage: "command",
+            actionIDs: [ActionID.toggle, ActionID.setEnabled],
+            placementAfterSectionID: "global"
+        )
+    }
+
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        [
+            PluginSettingsSearchEntry(
+                id: PluginActionShortcutSettingsConfiguration.settingsSearchEntryID,
+                title: shortcutSettingsTitle,
+                description: shortcutSettingsDescription,
+                keywords: [
+                    metadata.title,
+                    localization.string("action.toggle.title", defaultValue: "切换网页遮罩"),
+                    localization.string("action.enable.title", defaultValue: "开启网页遮罩"),
+                    localization.string("action.disable.title", defaultValue: "关闭网页遮罩"),
+                    "shortcut",
+                    "hotkey",
+                    "keyboard",
+                    "web",
+                    "mask",
+                    "wallpaper",
+                    "toggle",
+                    "快捷键",
+                ],
+                systemImage: "command"
+            ),
+        ]
+    }
+
     var actionDefinitions: [ActionDefinition] {
         [
             ActionDefinition(
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.toggle),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "web", "mask"],
+                keywords: [metadata.title, metadata.defaultDescription, "web", "mask", "wallpaper", "overlay"],
                 systemImage: metadata.iconName,
                 externalInvocationPolicy: .allowed,
                 capabilities: [.automatic, .background, .foregroundInteractive]
@@ -279,7 +325,7 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.setEnabled),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "web", "mask"],
+                keywords: [metadata.title, metadata.defaultDescription, "web", "mask", "wallpaper", "overlay"],
                 systemImage: metadata.iconName,
                 parameters: [
                     ActionParameterDefinition(id: "enabled", title: metadata.title, kind: .boolean)
@@ -295,12 +341,20 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
         return [
             ActionCatalogEntry(
                 reference: toggleActionReference,
-                title: isEnabled
-                    ? localization.string("action.disable.title", defaultValue: "关闭网页遮罩")
-                    : localization.string("action.enable.title", defaultValue: "开启网页遮罩"),
+                title: localization.string("action.toggle.title", defaultValue: "切换网页遮罩"),
                 subtitle: metadata.defaultDescription,
                 presentationState: isEnabled ? .active : .inactive
-            )
+            ),
+            ActionCatalogEntry(
+                reference: actionReference(enabled: true),
+                title: localization.string("action.enable.title", defaultValue: "开启网页遮罩"),
+                subtitle: metadata.defaultDescription
+            ),
+            ActionCatalogEntry(
+                reference: actionReference(enabled: false),
+                title: localization.string("action.disable.title", defaultValue: "关闭网页遮罩"),
+                subtitle: metadata.defaultDescription
+            ),
         ]
     }
 
@@ -362,12 +416,41 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                         "settings.global.enabled.help",
                         defaultValue: "关闭后所有遮罩窗口隐藏，配置保留。"
                     ),
+                    systemImage: "power",
+                    keywords: [
+                        metadata.title,
+                        localization.string("action.toggle.title", defaultValue: "切换网页遮罩"),
+                        localization.string("action.enable.title", defaultValue: "开启网页遮罩"),
+                        localization.string("action.disable.title", defaultValue: "关闭网页遮罩"),
+                        "web",
+                        "mask",
+                        "wallpaper",
+                        "overlay",
+                        "desktop",
+                        "enable",
+                        "toggle",
+                        "网页壁纸",
+                        "桌面悬浮窗",
+                    ],
                     control: .toggle(isOn: configuration.isEnabled)
                 ),
                 PluginSettingsRow(
                     id: ControlID.recoveryInterval,
                     title: localization.string("settings.global.recovery", defaultValue: "隐藏后自动恢复"),
                     description: recoveryIntervalDescription(configuration.recoveryInterval),
+                    systemImage: "clock.arrow.circlepath",
+                    keywords: [
+                        metadata.title,
+                        localization.string("panel.control.hideAll", defaultValue: "全部隐藏"),
+                        localization.string("panel.control.showAll", defaultValue: "恢复显示"),
+                        "hide",
+                        "recover",
+                        "recovery",
+                        "timer",
+                        "countdown",
+                        "隐藏",
+                        "恢复",
+                    ],
                     help: localization.string(
                         "settings.global.recovery.help",
                         defaultValue: "面板上的「全部隐藏」会在选定时间后自动恢复显示。"
@@ -399,6 +482,20 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                     WebMaskConfiguration.maximumPageCount
                 ),
                 systemImage: "list.bullet.rectangle",
+                keywords: [
+                    metadata.title,
+                    localization.string("settings.pages.manage", defaultValue: "管理页面"),
+                    "pages",
+                    "list",
+                    "manage",
+                    "reorder",
+                    "sort",
+                    "layer",
+                    "order",
+                    "页面",
+                    "排序",
+                    "列表",
+                ],
                 help: localization.string(
                     "settings.pages.manage.help",
                     defaultValue: "点按「管理页面」新增、删除或调整遮罩页面的显示顺序。"
@@ -418,6 +515,17 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 defaultValue: "选择一个 HTML 文件作为遮罩内容。"
             ),
             systemImage: "doc.badge.plus",
+            keywords: [
+                metadata.title,
+                "local",
+                "html",
+                "file",
+                "add",
+                "import",
+                "wallpaper",
+                "本地",
+                "网页",
+            ],
             control: .action(
                 title: localization.string("settings.pages.addLocal", defaultValue: "添加本地 HTML 文件…"),
                 role: .normal
@@ -432,6 +540,19 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 defaultValue: "输入 https:// 地址作为遮罩内容（明文 http:// 仅支持 localhost 或私网 IP 地址）。"
             ),
             systemImage: "link.badge.plus",
+            keywords: [
+                metadata.title,
+                "remote",
+                "url",
+                "https",
+                "http",
+                "localhost",
+                "link",
+                "web",
+                "add",
+                "远程",
+                "网址",
+            ],
             control: .action(
                 title: localization.string("settings.pages.addRemote", defaultValue: "添加远程网页…"),
                 role: .normal
@@ -467,6 +588,10 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
             title: page.displayTitle,
             description: statusText,
             systemImage: page.sourceKind == .localFile ? "doc.text" : "link",
+            keywords: [
+                metadata.title,
+                page.sourceKind == .localFile ? "html" : "url",
+            ],
             help: nil,
             helpItems: [page.localPath, page.remoteURL].filter { !$0.isEmpty },
             error: page.resolvedURL == nil
@@ -505,6 +630,19 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                             defaultValue: "先在「页面」中添加一个本地 HTML 文件或远程网页。"
                         ),
                         systemImage: "rectangle.on.rectangle.slash",
+                        keywords: [
+                            metadata.title,
+                            "appearance",
+                            "opacity",
+                            "position",
+                            "size",
+                            "wallpaper",
+                            "mask",
+                            "外观",
+                            "透明度",
+                            "位置",
+                            "尺寸",
+                        ],
                         control: .status(
                             text: localization.string(
                                 "settings.appearance.empty.status",
@@ -555,6 +693,15 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 defaultValue: "以下设置只作用于这里选中的页面。"
             ),
             systemImage: "square.on.square.dashed",
+            keywords: [
+                metadata.title,
+                "page",
+                "select",
+                "current",
+                "appearance",
+                "页面",
+                "切换",
+            ],
             control: .picker(
                 selectionID: selectedPageForEditing?.id.uuidString ?? "",
                 options: pages.map { page in
@@ -578,6 +725,15 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
             id: ControlID.opacity(page.id),
             title: localization.string("settings.appearance.opacity", defaultValue: "透明度"),
             systemImage: "circle.lefthalf.filled",
+            keywords: [
+                metadata.title,
+                "opacity",
+                "alpha",
+                "transparency",
+                "translucent",
+                "透明度",
+                "不透明度",
+            ],
             control: .slider(
                 value: (page.opacity * 100).rounded(),
                 range: 5 ... 100,
@@ -596,6 +752,15 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 defaultValue: "反色显示页面内容。"
             ),
             systemImage: "circle.righthalf.filled",
+            keywords: [
+                metadata.title,
+                "invert",
+                "color",
+                "dark",
+                "filter",
+                "反色",
+                "颜色反转",
+            ],
             control: .toggle(isOn: page.invertColors)
         )
     }
@@ -609,6 +774,17 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 defaultValue: "开启后，在桌面（无其他窗口遮挡）时可拖动此页面。"
             ),
             systemImage: "hand.draw",
+            keywords: [
+                metadata.title,
+                "drag",
+                "move",
+                "interactive",
+                "trackpad",
+                "mouse",
+                "拖动",
+                "拖拽",
+                "交互",
+            ],
             control: .toggle(isOn: page.isInteractive)
         )
     }
@@ -630,6 +806,18 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                     defaultValue: "选择遮罩的初始锚点。"
                 ),
             systemImage: "arrow.up.left.and.arrow.down.right",
+            keywords: [
+                metadata.title,
+                "position",
+                "preset",
+                "anchor",
+                "corner",
+                "center",
+                "layout",
+                "位置",
+                "预设",
+                "锚点",
+            ],
             control: .picker(
                 selectionID: page.positionPreset.rawValue,
                 options: WebMaskPositionPreset.allCases.map { preset in
@@ -660,6 +848,18 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 available: available.width
             ),
             systemImage: "arrow.left.and.right",
+            keywords: [
+                metadata.title,
+                "offset",
+                "horizontal",
+                "x",
+                "position",
+                "left",
+                "right",
+                "水平",
+                "位置",
+                "坐标",
+            ],
             control: .slider(
                 // Sliders are display-relative; stored offsets include the
                 // display's screen origin on multi-display setups.
@@ -689,6 +889,18 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 available: available.height
             ),
             systemImage: "arrow.up.and.down",
+            keywords: [
+                metadata.title,
+                "offset",
+                "vertical",
+                "y",
+                "position",
+                "top",
+                "bottom",
+                "垂直",
+                "位置",
+                "坐标",
+            ],
             control: .slider(
                 value: displayRelativeOffset(
                     screenCoordinate: page.offsetY,
@@ -766,6 +978,16 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
             title: localization.string("settings.appearance.sizeMode", defaultValue: "尺寸方式"),
             description: sizeModeDescription(for: page),
             systemImage: "ruler",
+            keywords: [
+                metadata.title,
+                "size",
+                "resize",
+                "auto",
+                "manual",
+                "dimensions",
+                "尺寸",
+                "大小",
+            ],
             control: .picker(
                 selectionID: page.sizeMode.rawValue,
                 options: [
@@ -816,6 +1038,16 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 defaultValue: "按间隔重新加载此页面的内容；省电模式开启时暂停。"
             ),
             systemImage: "arrow.clockwise.circle",
+            keywords: [
+                metadata.title,
+                "refresh",
+                "auto refresh",
+                "interval",
+                "timer",
+                "reload",
+                "自动刷新",
+                "间隔",
+            ],
             control: .picker(
                 selectionID: Self.refreshOptionID(for: page.refreshInterval),
                 options: Self.refreshOptions(localization: localization),
@@ -835,6 +1067,14 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 defaultValue: "刷新此页面的内容，并清除残留的选中高亮。"
             ),
             systemImage: "arrow.clockwise",
+            keywords: [
+                metadata.title,
+                "reload",
+                "refresh",
+                "clear",
+                "重新加载",
+                "刷新",
+            ],
             error: controller.loadErrorMessage(for: page.id),
             control: .action(
                 title: localization.string("settings.appearance.reload", defaultValue: "重新加载页面"),
@@ -852,6 +1092,15 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 defaultValue: "单位：像素。"
             ),
             systemImage: "arrow.left.and.right",
+            keywords: [
+                metadata.title,
+                "width",
+                "size",
+                "pixels",
+                "px",
+                "宽度",
+                "尺寸",
+            ],
             control: .textField(
                 value: Self.pointsText(page.width),
                 prompt: localization.string("settings.appearance.width", defaultValue: "宽度"),
@@ -869,6 +1118,15 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 defaultValue: "单位：像素。"
             ),
             systemImage: "arrow.up.and.down",
+            keywords: [
+                metadata.title,
+                "height",
+                "size",
+                "pixels",
+                "px",
+                "高度",
+                "尺寸",
+            ],
             control: .textField(
                 value: Self.pointsText(page.height),
                 prompt: localization.string("settings.appearance.height", defaultValue: "高度"),
@@ -909,6 +1167,18 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                         "settings.behavior.battery.help",
                         defaultValue: "使用电池时自动隐藏遮罩以节省电量。"
                     ),
+                    systemImage: "battery.25",
+                    keywords: [
+                        metadata.title,
+                        "battery",
+                        "power",
+                        "suspend",
+                        "pause",
+                        "laptop",
+                        "energy",
+                        "电池",
+                        "省电",
+                    ],
                     control: .toggle(isOn: configuration.suspendOnBattery)
                 ),
                 PluginSettingsRow(
@@ -918,11 +1188,34 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                         "settings.behavior.powerSaving.help",
                         defaultValue: "暂停所有页面的自动刷新以减少能耗；页面内容保持现状"
                     ),
+                    systemImage: "leaf",
+                    keywords: [
+                        metadata.title,
+                        "power saving",
+                        "eco",
+                        "energy",
+                        "battery",
+                        "low power",
+                        "refresh",
+                        "省电",
+                        "节能",
+                    ],
                     control: .toggle(isOn: configuration.powerSavingMode)
                 ),
                 PluginSettingsRow(
                     id: ControlID.resetAll,
                     title: localization.string("settings.behavior.reset", defaultValue: "重置所有设置"),
+                    systemImage: "arrow.counterclockwise",
+                    keywords: [
+                        metadata.title,
+                        "reset",
+                        "clear",
+                        "default",
+                        "restore",
+                        "delete",
+                        "重置",
+                        "恢复默认",
+                    ],
                     control: .confirmationAction(
                         title: localization.string("settings.behavior.reset", defaultValue: "重置所有设置"),
                         role: .destructive,
@@ -1373,6 +1666,13 @@ final class WebWallpaperPlugin: MacToolsPlugin, PluginActionProviding, TrackpadI
                 title: localization.string("settings.recovery.\(entry.id)", defaultValue: entry.id)
             )
         }
+    }
+
+    private func actionReference(enabled: Bool) -> ActionReference {
+        ActionReference(
+            key: ActionKey(providerID: metadata.id, actionID: ActionID.setEnabled),
+            parameters: try! ActionParameterSet(["enabled": .boolean(enabled)])
+        )
     }
 
     private var toggleActionReference: ActionReference {
