@@ -808,13 +808,12 @@ final class TranslatorCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.snapshot.results[1].phase, .translating)
     }
 
-    func testPinToggleDuringRecognizingSurvivesOCRAndTypedPermissionFailureWorksAcrossLocales() async {
+    func testPinToggleDuringRecognizingSurvivesOCR() async {
         let capturer = ControllableScreenshotCapturer()
         let ocr = ControllableOCRRecognizer()
         let panel = SpyTranslatorPanelController()
-        let captureStub = ControllableSelectedTextCapture()
         let coordinator = TranslatorCoordinator(
-            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: [captureStub]),
+            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: []),
             screenshotRegionCapturer: capturer,
             ocrTextRecognizer: ocr,
             languagePreferenceStore: LanguagePreferenceStore(storage: TranslatorInMemoryPluginStorage()),
@@ -822,7 +821,6 @@ final class TranslatorCoordinatorTests: XCTestCase {
             panelController: panel
         )
 
-        // Pin toggled while OCR is recognizing must survive OCR completion.
         coordinator.startExtractText()
         await capturer.waitForCall(index: 0)
         capturer.finish(index: 0, with: .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero))
@@ -834,8 +832,18 @@ final class TranslatorCoordinatorTests: XCTestCase {
         ocr.finish(with: .success(OCRTextRecognitionResult(text: "Recognized", lines: [])))
         await waitUntil { coordinator.snapshot.activity == .ready && coordinator.snapshot.sourceText == "Recognized" }
         XCTAssertTrue(coordinator.snapshot.isPinned)
+    }
 
-        // Typed permission failure surfaces permission notice even if failureReason text differs across locales.
+    func testTypedPermissionFailureWorksAcrossLocales() async {
+        let panel = SpyTranslatorPanelController()
+        let captureStub = ControllableSelectedTextCapture()
+        let coordinator = TranslatorCoordinator(
+            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: [captureStub]),
+            languagePreferenceStore: LanguagePreferenceStore(storage: TranslatorInMemoryPluginStorage()),
+            providerFactory: { [] },
+            panelController: panel
+        )
+
         coordinator.startSelectTranslation()
         await captureStub.waitForStart()
         captureStub.finish(with: SelectedTextCaptureResult(
@@ -849,17 +857,70 @@ final class TranslatorCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.snapshot.notice?.recovery, .openAccessibilitySettings)
     }
 
-    func testSelectingSameTargetAsSourceDoesNotLeakOverrideAndRecapturePreservesMode() async {
+    func testSelectingSameTargetAsSourceDoesNotLeakOverride() {
+        let storage = TranslatorInMemoryPluginStorage()
+        LanguagePreferenceStore(storage: storage).savePair(.init(first: .simplifiedChinese, second: .english))
+        let panel = SpyTranslatorPanelController()
+        let coordinator = TranslatorCoordinator(
+            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: []),
+            languagePreferenceStore: LanguagePreferenceStore(storage: storage),
+            languageDetector: MapLanguageDetector([
+                "Hello": .english,
+                "Bonjour": .french,
+            ]),
+            providerFactory: { [] },
+            panelController: panel
+        )
+
+        coordinator.startInputTranslation()
+        coordinator.handle(.sourceChanged("Hello"))
+        XCTAssertEqual(coordinator.snapshot.targetLanguage, .simplifiedChinese)
+        coordinator.handle(.selectTarget(.english))
+        XCTAssertEqual(coordinator.snapshot.targetLanguage, .simplifiedChinese)
+        coordinator.handle(.sourceChanged("Bonjour"))
+        XCTAssertEqual(coordinator.snapshot.targetLanguage, .simplifiedChinese)
+    }
+
+    func testScreenshotTranslationRecapturePreservesTranslationMode() async {
         let storage = TranslatorInMemoryPluginStorage()
         LanguagePreferenceStore(storage: storage).savePair(.init(first: .simplifiedChinese, second: .english))
         let capturer = StubScreenshotCapturer(results: [
             .failure(.regionTooSmall),
             .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero),
+        ])
+        let ocr = StubOCRRecognizer(results: [
+            .success(OCRTextRecognitionResult(text: "Hello", lines: [])),
+        ])
+        let provider = ControllableTranslationProvider(title: "OpenAI")
+        let panel = SpyTranslatorPanelController()
+        let coordinator = TranslatorCoordinator(
+            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: []),
+            screenshotRegionCapturer: capturer,
+            ocrTextRecognizer: ocr,
+            languagePreferenceStore: LanguagePreferenceStore(storage: storage),
+            languageDetector: MapLanguageDetector(["Hello": .english]),
+            providerFactory: { [ResolvedTranslationProvider(id: "openai", title: "OpenAI", provider: provider)] },
+            panelController: panel
+        )
+
+        coordinator.startScreenshotTranslation()
+        await waitUntil { coordinator.snapshot.notice?.error == .screenshotRegionTooSmall }
+        coordinator.handle(.recover(.recaptureRegion))
+        _ = await provider.waitForRequest(index: 0)
+        await provider.succeed(index: 0, text: "你好")
+        await waitUntil { coordinator.snapshot.results.first?.phase == .success }
+        XCTAssertEqual(coordinator.snapshot.mode, .translation)
+        XCTAssertEqual(coordinator.snapshot.results.first?.translation?.text, "你好")
+    }
+
+    func testExtractionRecapturePreservesExtractionModeWithoutTranslating() async {
+        let storage = TranslatorInMemoryPluginStorage()
+        LanguagePreferenceStore(storage: storage).savePair(.init(first: .simplifiedChinese, second: .english))
+        let capturer = StubScreenshotCapturer(results: [
             .failure(.regionTooSmall),
             .success(image: makeTestImage(), selectedRect: .zero, screenFrame: .zero),
         ])
         let ocr = StubOCRRecognizer(results: [
-            .success(OCRTextRecognitionResult(text: "Hello", lines: [])),
             .success(OCRTextRecognitionResult(text: "Only OCR", lines: [])),
         ])
         let provider = ControllableTranslationProvider(title: "OpenAI")
@@ -869,41 +930,17 @@ final class TranslatorCoordinatorTests: XCTestCase {
             screenshotRegionCapturer: capturer,
             ocrTextRecognizer: ocr,
             languagePreferenceStore: LanguagePreferenceStore(storage: storage),
-            languageDetector: MapLanguageDetector([
-                "Hello": .english,
-                "Bonjour": .french,
-            ]),
             providerFactory: { [ResolvedTranslationProvider(id: "openai", title: "OpenAI", provider: provider)] },
             panelController: panel
         )
 
-        // Selecting target == detected source must not persist a stale override for later text.
-        coordinator.startInputTranslation()
-        coordinator.handle(.sourceChanged("Hello"))
-        XCTAssertEqual(coordinator.snapshot.targetLanguage, .simplifiedChinese)
-        coordinator.handle(.selectTarget(.english))
-        XCTAssertEqual(coordinator.snapshot.targetLanguage, .simplifiedChinese)
-        coordinator.handle(.sourceChanged("Bonjour"))
-        XCTAssertEqual(coordinator.snapshot.targetLanguage, .simplifiedChinese)
-
-        // Screenshot translation recapture repeats .translation mode and auto-translates OCR text.
-        coordinator.startScreenshotTranslation()
-        await waitUntil { coordinator.snapshot.notice?.error == .screenshotRegionTooSmall }
-        coordinator.handle(.recover(.recaptureRegion))
-        _ = await provider.waitForRequest(index: 0)
-        await provider.succeed(index: 0, text: "你好")
-        await waitUntil { coordinator.snapshot.results.first?.phase == .success }
-        XCTAssertEqual(coordinator.snapshot.mode, .translation)
-        XCTAssertEqual(coordinator.snapshot.results.first?.translation?.text, "你好")
-
-        // Extraction recapture repeats .extraction mode and sends zero translation requests.
         coordinator.startExtractText()
         await waitUntil { coordinator.snapshot.notice?.error == .screenshotRegionTooSmall }
         coordinator.handle(.recover(.recaptureRegion))
         await waitUntil { coordinator.snapshot.activity == .ready && coordinator.snapshot.sourceText == "Only OCR" }
         XCTAssertEqual(coordinator.snapshot.mode, .extraction)
         let totalCalls = await provider.requestCount
-        XCTAssertEqual(totalCalls, 1)
+        XCTAssertEqual(totalCalls, 0)
     }
 
     func testProvidersDidChangeCancelsInFlightPreservesStillEnabledSuccessAndNoOpsWhenClosed() async {

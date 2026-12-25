@@ -698,9 +698,16 @@ final class TranslatorPluginTests: XCTestCase {
         model.addProfile(preset: .deepSeek)
         let secondID = try XCTUnwrap(model.selectedProfileID)
         model.moveProfile(from: 1, offset: -1)
+        // Moving an unsaved service updates list order in the form without storing it prematurely.
+        XCTAssertEqual(model.profiles.map(\.id), [secondID, firstID])
         let storedAfterMove = TranslatorProviderProfileStore(storage: storage).loadProfiles()
-        XCTAssertEqual(storedAfterMove.map(\.id), [secondID, firstID])
-        XCTAssertEqual(storedAfterMove.map(\.isEnabled), [false, true])
+        XCTAssertEqual(storedAfterMove.map(\.id), [firstID])
+        XCTAssertEqual(storedAfterMove.map(\.isEnabled), [true])
+
+        model.save()
+        let storedAfterSecondSave = TranslatorProviderProfileStore(storage: storage).loadProfiles()
+        XCTAssertEqual(storedAfterSecondSave.map(\.id), [secondID, firstID])
+        XCTAssertEqual(storedAfterSecondSave.map(\.isEnabled), [false, true])
         XCTAssertEqual(secrets.saveCount, 1)
         XCTAssertEqual(secrets.loadCount, loadsAfterFirstSave)
     }
@@ -987,7 +994,7 @@ final class TranslatorPluginTests: XCTestCase {
         XCTAssertEqual(model.profiles.map(\.id), [first.id])
     }
 
-    func testListMutationsPreserveUnrelatedDraftEditsAndFailedSaveDoesNotCorruptSubtitle() throws {
+    func testDisablingSiblingPreservesUnrelatedDraftEditsAndTypedKey() {
         let storage = TranslatorInMemoryPluginStorage()
         let secrets = InMemoryTranslatorSecretStore()
         let plugin = makePlugin(storage: storage, secretStore: secrets)
@@ -998,14 +1005,12 @@ final class TranslatorPluginTests: XCTestCase {
             apiKeys: [first.id: "sk-1", second.id: "sk-2"],
             languagePair: .init(first: .simplifiedChinese, second: .english)
         ))
-        let readySubtitle = plugin.rowState.subtitle
 
         let model = plugin.settingsModel
         model.updateProfile(id: first.id, keyPath: \.model, value: "unsaved-model-draft")
         model.setAPIKey("sk-partial-draft", for: first.id)
         let savesBeforeToggle = secrets.saveCount
 
-        // Toggling Profile B off must NOT persist Profile A's draft model or partial key.
         model.setProfileEnabled(id: second.id, isEnabled: false)
         XCTAssertNil(model.listErrorMessage)
         XCTAssertEqual(secrets.saveCount, savesBeforeToggle)
@@ -1015,8 +1020,20 @@ final class TranslatorPluginTests: XCTestCase {
             TranslatorProviderProfileStore(storage: storage).loadProfiles().first { $0.id == first.id }?.model,
             first.model
         )
+    }
 
-        // Failed save due to a new unconfigured enabled profile must NOT flip the live menu-bar subtitle.
+    func testFailedSaveDoesNotCorruptLiveMenuBarSubtitle() {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let plugin = makePlugin(storage: storage, secretStore: secrets)
+        let first = makeOpenAIProfile(id: "first", isEnabled: true)
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [first],
+            apiKeys: [first.id: "sk-1"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+        let readySubtitle = plugin.rowState.subtitle
+
         let unconfigured = TranslatorProviderProfile(
             id: "unconfigured",
             name: "Unconfigured",
@@ -1030,12 +1047,642 @@ final class TranslatorPluginTests: XCTestCase {
             languagePair: .init(first: .simplifiedChinese, second: .english)
         ))
         XCTAssertEqual(plugin.rowState.subtitle, readySubtitle)
+    }
 
-        // Leaving settings discards abandoned unsaved drafts and typed plaintext API keys.
+    func testLeavingSettingsDiscardsUnsavedDraftsAndTypedKeys() throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let plugin = makePlugin(storage: storage, secretStore: secrets)
+        let first = makeOpenAIProfile(id: "first", isEnabled: true)
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [first],
+            apiKeys: [first.id: "sk-1"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+
+        let model = plugin.settingsModel
+        model.updateProfile(id: first.id, keyPath: \.model, value: "unsaved-model-draft")
+        model.setAPIKey("sk-partial-draft", for: first.id)
+
         let page = try XCTUnwrap(plugin.settingsPage)
         page.visibilityHandler?(false)
         XCTAssertEqual(model.profiles.first { $0.id == first.id }?.model, first.model)
         XCTAssertTrue(model.apiKeys.isEmpty)
+        XCTAssertNil(model.message)
+    }
+
+    func testCocoaFileWriteUnknownFormatsWithPluginLocalization() {
+        let localization = PluginLocalization(bundle: Bundle(for: TranslatorPlugin.self))
+        let formatted = TranslatorErrorFormatting.userFacingMessage(
+            for: CocoaError(.fileWriteUnknown),
+            localization: localization
+        )
+        XCTAssertEqual(
+            formatted,
+            localization.string("settings.error.saveFailed", defaultValue: "保存设置失败，请重试。")
+        )
+        XCTAssertNotEqual(formatted, CocoaError(.fileWriteUnknown).localizedDescription)
+    }
+
+    func testTypedKeyClearedWhenAddressChangesPreventingUnauthorizedEnableOrSave() throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let plugin = makePlugin(storage: storage, secretStore: secrets)
+        let endpointA = "https://endpoint-a.example/v1"
+        let endpointB = "https://endpoint-b.example/v1"
+        let service = TranslatorProviderProfile(
+            id: "svc-a",
+            name: "Service A",
+            isEnabled: false,
+            baseURL: endpointA,
+            model: "test-model"
+        )
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [service],
+            apiKeys: [service.id: "sk-old-a"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        page.visibilityHandler?(true)
+        let model = plugin.settingsModel
+        // First-use save auto-enables the sole keyed service; switch it off so it starts disabled.
+        model.setProfileEnabled(id: service.id, isEnabled: false)
+        XCTAssertFalse(model.profiles[0].isEnabled)
+        let savesBefore = secrets.saveCount
+        let deletesBefore = secrets.deleteCount
+
+        // Type a new key while address is A, then change address to B.
+        model.setAPIKey("sk-typed-for-a", for: service.id)
+        model.updateProfile(id: service.id, keyPath: \.baseURL, value: endpointB)
+
+        XCTAssertTrue((model.apiKeys[service.id] ?? "").isEmpty, "Changing address must clear typed key")
+        XCTAssertEqual(model.credentialStatus(for: model.profiles[0]), .needsReauthorization)
+
+        // Switching the service on must not store or authorize the cleared key for B.
+        model.setProfileEnabled(id: service.id, isEnabled: true)
+        XCTAssertFalse(model.profiles[0].isEnabled)
+        XCTAssertNotNil(model.listErrorMessage)
+
+        // Saving must not store or authorize the cleared key for B.
+        model.save()
+        let auth = PortableCredentialAuthorization(storage: storage)
+        XCTAssertFalse(auth.allows(profileID: service.id, baseURL: endpointB))
+        XCTAssertTrue(auth.allows(profileID: service.id, baseURL: endpointA))
+        XCTAssertEqual(try secrets.loadAPIKey(forProfileID: service.id), "sk-old-a")
+        XCTAssertEqual(secrets.saveCount, savesBefore)
+        XCTAssertEqual(secrets.deleteCount, deletesBefore)
+    }
+
+    func testAddressUnchangedOrChangedOnlyBySpacesKeepsTypedKeyOnSave() throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let plugin = makePlugin(storage: storage, secretStore: secrets)
+        let endpointA = "https://endpoint-a.example/v1"
+        let service = TranslatorProviderProfile(
+            id: "svc-a",
+            name: "Service A",
+            isEnabled: false,
+            baseURL: endpointA,
+            model: "test-model"
+        )
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [service],
+            apiKeys: [service.id: "sk-old-a"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+
+        let model = plugin.settingsModel
+        model.setAPIKey("sk-new-a", for: service.id)
+        model.updateProfile(id: service.id, keyPath: \.baseURL, value: "  \(endpointA)  ")
+        XCTAssertEqual(model.apiKeys[service.id], "sk-new-a")
+
+        model.save()
+        XCTAssertFalse(model.messageIsError, model.message ?? "")
+        XCTAssertEqual(try secrets.loadAPIKey(forProfileID: service.id), "sk-new-a")
+        XCTAssertTrue(PortableCredentialAuthorization(storage: storage).allows(profileID: service.id, baseURL: endpointA))
+    }
+
+    func testKeyTypedBeforeCustomAddressSurvivesTypingAndClearsOnLaterAddressChange() throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let plugin = makePlugin(storage: storage, secretStore: secrets)
+        let model = plugin.settingsModel
+
+        // 1. Custom service: type key first while address is empty, then type address char by char, then Save.
+        model.addProfile(preset: .custom)
+        let firstCustomID = try XCTUnwrap(model.selectedProfileID)
+        model.setAPIKey("sk-custom-1", for: firstCustomID)
+        let firstAddress = "https://custom-one.example/v1"
+        var typed = ""
+        for ch in firstAddress {
+            typed.append(ch)
+            model.updateProfile(id: firstCustomID, keyPath: \.baseURL, value: typed)
+            XCTAssertEqual(model.apiKeys[firstCustomID], "sk-custom-1")
+        }
+        model.updateProfile(id: firstCustomID, keyPath: \.model, value: "custom-model")
+        model.save()
+        XCTAssertFalse(model.messageIsError, model.message ?? "")
+        XCTAssertTrue(PortableCredentialAuthorization(storage: storage).allows(profileID: firstCustomID, baseURL: firstAddress))
+        XCTAssertEqual(try secrets.loadAPIKey(forProfileID: firstCustomID), "sk-custom-1")
+
+        // 2. Second custom service: type key first, type address char by char, finish editing (switch selection away and back),
+        //    then change address again -> key must be cleared and never authorized for the second address.
+        model.addProfile(preset: .custom)
+        let secondCustomID = try XCTUnwrap(model.selectedProfileID)
+        model.setAPIKey("sk-custom-2", for: secondCustomID)
+        let initialSecondAddress = "https://first-custom.example/v1"
+        typed = ""
+        for ch in initialSecondAddress {
+            typed.append(ch)
+            model.updateProfile(id: secondCustomID, keyPath: \.baseURL, value: typed)
+        }
+        XCTAssertEqual(model.apiKeys[secondCustomID], "sk-custom-2")
+
+        // Finish editing by leaving the field (switching selection to another service and back).
+        model.selectProfile(id: firstCustomID)
+        model.selectProfile(id: secondCustomID)
+        XCTAssertEqual(model.apiKeys[secondCustomID], "sk-custom-2")
+
+        let replacedAddress = "https://second-custom.example/v1"
+        model.updateProfile(id: secondCustomID, keyPath: \.baseURL, value: replacedAddress)
+        XCTAssertTrue((model.apiKeys[secondCustomID] ?? "").isEmpty, "Changing address after finishing initial address edit must clear typed key")
+
+        model.updateProfile(id: secondCustomID, keyPath: \.model, value: "custom-model-2")
+        model.save()
+        XCTAssertFalse(PortableCredentialAuthorization(storage: storage).allows(profileID: secondCustomID, baseURL: replacedAddress))
+        XCTAssertNil(try secrets.loadAPIKey(forProfileID: secondCustomID))
+    }
+
+    func testReorderingSavedServicesKeepsUnsavedServiceInFormWithoutPersistingIt() throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let plugin = makePlugin(storage: storage, secretStore: secrets)
+        let first = makeOpenAIProfile(id: "first", isEnabled: true)
+        let second = makeDeepSeekProfile(id: "second", isEnabled: true)
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [first, second],
+            apiKeys: [first.id: "sk-1", second.id: "sk-2"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+
+        let model = plugin.settingsModel
+        model.addProfile(preset: .gemini)
+        let unsavedID = try XCTUnwrap(model.profiles.last?.id)
+        XCTAssertEqual(model.profiles.map(\.id), [first.id, second.id, unsavedID])
+
+        // Swapping saved A and B stores only [B, A]; unsaved C keeps its place in the form and stays unsaved.
+        model.moveProfile(from: 1, offset: -1)
+        XCTAssertNil(model.listErrorMessage)
+        XCTAssertEqual(model.profiles.map(\.id), [second.id, first.id, unsavedID])
+        XCTAssertEqual(
+            TranslatorProviderProfileStore(storage: storage).loadProfiles().map(\.id),
+            [second.id, first.id]
+        )
+
+        // Saving C persists it in its list order.
+        model.setAPIKey("sk-3", for: unsavedID)
+        model.save()
+        XCTAssertFalse(model.messageIsError, model.message ?? "")
+        XCTAssertEqual(
+            TranslatorProviderProfileStore(storage: storage).loadProfiles().map(\.id),
+            [second.id, first.id, unsavedID]
+        )
+    }
+
+    func testSwitchingOnUnsavedOrEditedServiceRefusesAndSelectsIt() throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let plugin = makePlugin(storage: storage, secretStore: secrets)
+        let savedDisabled = makeOpenAIProfile(id: "saved-a", isEnabled: false)
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [savedDisabled],
+            apiKeys: [savedDisabled.id: "sk-a"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+
+        let model = plugin.settingsModel
+        // First-use save auto-enables the sole keyed service; switch it off so it starts disabled.
+        model.setProfileEnabled(id: savedDisabled.id, isEnabled: false)
+        XCTAssertFalse(model.profiles[0].isEnabled)
+        model.addProfile(preset: .deepSeek)
+        let unsavedID = try XCTUnwrap(model.profiles.last?.id)
+
+        // Unsaved service cannot be switched on before Save.
+        model.selectProfile(id: savedDisabled.id)
+        model.setProfileEnabled(id: unsavedID, isEnabled: true)
+        XCTAssertFalse(model.profiles.first { $0.id == unsavedID }?.isEnabled ?? true)
+        XCTAssertEqual(model.selectedProfileID, unsavedID)
+        XCTAssertNotNil(model.listErrorMessage)
+        XCTAssertEqual(TranslatorProviderProfileStore(storage: storage).loadProfiles().map(\.id), [savedDisabled.id])
+
+        // Saved service with unsaved draft edit of its own cannot be switched on before Save.
+        model.selectProfile(id: savedDisabled.id)
+        model.updateProfile(id: savedDisabled.id, keyPath: \.model, value: "edited-model")
+        model.selectProfile(id: unsavedID)
+        model.setProfileEnabled(id: savedDisabled.id, isEnabled: true)
+        XCTAssertFalse(model.profiles.first { $0.id == savedDisabled.id }?.isEnabled ?? true)
+        XCTAssertEqual(model.selectedProfileID, savedDisabled.id)
+        XCTAssertNotNil(model.listErrorMessage)
+        let stored = TranslatorProviderProfileStore(storage: storage).loadProfiles()
+        XCTAssertEqual(stored.first?.isEnabled, false)
+        XCTAssertEqual(stored.first?.model, savedDisabled.model)
+    }
+
+    func testListMutationsNeverClaimSavedWhileDraftExistsAndLeavingResetsToStoredValues() throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let plugin = makePlugin(storage: storage, secretStore: secrets)
+        let first = makeOpenAIProfile(id: "first", isEnabled: true)
+        let second = makeDeepSeekProfile(id: "second", isEnabled: true)
+        let third = TranslatorProviderProfile(
+            id: "third",
+            name: "Gemini",
+            isEnabled: true,
+            baseURL: TranslatorServicePreset.gemini.baseURL,
+            model: TranslatorServicePreset.gemini.model
+        )
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [first, second, third],
+            apiKeys: [first.id: "sk-1", second.id: "sk-2", third.id: "sk-3"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+
+        let savedText = plugin.settingsModel.localization.string("settings.message.saved", defaultValue: "已保存")
+        let model = plugin.settingsModel
+        model.updateProfile(id: first.id, keyPath: \.model, value: "draft-model")
+        XCTAssertNotEqual(model.message, savedText)
+        XCTAssertNotNil(model.message)
+
+        // Switch B off -> must not show "已保存"; A's draft stays, stored A unchanged.
+        model.setProfileEnabled(id: second.id, isEnabled: false)
+        XCTAssertNotEqual(model.message, savedText)
+        XCTAssertEqual(model.profiles.first { $0.id == first.id }?.model, "draft-model")
+        XCTAssertEqual(TranslatorProviderProfileStore(storage: storage).loadProfiles().first { $0.id == first.id }?.model, first.model)
+
+        // Reorder B and C -> must not show "已保存"; A's draft stays, stored A unchanged.
+        model.moveProfile(from: 2, offset: -1)
+        XCTAssertNotEqual(model.message, savedText)
+        XCTAssertEqual(model.profiles.first { $0.id == first.id }?.model, "draft-model")
+        XCTAssertEqual(TranslatorProviderProfileStore(storage: storage).loadProfiles().first { $0.id == first.id }?.model, first.model)
+
+        // Delete B -> must not show "已保存"; A's draft stays, stored A unchanged.
+        model.requestDeleteProfile(id: second.id)
+        model.confirmDeletePendingProfile()
+        XCTAssertNotEqual(model.message, savedText)
+        XCTAssertEqual(model.profiles.first { $0.id == first.id }?.model, "draft-model")
+        XCTAssertEqual(TranslatorProviderProfileStore(storage: storage).loadProfiles().first { $0.id == first.id }?.model, first.model)
+
+        // Typing A's old model back counts as unchanged (no unsaved-changes or saved label).
+        model.updateProfile(id: first.id, keyPath: \.model, value: first.model)
+        XCTAssertNil(model.message)
+
+        // Edit again, then leave and return -> form shows stored values and no label.
+        model.updateProfile(id: first.id, keyPath: \.model, value: "abandoned-model")
+        XCTAssertNotNil(model.message)
+        let page = try XCTUnwrap(plugin.settingsPage)
+        page.visibilityHandler?(false)
+        page.visibilityHandler?(true)
+        XCTAssertEqual(model.profiles.first { $0.id == first.id }?.model, first.model)
+        XCTAssertNil(model.message)
+    }
+
+    func testServiceTestUsesTypedKeyOnDisabledServiceWithoutPersistingAnything() async throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let httpClient = ControllableTranslatorHTTPClient()
+        let plugin = makePlugin(storage: storage, secretStore: secrets, httpClient: httpClient)
+        let endpointA = "https://endpoint-a.example/v1"
+        let endpointB = "https://endpoint-b.example/v1"
+        let first = TranslatorProviderProfile(
+            id: "svc-a",
+            name: "Service A",
+            isEnabled: false,
+            baseURL: endpointA,
+            model: "saved-model"
+        )
+        let second = makeDeepSeekProfile(id: "svc-b", isEnabled: true)
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [first, second],
+            apiKeys: [first.id: "sk-stored-a", second.id: "sk-stored-b"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+
+        let model = plugin.settingsModel
+        model.selectProfile(id: first.id)
+        XCTAssertFalse(model.profiles[0].isEnabled)
+        model.updateProfile(id: first.id, keyPath: \.name, value: "   ")
+        model.updateProfile(id: first.id, keyPath: \.baseURL, value: endpointB)
+        model.updateProfile(id: first.id, keyPath: \.model, value: "draft-model")
+        model.setAPIKey("sk-typed-b", for: first.id)
+
+        let savesBefore = secrets.saveCount
+        let loadsBefore = secrets.loadCount
+        await httpClient.enqueueResponse(statusCode: 200, content: "你好")
+
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+
+        XCTAssertEqual(model.testStatus, .succeeded)
+        let requests = await httpClient.recordedRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests[0].url?.absoluteString, "\(endpointB)/chat/completions")
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer sk-typed-b")
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "api-key"), "sk-typed-b")
+        let body = try XCTUnwrap(requests[0].httpBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(json["model"] as? String, "draft-model")
+
+        // Nothing is saved, authorized, enabled, or modified in the draft.
+        let storedFirst = try XCTUnwrap(TranslatorProviderProfileStore(storage: storage).loadProfiles().first { $0.id == first.id })
+        XCTAssertEqual(storedFirst.baseURL, endpointA)
+        XCTAssertEqual(storedFirst.model, "saved-model")
+        XCTAssertFalse(storedFirst.isEnabled)
+        XCTAssertEqual(try secrets.loadAPIKey(forProfileID: first.id), "sk-stored-a")
+        XCTAssertEqual(secrets.saveCount, savesBefore)
+        XCTAssertEqual(secrets.loadCount, loadsBefore + 1) // only the assertion load above
+        let auth = PortableCredentialAuthorization(storage: storage)
+        XCTAssertTrue(auth.allows(profileID: first.id, baseURL: endpointA))
+        XCTAssertFalse(auth.allows(profileID: first.id, baseURL: endpointB))
+        XCTAssertFalse(model.profiles[0].isEnabled)
+        XCTAssertEqual(model.profiles[0].baseURL, endpointB)
+        XCTAssertEqual(model.apiKeys[first.id], "sk-typed-b")
+        XCTAssertEqual(model.saveStatus, .unsavedChanges)
+    }
+
+    func testServiceTestWorksForNeverSavedServiceWithTypedKeyAndLeavesItUnsaved() async throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let httpClient = ControllableTranslatorHTTPClient()
+        let plugin = makePlugin(storage: storage, secretStore: secrets, httpClient: httpClient)
+        await httpClient.enqueueResponse(statusCode: 200, content: "你好")
+
+        let model = plugin.settingsModel
+        model.addProfile(preset: .openAI)
+        let unsavedID = try XCTUnwrap(model.selectedProfileID)
+        model.setAPIKey("sk-unsaved", for: unsavedID)
+
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+
+        XCTAssertEqual(model.testStatus, .succeeded)
+        let requests = await httpClient.recordedRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer sk-unsaved")
+        XCTAssertTrue(TranslatorProviderProfileStore(storage: storage).loadProfiles().isEmpty)
+        XCTAssertEqual(secrets.saveCount, 0)
+        XCTAssertEqual(model.saveStatus, .unsavedChanges)
+    }
+
+    func testServiceTestUsesStoredKeyForAuthorizedAddressAndBlocksAfterAddressChange() async throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let httpClient = ControllableTranslatorHTTPClient()
+        let plugin = makePlugin(storage: storage, secretStore: secrets, httpClient: httpClient)
+        let endpointA = "https://endpoint-a.example/v1"
+        let endpointB = "https://endpoint-b.example/v1"
+        let service = TranslatorProviderProfile(
+            id: "svc-a",
+            name: "Service A",
+            isEnabled: false,
+            baseURL: endpointA,
+            model: "test-model"
+        )
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [service],
+            apiKeys: [service.id: "sk-stored-a"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+
+        let model = plugin.settingsModel
+        model.setProfileEnabled(id: service.id, isEnabled: false)
+        await httpClient.enqueueResponse(statusCode: 200, content: "你好")
+
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+
+        XCTAssertEqual(model.testStatus, .succeeded)
+        var requests = await httpClient.recordedRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer sk-stored-a")
+
+        // Changing address without entering a key again sends nothing and asks for the key again.
+        model.updateProfile(id: service.id, keyPath: \.baseURL, value: endpointB)
+        XCTAssertEqual(model.testStatus, .idle)
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+
+        requests = await httpClient.recordedRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(
+            model.testStatus,
+            .failed(model.localization.string(
+                "settings.provider.baseURL.reauthHint",
+                defaultValue: "更改服务地址后，需要重新输入 API 密钥。"
+            ))
+        )
+    }
+
+    func testServiceTestLocksCustomAddressTypedAfterKeySoSubsequentAddressChangeClearsKey() async throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let httpClient = ControllableTranslatorHTTPClient()
+        let plugin = makePlugin(storage: storage, secretStore: secrets, httpClient: httpClient)
+        await httpClient.enqueueResponse(statusCode: 200, content: "你好")
+
+        let model = plugin.settingsModel
+        model.addProfile(preset: .custom)
+        let customID = try XCTUnwrap(model.selectedProfileID)
+        model.setAPIKey("sk-custom", for: customID)
+        model.updateProfile(id: customID, keyPath: \.baseURL, value: "https://first-custom.example/v1")
+        model.updateProfile(id: customID, keyPath: \.model, value: "custom-model")
+
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+        XCTAssertEqual(model.testStatus, .succeeded)
+        XCTAssertEqual(model.apiKeys[customID], "sk-custom")
+
+        // Changing address after clicking Test must clear the typed key and clear the test outcome.
+        model.updateProfile(id: customID, keyPath: \.baseURL, value: "https://second-custom.example/v1")
+        XCTAssertTrue((model.apiKeys[customID] ?? "").isEmpty)
+        XCTAssertEqual(model.testStatus, .idle)
+    }
+
+    func testServiceTestRejectsMissingKeyAndInvalidConfigurationWithoutSendingRequests() async throws {
+        let httpClient = ControllableTranslatorHTTPClient()
+        let plugin = makePlugin(httpClient: httpClient)
+        let model = plugin.settingsModel
+
+        model.addProfile(preset: .openAI)
+        let id = try XCTUnwrap(model.selectedProfileID)
+
+        // Missing key sends nothing.
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+        XCTAssertEqual(
+            model.testStatus,
+            .failed(model.localization.string("settings.error.blankAPIKey", defaultValue: "API Key 不能为空。"))
+        )
+
+        // Invalid Base URL while Advanced is collapsed expands Advanced and sends nothing.
+        model.setAPIKey("sk-valid", for: id)
+        model.isAdvancedExpanded = false
+        model.updateProfile(id: id, keyPath: \.baseURL, value: "not a url")
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+        XCTAssertTrue(model.isAdvancedExpanded)
+        XCTAssertEqual(
+            model.testStatus,
+            .failed(OpenAICompatibleConfigurationError.invalidBaseURL.errorDescription(localization: model.localization))
+        )
+
+        // Blank model sends nothing.
+        model.updateProfile(id: id, keyPath: \.baseURL, value: TranslatorServicePreset.openAI.baseURL)
+        model.setAPIKey("sk-valid", for: id)
+        model.updateProfile(id: id, keyPath: \.model, value: "   ")
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+        XCTAssertEqual(
+            model.testStatus,
+            .failed(OpenAICompatibleConfigurationError.blankModel.errorDescription(localization: model.localization))
+        )
+
+        let requests = await httpClient.recordedRequests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testServiceTestIgnoresDuplicateClickWhileRunningAndSurvivesSave() async throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let httpClient = ControllableTranslatorHTTPClient()
+        let plugin = makePlugin(storage: storage, secretStore: secrets, httpClient: httpClient)
+        let model = plugin.settingsModel
+        model.addProfile(preset: .openAI)
+        let id = try XCTUnwrap(model.selectedProfileID)
+        model.setAPIKey("sk-first", for: id)
+
+        await httpClient.suspendNextRequest()
+        model.testSelectedProfile()
+        await httpClient.waitForSuspendedRequest(index: 0)
+        XCTAssertTrue(model.isTestingSelectedProfile)
+
+        // Second click while running does nothing.
+        model.testSelectedProfile()
+        let requests = await httpClient.recordedRequests
+        XCTAssertEqual(requests.count, 1)
+
+        // Save leaves the running test alone.
+        model.save()
+        XCTAssertEqual(model.saveStatus, .saved)
+        XCTAssertTrue(model.isTestingSelectedProfile)
+
+        await httpClient.resumeSuspendedRequest(index: 0, statusCode: 200, content: "你好")
+        await model.waitForServiceTest()
+        XCTAssertEqual(model.testStatus, .succeeded)
+        XCTAssertEqual(model.saveStatus, .saved)
+    }
+
+    func testServiceTestCancelsAndIgnoresLateReplyOnEditSwitchLeaveAndDisable() async throws {
+        let storage = TranslatorInMemoryPluginStorage()
+        let secrets = InMemoryTranslatorSecretStore()
+        let httpClient = ControllableTranslatorHTTPClient()
+        let plugin = makePlugin(storage: storage, secretStore: secrets, httpClient: httpClient)
+        let first = makeOpenAIProfile(id: "first", isEnabled: true)
+        let second = makeDeepSeekProfile(id: "second", isEnabled: true)
+        XCTAssertNil(plugin.saveConfiguration(
+            profiles: [first, second],
+            apiKeys: [first.id: "sk-1", second.id: "sk-2"],
+            languagePair: .init(first: .simplifiedChinese, second: .english)
+        ))
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        let model = plugin.settingsModel
+
+        // 1. Edit selected service while test is running -> cancelled, late reply ignored.
+        await httpClient.suspendNextRequest()
+        model.testSelectedProfile()
+        await httpClient.waitForSuspendedRequest(index: 0)
+        model.updateProfile(id: first.id, keyPath: \.model, value: "edited-model")
+        XCTAssertEqual(model.testStatus, .idle)
+        await httpClient.resumeSuspendedRequest(index: 0, statusCode: 200, content: "你好")
+        await Task.yield()
+        XCTAssertEqual(model.testStatus, .idle)
+
+        // 2. Switch to another service while test is running -> cancelled, late reply ignored.
+        await httpClient.suspendNextRequest()
+        model.testSelectedProfile()
+        await httpClient.waitForSuspendedRequest(index: 1)
+        model.selectProfile(id: second.id)
+        XCTAssertEqual(model.testStatus, .idle)
+        await httpClient.resumeSuspendedRequest(index: 1, statusCode: 200, content: "你好")
+        await Task.yield()
+        XCTAssertEqual(model.testStatus, .idle)
+
+        // 3. Leave settings page while test is running -> cancelled, late reply ignored.
+        await httpClient.suspendNextRequest()
+        model.testSelectedProfile()
+        await httpClient.waitForSuspendedRequest(index: 2)
+        page.visibilityHandler?(false)
+        XCTAssertEqual(model.testStatus, .idle)
+        await httpClient.resumeSuspendedRequest(index: 2, statusCode: 200, content: "你好")
+        await Task.yield()
+        XCTAssertEqual(model.testStatus, .idle)
+
+        // 4. Turn plugin off while test is running -> cancelled, late reply ignored.
+        await httpClient.suspendNextRequest()
+        model.testSelectedProfile()
+        await httpClient.waitForSuspendedRequest(index: 3)
+        plugin.handleAction(.setSwitch(false))
+        XCTAssertEqual(model.testStatus, .idle)
+        await httpClient.resumeSuspendedRequest(index: 3, statusCode: 200, content: "你好")
+        await Task.yield()
+        XCTAssertEqual(model.testStatus, .idle)
+    }
+
+    func testServiceTestMapsUnauthorizedServerErrorAndEmptyReplyWithoutLeakingBody() async throws {
+        let httpClient = ControllableTranslatorHTTPClient()
+        let plugin = makePlugin(httpClient: httpClient)
+        let model = plugin.settingsModel
+        model.addProfile(preset: .openAI)
+        let id = try XCTUnwrap(model.selectedProfileID)
+        model.setAPIKey("sk-test", for: id)
+
+        // 1. Refused key (401)
+        await httpClient.enqueueRawResponse(statusCode: 401, body: Data("SECRET_401_BODY".utf8))
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+        let unauthorizedExpected = OpenAICompatibleClientError.unauthorized.errorDescription(localization: model.localization)
+        XCTAssertEqual(model.testStatus, .failed(unauthorizedExpected))
+        if case let .failed(message) = model.testStatus {
+            XCTAssertFalse(message.contains("SECRET_401_BODY"))
+        }
+
+        // 2. Server / bad-model error (400) uses test-specific message distinct from panel's generic error.
+        await httpClient.enqueueRawResponse(statusCode: 400, body: Data("SECRET_400_MODEL_BODY".utf8))
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+        let requestFailedExpected = model.localization.string(
+            "settings.test.error.requestFailed",
+            defaultValue: "测试失败，请检查服务地址、模型名称和账户额度。"
+        )
+        XCTAssertEqual(model.testStatus, .failed(requestFailedExpected))
+        XCTAssertNotEqual(
+            requestFailedExpected,
+            OpenAICompatibleClientError.requestFailed.errorDescription(localization: model.localization)
+        )
+        if case let .failed(message) = model.testStatus {
+            XCTAssertFalse(message.contains("SECRET_400_MODEL_BODY"))
+        }
+
+        // 3. Empty reply (200 with blank content)
+        await httpClient.enqueueResponse(statusCode: 200, content: "   ")
+        model.testSelectedProfile()
+        await model.waitForServiceTest()
+        let emptyExpected = OpenAICompatibleClientError.emptyResponse.errorDescription(localization: model.localization)
+        XCTAssertEqual(model.testStatus, .failed(emptyExpected))
+
+        let requests = await httpClient.recordedRequests
+        XCTAssertEqual(requests.count, 3)
     }
 
     private func makeOpenAIProfile(id: String, isEnabled: Bool) -> TranslatorProviderProfile {
@@ -1064,6 +1711,7 @@ final class TranslatorPluginTests: XCTestCase {
         screenRecordingPermissionProvider: @escaping () -> Bool = { true },
         secretStore: (any TranslatorSecretStoring)? = nil,
         panelController: (any TranslatorPanelControlling)? = nil,
+        httpClient: any TranslatorHTTPClient = URLSession.shared,
         selectTranslationStarter: (() -> Void)? = nil,
         screenshotTranslationStarter: (() -> Void)? = nil,
         inputTranslationStarter: (() -> Void)? = nil,
@@ -1081,8 +1729,70 @@ final class TranslatorPluginTests: XCTestCase {
             extractTextStarter: extractTextStarter,
             secretStore: secretStore ?? InMemoryTranslatorSecretStore(),
             panelController: panelController ?? RecordingTranslatorPanelController(),
-            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: [])
+            selectedTextCapturePipeline: SelectedTextCapturePipeline(strategies: []),
+            httpClient: httpClient
         )
+    }
+}
+
+private actor ControllableTranslatorHTTPClient: TranslatorHTTPClient {
+    private enum QueuedBehavior {
+        case immediate(statusCode: Int, body: Data)
+        case suspend
+    }
+
+    private(set) var recordedRequests: [URLRequest] = []
+    private var behaviors: [QueuedBehavior] = []
+    private var continuations: [Int: CheckedContinuation<(Data, HTTPURLResponse), Error>] = [:]
+    private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    func enqueueResponse(statusCode: Int, content: String) {
+        let payload: [String: Any] = ["choices": [["message": ["content": content]]]]
+        let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        behaviors.append(.immediate(statusCode: statusCode, body: data))
+    }
+
+    func enqueueRawResponse(statusCode: Int, body: Data) {
+        behaviors.append(.immediate(statusCode: statusCode, body: body))
+    }
+
+    func suspendNextRequest() {
+        behaviors.append(.suspend)
+    }
+
+    func waitForSuspendedRequest(index: Int) async {
+        if continuations[index] != nil { return }
+        await withCheckedContinuation { continuation in
+            waiters[index] = continuation
+        }
+    }
+
+    func resumeSuspendedRequest(index: Int, statusCode: Int, content: String) {
+        guard let continuation = continuations.removeValue(forKey: index) else { return }
+        let payload: [String: Any] = ["choices": [["message": ["content": content]]]]
+        let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        let url = recordedRequests[index].url ?? URL(string: "https://example.com")!
+        let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+        continuation.resume(returning: (data, response))
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let index = recordedRequests.count
+        recordedRequests.append(request)
+        let behavior = behaviors.isEmpty ? .suspend : behaviors.removeFirst()
+        switch behavior {
+        case let .immediate(statusCode, body):
+            let url = request.url ?? URL(string: "https://example.com")!
+            let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+            return (body, response)
+        case .suspend:
+            return try await withCheckedThrowingContinuation { continuation in
+                continuations[index] = continuation
+                if let waiter = waiters.removeValue(forKey: index) {
+                    waiter.resume()
+                }
+            }
+        }
     }
 }
 

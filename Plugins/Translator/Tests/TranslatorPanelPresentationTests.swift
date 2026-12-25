@@ -696,4 +696,123 @@ final class TranslatorPanelPresentationTests: XCTestCase {
             XCTAssertLessThanOrEqual(measured, allowed + 1, "allowed=\(allowed)")
         }
     }
+
+    @MainActor
+    func testCancelledFocusRequestStopsPendingRetryAndDoesNotStealFocusBeforeSwiftUIDeliversZero() async throws {
+        final class ControlledFocusPanel: NSPanel {
+            var fakeVisible = false
+            var fakeKey = false
+            var madeFirstResponder: [NSResponder?] = []
+
+            override var isVisible: Bool { fakeVisible }
+            override var isKeyWindow: Bool { fakeKey }
+
+            override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+                madeFirstResponder.append(responder)
+                return true
+            }
+        }
+
+        func findTextView(in view: NSView?) -> TranslatorSourceNSTextView? {
+            guard let view else { return nil }
+            if let tv = view as? TranslatorSourceNSTextView { return tv }
+            for sub in view.subviews {
+                if let tv = findTextView(in: sub) { return tv }
+            }
+            return nil
+        }
+
+        // 1. Direct cancel on requestID == 0 stops an in-flight retry started by request 1.
+        do {
+            let panel = ControlledFocusPanel(
+                contentRect: CGRect(x: 0, y: 0, width: 320, height: 120),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            panel.isReleasedWhenClosed = false
+            let textView = TranslatorSourceNSTextView(frame: CGRect(x: 0, y: 0, width: 300, height: 80))
+            panel.contentView?.addSubview(textView)
+
+            let representable = TranslatorSourceTextView(
+                text: "",
+                sourceRevision: 1,
+                placeholder: "",
+                accessibilityLabel: "source",
+                isEditable: true,
+                minHeight: 46,
+                maxHeight: 114,
+                focusRequestID: 1,
+                measuredHeight: .constant(46),
+                isFocused: .constant(false),
+                onTextChange: { _ in },
+                onSubmit: {},
+                onEscape: {}
+            )
+            let coordinator = representable.makeCoordinator()
+
+            panel.fakeVisible = true
+            panel.fakeKey = false
+            coordinator.requestFocusIfNeeded(textView, requestID: 1)
+            await Task.yield() // attempt 0 sees fakeKey == false and enters retry sleep
+            XCTAssertTrue(panel.madeFirstResponder.isEmpty)
+
+            // Cancel with request 0, then allow panel to become key (unfocused reopen).
+            coordinator.requestFocusIfNeeded(textView, requestID: 0)
+            panel.fakeKey = true
+            try await Task.sleep(for: .milliseconds(70))
+            XCTAssertFalse(
+                panel.madeFirstResponder.contains { $0 === textView },
+                "Cancelled focus request 1 must not take focus after request 0"
+            )
+
+            // A subsequent focused request (request 2) still takes focus normally.
+            coordinator.requestFocusIfNeeded(textView, requestID: 2)
+            try await Task.sleep(for: .milliseconds(40))
+            XCTAssertTrue(panel.madeFirstResponder.contains { $0 === textView })
+            coordinator.cancelPendingFocus()
+        }
+
+        // 2. Gap between close()/unfocused reopen setting model.sourceFocusRequestID = 0 and SwiftUI delivering 0.
+        do {
+            let panel = ControlledFocusPanel(
+                contentRect: CGRect(x: 0, y: 0, width: TranslatorPanelGeometry.panelWidth, height: 220),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            panel.isReleasedWhenClosed = false
+            let model = TranslatorPanelModel()
+            model.snapshot = .idle
+            model.sourceFocusRequestID = 1
+
+            let host = NSHostingView(rootView: TranslatorPanelHostView(
+                model: model,
+                localization: PluginLocalization(bundle: .main),
+                onContentHeightChange: { _ in },
+                onCopyFeedback: {},
+                onAction: { _ in }
+            ))
+            host.frame = CGRect(x: 0, y: 0, width: TranslatorPanelGeometry.panelWidth, height: 220)
+            panel.contentView = host
+            panel.fakeVisible = true
+            panel.fakeKey = false
+            host.layoutSubtreeIfNeeded()
+            let textView = try XCTUnwrap(findTextView(in: host))
+
+            // Let attempt 0 run and enter the retry sleep while fakeKey == false.
+            await Task.yield()
+            await Task.yield()
+            XCTAssertFalse(panel.madeFirstResponder.contains { $0 === textView })
+
+            // Simulate close() + unfocused reopen setting sourceFocusRequestID = 0 BEFORE SwiftUI runs updateNSView.
+            model.sourceFocusRequestID = 0
+            panel.fakeKey = true
+            try await Task.sleep(for: .milliseconds(70))
+            XCTAssertFalse(
+                panel.madeFirstResponder.contains { $0 === textView },
+                "Retry from request 1 must not take focus after model.sourceFocusRequestID became 0 even before SwiftUI delivers 0"
+            )
+        }
+    }
 }

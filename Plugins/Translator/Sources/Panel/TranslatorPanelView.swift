@@ -24,6 +24,7 @@ struct TranslatorPanelHostView: View {
         TranslatorPanelView(
             snapshot: model.snapshot,
             sourceFocusRequestID: model.sourceFocusRequestID,
+            currentFocusRequestID: { [model] in model.sourceFocusRequestID },
             maxPanelHeight: model.maxPanelHeight,
             localization: localization,
             onCopyFeedback: onCopyFeedback,
@@ -72,6 +73,7 @@ struct TranslatorPanelView: View {
     let snapshot: TranslatorPanelSnapshot
     let presentation: TranslatorPanelPresentation
     let sourceFocusRequestID: UInt
+    let currentFocusRequestID: (() -> UInt)?
     let maxPanelHeight: CGFloat
     let localization: PluginLocalization
     let onCopyFeedback: () -> Void
@@ -80,6 +82,7 @@ struct TranslatorPanelView: View {
     init(
         snapshot: TranslatorPanelSnapshot,
         sourceFocusRequestID: UInt,
+        currentFocusRequestID: (() -> UInt)? = nil,
         maxPanelHeight: CGFloat,
         localization: PluginLocalization,
         onCopyFeedback: @escaping () -> Void,
@@ -88,6 +91,7 @@ struct TranslatorPanelView: View {
         self.snapshot = snapshot
         self.presentation = TranslatorPanelPresentation(snapshot: snapshot)
         self.sourceFocusRequestID = sourceFocusRequestID
+        self.currentFocusRequestID = currentFocusRequestID
         self.maxPanelHeight = maxPanelHeight
         self.localization = localization
         self.onCopyFeedback = onCopyFeedback
@@ -446,6 +450,7 @@ struct TranslatorPanelView: View {
                 minHeight: minEditorHeight,
                 maxHeight: naturalMaxEditorHeight,
                 focusRequestID: sourceFocusRequestID,
+                currentFocusRequestID: currentFocusRequestID,
                 measuredHeight: $sourceHeight,
                 isFocused: $isSourceFocused,
                 onTextChange: { onAction(.sourceChanged($0)) },

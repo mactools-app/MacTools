@@ -17,23 +17,54 @@ enum TranslatorSettingsSaveOutcome: Equatable {
     case failed(String)
 }
 
+enum TranslatorSettingsSaveStatus: Equatable {
+    case none
+    case unsavedChanges
+    case saved
+    case error(String)
+}
+
+enum TranslatorServiceTestOutcome: Equatable, Sendable {
+    case succeeded
+    case failed(String)
+    case cancelled
+}
+
+enum TranslatorServiceTestStatus: Equatable, Sendable {
+    case idle
+    case testing
+    case succeeded
+    case failed(String)
+}
+
 @MainActor
 final class TranslatorSettingsModel: ObservableObject {
     @Published var firstLanguage: TranslatorLanguage
     @Published var secondLanguage: TranslatorLanguage
     @Published var profiles: [TranslatorProviderProfile]
     @Published var apiKeys: [String: String] = [:]
-    @Published var selectedProfileID: String?
+    @Published var selectedProfileID: String? {
+        didSet {
+            if oldValue != selectedProfileID {
+                cancelServiceTest()
+            }
+        }
+    }
     @Published var isAdvancedExpanded: Bool
-    @Published var message: String?
-    @Published var messageIsError = false
+    @Published private(set) var saveErrorMessage: String?
+    @Published private(set) var didJustSave = false
+    @Published private(set) var testStatus: TranslatorServiceTestStatus = .idle
     @Published var listErrorMessage: String?
     @Published var languageErrorMessage: String?
     @Published var pendingDeletionProfile: TranslatorProviderProfile?
     @Published private(set) var storedKeyProfileIDs: Set<String>
     @Published private(set) var hasLoadedCredentialStatuses: Bool
+    @Published private var persistedProfiles: [TranslatorProviderProfile]
 
     private var newlyAddedProfileIDs: Set<String> = []
+    private var typedKeyBoundEndpoints: [String: String?] = [:]
+    private var activeTestToken: UInt = 0
+    private var activeTestTask: Task<Void, Never>?
     private(set) var savedLanguagePair: TranslatorLanguagePair
     let localization: PluginLocalization
 
@@ -43,12 +74,11 @@ final class TranslatorSettingsModel: ObservableObject {
         [String: String],
         TranslatorLanguagePair
     ) -> TranslatorSettingsSaveOutcome
-    private let onSaveLanguagePair: ((TranslatorLanguagePair) -> TranslatorSettingsSaveOutcome)?
-    private let onSetProfileEnabled: (
-        (String, Bool, TranslatorProviderProfile, String?) -> TranslatorSettingsSaveOutcome
-    )?
-    private let onReorderProfiles: (([TranslatorProviderProfile]) -> TranslatorSettingsSaveOutcome)?
-    private let onDeleteProfile: ((String) -> TranslatorSettingsSaveOutcome)?
+    private let onSaveLanguagePair: (TranslatorLanguagePair) -> TranslatorSettingsSaveOutcome
+    private let onSetProfileEnabled: (String, Bool) -> TranslatorSettingsSaveOutcome
+    private let onReorderProfiles: ([String]) -> TranslatorSettingsSaveOutcome
+    private let onDeleteProfile: (String) -> TranslatorSettingsSaveOutcome
+    private let onTestProfile: (TranslatorProviderProfile, String?) async -> TranslatorServiceTestOutcome
     private let onMakeProfile: (TranslatorServicePreset, [TranslatorProviderProfile]) -> TranslatorProviderProfile
     private let onStructureChange: () -> Void
 
@@ -63,12 +93,11 @@ final class TranslatorSettingsModel: ObservableObject {
             [String: String],
             TranslatorLanguagePair
         ) -> TranslatorSettingsSaveOutcome,
-        onSaveLanguagePair: ((TranslatorLanguagePair) -> TranslatorSettingsSaveOutcome)? = nil,
-        onSetProfileEnabled: (
-            (String, Bool, TranslatorProviderProfile, String?) -> TranslatorSettingsSaveOutcome
-        )? = nil,
-        onReorderProfiles: (([TranslatorProviderProfile]) -> TranslatorSettingsSaveOutcome)? = nil,
-        onDeleteProfile: ((String) -> TranslatorSettingsSaveOutcome)? = nil,
+        onSaveLanguagePair: @escaping (TranslatorLanguagePair) -> TranslatorSettingsSaveOutcome,
+        onSetProfileEnabled: @escaping (String, Bool) -> TranslatorSettingsSaveOutcome,
+        onReorderProfiles: @escaping ([String]) -> TranslatorSettingsSaveOutcome,
+        onDeleteProfile: @escaping (String) -> TranslatorSettingsSaveOutcome,
+        onTestProfile: @escaping (TranslatorProviderProfile, String?) async -> TranslatorServiceTestOutcome,
         onMakeProfile: @escaping (TranslatorServicePreset, [TranslatorProviderProfile]) -> TranslatorProviderProfile,
         onStructureChange: @escaping () -> Void = {}
     ) {
@@ -76,6 +105,7 @@ final class TranslatorSettingsModel: ObservableObject {
         self.secondLanguage = languagePair.second
         self.savedLanguagePair = languagePair
         self.profiles = profiles
+        self.persistedProfiles = profiles
         self.selectedProfileID = profiles.first?.id
         self.storedKeyProfileIDs = storedKeyProfileIDs ?? []
         self.hasLoadedCredentialStatuses = storedKeyProfileIDs != nil
@@ -87,8 +117,63 @@ final class TranslatorSettingsModel: ObservableObject {
         self.onSetProfileEnabled = onSetProfileEnabled
         self.onReorderProfiles = onReorderProfiles
         self.onDeleteProfile = onDeleteProfile
+        self.onTestProfile = onTestProfile
         self.onMakeProfile = onMakeProfile
         self.onStructureChange = onStructureChange
+    }
+
+    var isTestingSelectedProfile: Bool {
+        testStatus == .testing
+    }
+
+    var saveStatus: TranslatorSettingsSaveStatus {
+        if let saveErrorMessage {
+            return .error(saveErrorMessage)
+        }
+        if hasUnsavedChanges {
+            return .unsavedChanges
+        }
+        if didJustSave && !profiles.isEmpty {
+            return .saved
+        }
+        return .none
+    }
+
+    var message: String? {
+        switch saveStatus {
+        case .none:
+            return nil
+        case .unsavedChanges:
+            return localization.string("settings.message.unsavedChanges", defaultValue: "有未保存的更改")
+        case .saved:
+            return localization.string("settings.message.saved", defaultValue: "已保存")
+        case let .error(errorMessage):
+            return errorMessage
+        }
+    }
+
+    var messageIsError: Bool {
+        if case .error = saveStatus {
+            return true
+        }
+        return false
+    }
+
+    var hasUnsavedChanges: Bool {
+        profiles.contains { hasUnsavedDraftChanges(for: $0) }
+    }
+
+    func hasUnsavedDraftChanges(for profile: TranslatorProviderProfile) -> Bool {
+        if hasTypedAPIKey(for: profile.id) {
+            return true
+        }
+        guard let saved = persistedProfiles.first(where: { $0.id == profile.id }) else {
+            return true
+        }
+        return profile.normalizedName != saved.normalizedName
+            || profile.configuration.normalizedBaseURL != saved.configuration.normalizedBaseURL
+            || profile.configuration.normalizedModel != saved.configuration.normalizedModel
+            || profile.promptTemplate != saved.promptTemplate
     }
 
     var selectedProfileIndex: Int? {
@@ -122,25 +207,43 @@ final class TranslatorSettingsModel: ObservableObject {
         else {
             return
         }
+        if let previousID = selectedProfileID {
+            finishEditingBaseURL(for: previousID)
+        }
         selectedProfileID = id
         isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: profile)
-        message = nil
-        messageIsError = false
+        saveErrorMessage = nil
         listErrorMessage = nil
     }
 
     func addProfile(preset: TranslatorServicePreset) {
+        if let previousID = selectedProfileID {
+            finishEditingBaseURL(for: previousID)
+        }
         let wasEmpty = profiles.isEmpty
         let profile = onMakeProfile(preset, profiles)
         profiles.append(profile)
         newlyAddedProfileIDs.insert(profile.id)
         selectedProfileID = profile.id
         isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: profile)
-        message = nil
-        messageIsError = false
+        saveErrorMessage = nil
+        didJustSave = false
         listErrorMessage = nil
         if wasEmpty {
             onStructureChange()
+        }
+    }
+
+    func finishEditingBaseURL(for profileID: String) {
+        guard case let .some(boundEndpoint) = typedKeyBoundEndpoints[profileID],
+              boundEndpoint == nil,
+              let profile = profiles.first(where: { $0.id == profileID })
+        else {
+            return
+        }
+        let normalizedBaseURL = profile.configuration.normalizedBaseURL
+        if !normalizedBaseURL.isEmpty {
+            typedKeyBoundEndpoints[profileID] = .some(normalizedBaseURL)
         }
     }
 
@@ -151,46 +254,67 @@ final class TranslatorSettingsModel: ObservableObject {
             return
         }
 
-        let previousState = providerListState()
-        profiles[index].isEnabled = isEnabled
-        message = nil
-        messageIsError = false
+        if let previousID = selectedProfileID {
+            finishEditingBaseURL(for: previousID)
+        }
+        saveErrorMessage = nil
+        didJustSave = false
         listErrorMessage = nil
 
-        if let onSetProfileEnabled {
-            let candidate = profiles[index]
-            let typedKey = apiKeys[id]
-            switch onSetProfileEnabled(id, isEnabled, candidate, typedKey) {
+        if !isEnabled {
+            guard persistedProfiles.contains(where: { $0.id == id }) else {
+                profiles[index].isEnabled = false
+                return
+            }
+            let previousState = providerListState()
+            profiles[index].isEnabled = false
+            switch onSetProfileEnabled(id, false) {
             case let .saved(savedProfiles, _, savedStoredKeyIDs):
-                if isEnabled, let persisted = savedProfiles.first(where: { $0.id == id }) {
-                    profiles[index] = persisted
-                    if typedKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-                        apiKeys.removeValue(forKey: id)
-                    }
-                    newlyAddedProfileIDs.remove(id)
-                }
+                persistedProfiles = savedProfiles
                 storedKeyProfileIDs = savedStoredKeyIDs
                 hasLoadedCredentialStatuses = true
-                message = localization.string("settings.message.saved", defaultValue: "已保存")
-                messageIsError = false
                 listErrorMessage = nil
             case let .failed(errorMessage):
                 restoreProviderListState(previousState)
-                if candidate.validationError != nil {
-                    revealValidationFailure(for: candidate)
-                } else if profiles.contains(where: { $0.id == id }) {
-                    selectedProfileID = id
-                }
                 listErrorMessage = errorMessage
             }
             return
         }
 
-        persistProviderListChange(
-            previousState: previousState,
-            preferredSelectionID: selectedProfileID,
-            failingCandidateID: id
-        )
+        let candidate = profiles[index]
+        if hasUnsavedDraftChanges(for: candidate) {
+            if selectedProfileID != id {
+                selectedProfileID = id
+                isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: candidate)
+            }
+            let title = candidate.normalizedName.isEmpty
+                ? localization.string("settings.provider.fallbackName", defaultValue: "翻译服务")
+                : candidate.normalizedName
+            listErrorMessage = localization.format(
+                "settings.error.saveBeforeEnableFormat",
+                defaultValue: "%@：请先保存更改后再启用。",
+                title
+            )
+            return
+        }
+
+        let previousState = providerListState()
+        profiles[index].isEnabled = true
+        switch onSetProfileEnabled(id, true) {
+        case let .saved(savedProfiles, _, savedStoredKeyIDs):
+            persistedProfiles = savedProfiles
+            storedKeyProfileIDs = savedStoredKeyIDs
+            hasLoadedCredentialStatuses = true
+            listErrorMessage = nil
+        case let .failed(errorMessage):
+            restoreProviderListState(previousState)
+            if candidate.validationError != nil {
+                revealValidationFailure(for: candidate)
+            } else if profiles.contains(where: { $0.id == id }) {
+                selectedProfileID = id
+            }
+            listErrorMessage = errorMessage
+        }
     }
 
     func moveProfile(from index: Int, offset: Int) {
@@ -200,38 +324,38 @@ final class TranslatorSettingsModel: ObservableObject {
         }
 
         let previousState = providerListState()
+        let previousSelectedID = selectedProfileID
         profiles.swapAt(index, target)
         let movedProfile = profiles[target]
         let movedID = movedProfile.id
-        let selectionChanged = selectedProfileID != movedID
+        let selectionChanged = previousSelectedID != movedID
+        if selectionChanged, let previousSelectedID {
+            finishEditingBaseURL(for: previousSelectedID)
+        }
         selectedProfileID = movedID
         if selectionChanged {
             isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: movedProfile)
         }
-        message = nil
-        messageIsError = false
+        saveErrorMessage = nil
+        didJustSave = false
         listErrorMessage = nil
 
-        if let onReorderProfiles {
-            switch onReorderProfiles(profiles) {
-            case let .saved(_, _, savedStoredKeyIDs):
-                storedKeyProfileIDs = savedStoredKeyIDs
-                hasLoadedCredentialStatuses = true
-                message = localization.string("settings.message.saved", defaultValue: "已保存")
-                messageIsError = false
-                listErrorMessage = nil
-            case let .failed(errorMessage):
-                restoreProviderListState(previousState)
-                listErrorMessage = errorMessage
-            }
+        let persistedIDSet = Set(persistedProfiles.map(\.id))
+        let persistedIDsInNewOrder = profiles.map(\.id).filter { persistedIDSet.contains($0) }
+        guard persistedIDsInNewOrder != persistedProfiles.map(\.id) else {
             return
         }
 
-        persistProviderListChange(
-            previousState: previousState,
-            preferredSelectionID: movedID,
-            failingCandidateID: movedID
-        )
+        switch onReorderProfiles(persistedIDsInNewOrder) {
+        case let .saved(savedProfiles, _, savedStoredKeyIDs):
+            persistedProfiles = savedProfiles
+            storedKeyProfileIDs = savedStoredKeyIDs
+            hasLoadedCredentialStatuses = true
+            listErrorMessage = nil
+        case let .failed(errorMessage):
+            restoreProviderListState(previousState)
+            listErrorMessage = errorMessage
+        }
     }
 
     func requestDeleteProfile(id: String) {
@@ -252,13 +376,19 @@ final class TranslatorSettingsModel: ObservableObject {
 
         pendingDeletionProfile = nil
         let previousState = providerListState()
+        let previousSelectedID = selectedProfileID
         let wasEmpty = profiles.isEmpty
         let deletedID = profiles[index].id
+        let wasPersisted = persistedProfiles.contains { $0.id == deletedID }
         profiles.remove(at: index)
         apiKeys.removeValue(forKey: deletedID)
+        typedKeyBoundEndpoints.removeValue(forKey: deletedID)
         newlyAddedProfileIDs.remove(deletedID)
         let nextSelectionID = profiles.indices.contains(index) ? profiles[index].id : profiles.last?.id
-        let selectionChanged = selectedProfileID != nextSelectionID
+        let selectionChanged = previousSelectedID != nextSelectionID
+        if selectionChanged, let previousSelectedID, previousSelectedID != deletedID {
+            finishEditingBaseURL(for: previousSelectedID)
+        }
         selectedProfileID = nextSelectionID
         if selectionChanged {
             if let nextSelected = selectedProfile {
@@ -267,35 +397,30 @@ final class TranslatorSettingsModel: ObservableObject {
                 isAdvancedExpanded = false
             }
         }
-        message = nil
-        messageIsError = false
+        saveErrorMessage = nil
+        didJustSave = false
         listErrorMessage = nil
 
-        if let onDeleteProfile {
-            switch onDeleteProfile(deletedID) {
-            case let .saved(_, _, savedStoredKeyIDs):
-                storedKeyProfileIDs = savedStoredKeyIDs
-                hasLoadedCredentialStatuses = true
-                message = profiles.isEmpty
-                    ? nil
-                    : localization.string("settings.message.saved", defaultValue: "已保存")
-                messageIsError = false
-                listErrorMessage = nil
-                if wasEmpty != profiles.isEmpty {
-                    onStructureChange()
-                }
-            case let .failed(errorMessage):
-                restoreProviderListState(previousState)
-                listErrorMessage = errorMessage
+        guard wasPersisted else {
+            if wasEmpty != profiles.isEmpty {
+                onStructureChange()
             }
             return
         }
 
-        persistProviderListChange(
-            previousState: previousState,
-            preferredSelectionID: nextSelectionID,
-            failingCandidateID: nil
-        )
+        switch onDeleteProfile(deletedID) {
+        case let .saved(savedProfiles, _, savedStoredKeyIDs):
+            persistedProfiles = savedProfiles
+            storedKeyProfileIDs = savedStoredKeyIDs
+            hasLoadedCredentialStatuses = true
+            listErrorMessage = nil
+            if wasEmpty != profiles.isEmpty {
+                onStructureChange()
+            }
+        case let .failed(errorMessage):
+            restoreProviderListState(previousState)
+            listErrorMessage = errorMessage
+        }
     }
 
     func updateProfile<Value>(
@@ -304,9 +429,22 @@ final class TranslatorSettingsModel: ObservableObject {
         value: Value
     ) {
         guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        let previousProfile = profiles[index]
+        let previousNormalizedBaseURL = previousProfile.configuration.normalizedBaseURL
         profiles[index][keyPath: keyPath] = value
-        message = nil
-        messageIsError = false
+        let newNormalizedBaseURL = profiles[index].configuration.normalizedBaseURL
+        if newNormalizedBaseURL != previousNormalizedBaseURL,
+           case let .some(boundEndpoint) = typedKeyBoundEndpoints[id],
+           let boundEndpoint,
+           newNormalizedBaseURL != boundEndpoint {
+            apiKeys.removeValue(forKey: id)
+            typedKeyBoundEndpoints.removeValue(forKey: id)
+        }
+        if id == selectedProfileID, profiles[index] != previousProfile {
+            cancelServiceTest()
+        }
+        saveErrorMessage = nil
+        didJustSave = false
         listErrorMessage = nil
     }
 
@@ -320,10 +458,73 @@ final class TranslatorSettingsModel: ObservableObject {
     }
 
     func setAPIKey(_ key: String, for profileID: String) {
+        let previousKey = apiKeys[profileID] ?? ""
         apiKeys[profileID] = key
-        message = nil
-        messageIsError = false
+        if key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            typedKeyBoundEndpoints.removeValue(forKey: profileID)
+        } else if let profile = profiles.first(where: { $0.id == profileID }) {
+            let normalizedBaseURL = profile.configuration.normalizedBaseURL
+            typedKeyBoundEndpoints[profileID] = normalizedBaseURL.isEmpty
+                ? .some(nil)
+                : .some(normalizedBaseURL)
+        }
+        if profileID == selectedProfileID, key != previousKey {
+            cancelServiceTest()
+        }
+        saveErrorMessage = nil
+        didJustSave = false
         listErrorMessage = nil
+    }
+
+    func testSelectedProfile() {
+        guard !isTestingSelectedProfile,
+              let profile = selectedProfile
+        else {
+            return
+        }
+
+        finishEditingBaseURL(for: profile.id)
+        listErrorMessage = nil
+
+        if let configError = profile.configuration.validationError {
+            if Self.isAdvancedValidationError(.configuration(configError)) {
+                isAdvancedExpanded = true
+            }
+            testStatus = .failed(configError.errorDescription(localization: localization))
+            return
+        }
+
+        activeTestToken &+= 1
+        let token = activeTestToken
+        let typedKey = apiKeys[profile.id]
+        testStatus = .testing
+        activeTestTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome = await self.onTestProfile(profile, typedKey)
+            guard !Task.isCancelled, self.activeTestToken == token else { return }
+            self.activeTestTask = nil
+            switch outcome {
+            case .succeeded:
+                self.testStatus = .succeeded
+            case let .failed(errorMessage):
+                self.testStatus = .failed(errorMessage)
+            case .cancelled:
+                self.testStatus = .idle
+            }
+        }
+    }
+
+    func cancelServiceTest() {
+        activeTestToken &+= 1
+        activeTestTask?.cancel()
+        activeTestTask = nil
+        if testStatus != .idle {
+            testStatus = .idle
+        }
+    }
+
+    func waitForServiceTest() async {
+        await activeTestTask?.value
     }
 
     func setFirstLanguage(_ language: TranslatorLanguage) {
@@ -339,6 +540,9 @@ final class TranslatorSettingsModel: ObservableObject {
     }
 
     func save() {
+        for profile in profiles {
+            finishEditingBaseURL(for: profile.id)
+        }
         let languagePair = firstLanguage != secondLanguage
             ? TranslatorLanguagePair(first: firstLanguage, second: secondLanguage)
             : savedLanguagePair
@@ -351,15 +555,14 @@ final class TranslatorSettingsModel: ObservableObject {
                 profiles: savedProfiles,
                 languagePair: savedPair,
                 storedKeyProfileIDs: savedStoredKeyIDs,
-                preferredSelectionID: selectedProfileID,
-                showSavedMessage: true
+                preferredSelectionID: selectedProfileID
             )
         case let .failed(errorMessage):
             if let failingProfile {
                 revealValidationFailure(for: failingProfile)
             }
-            message = errorMessage
-            messageIsError = true
+            saveErrorMessage = errorMessage
+            didJustSave = false
             listErrorMessage = nil
         }
     }
@@ -379,6 +582,9 @@ final class TranslatorSettingsModel: ObservableObject {
         for index in profiles.indices where persistedIDs.contains(profiles[index].id) {
             profiles[index].isEnabled = enabledIDs.contains(profiles[index].id)
         }
+        for index in persistedProfiles.indices where persistedIDs.contains(persistedProfiles[index].id) {
+            persistedProfiles[index].isEnabled = enabledIDs.contains(persistedProfiles[index].id)
+        }
     }
 
     func syncExternalChanges(
@@ -386,8 +592,10 @@ final class TranslatorSettingsModel: ObservableObject {
         languagePair updatedPair: TranslatorLanguagePair,
         storedKeyProfileIDs updatedStoredKeyIDs: Set<String>?
     ) {
+        cancelServiceTest()
         let wasEmpty = profiles.isEmpty
         profiles = updatedProfiles
+        persistedProfiles = updatedProfiles
         firstLanguage = updatedPair.first
         secondLanguage = updatedPair.second
         savedLanguagePair = updatedPair
@@ -401,14 +609,15 @@ final class TranslatorSettingsModel: ObservableObject {
             hasLoadedCredentialStatuses = false
         }
         apiKeys = [:]
+        typedKeyBoundEndpoints = [:]
         selectedProfileID = updatedProfiles.first?.id
         if let selected = selectedProfile {
             isAdvancedExpanded = Self.shouldAutoExpandAdvanced(for: selected)
         } else {
             isAdvancedExpanded = false
         }
-        message = nil
-        messageIsError = false
+        saveErrorMessage = nil
+        didJustSave = false
         listErrorMessage = nil
         languageErrorMessage = nil
         if let pending = pendingDeletionProfile,
@@ -439,9 +648,17 @@ final class TranslatorSettingsModel: ObservableObject {
 
     // MARK: - Private
 
+    private func hasTypedAPIKey(for profileID: String) -> Bool {
+        apiKeys[profileID]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty == false
+    }
+
     private struct ProviderListState {
         var profiles: [TranslatorProviderProfile]
+        var persistedProfiles: [TranslatorProviderProfile]
         var apiKeys: [String: String]
+        var typedKeyBoundEndpoints: [String: String?]
         var newlyAddedProfileIDs: Set<String>
         var selectedProfileID: String?
         var isAdvancedExpanded: Bool
@@ -450,7 +667,9 @@ final class TranslatorSettingsModel: ObservableObject {
     private func providerListState() -> ProviderListState {
         ProviderListState(
             profiles: profiles,
+            persistedProfiles: persistedProfiles,
             apiKeys: apiKeys,
+            typedKeyBoundEndpoints: typedKeyBoundEndpoints,
             newlyAddedProfileIDs: newlyAddedProfileIDs,
             selectedProfileID: selectedProfileID,
             isAdvancedExpanded: isAdvancedExpanded
@@ -459,7 +678,9 @@ final class TranslatorSettingsModel: ObservableObject {
 
     private func restoreProviderListState(_ state: ProviderListState) {
         profiles = state.profiles
+        persistedProfiles = state.persistedProfiles
         apiKeys = state.apiKeys
+        typedKeyBoundEndpoints = state.typedKeyBoundEndpoints
         newlyAddedProfileIDs = state.newlyAddedProfileIDs
         selectedProfileID = state.selectedProfileID
         isAdvancedExpanded = state.isAdvancedExpanded
@@ -476,8 +697,7 @@ final class TranslatorSettingsModel: ObservableObject {
         }
 
         languageErrorMessage = nil
-        let outcome = onSaveLanguagePair?(pair) ?? onSave(profiles, [:], pair)
-        switch outcome {
+        switch onSaveLanguagePair(pair) {
         case let .saved(_, savedPair, _):
             savedLanguagePair = savedPair
             firstLanguage = savedPair.first
@@ -489,47 +709,19 @@ final class TranslatorSettingsModel: ObservableObject {
         }
     }
 
-    private func persistProviderListChange(
-        previousState: ProviderListState,
-        preferredSelectionID: String?,
-        failingCandidateID: String?
-    ) {
-        let failingProfile = firstValidationFailingProfile(in: profiles, apiKeys: apiKeys)
-
-        switch onSave(profiles, apiKeys, savedLanguagePair) {
-        case let .saved(savedProfiles, savedPair, savedStoredKeyIDs):
-            applySavedOutcome(
-                profiles: savedProfiles,
-                languagePair: savedPair,
-                storedKeyProfileIDs: savedStoredKeyIDs,
-                preferredSelectionID: preferredSelectionID,
-                showSavedMessage: true
-            )
-        case let .failed(errorMessage):
-            restoreProviderListState(previousState)
-
-            if let failingProfile {
-                revealValidationFailure(for: failingProfile)
-            } else if let failingCandidateID,
-                      profiles.contains(where: { $0.id == failingCandidateID }) {
-                selectedProfileID = failingCandidateID
-            }
-            listErrorMessage = errorMessage
-        }
-    }
-
     private func applySavedOutcome(
         profiles savedProfiles: [TranslatorProviderProfile],
         languagePair savedPair: TranslatorLanguagePair,
         storedKeyProfileIDs savedStoredKeyIDs: Set<String>,
-        preferredSelectionID: String?,
-        showSavedMessage: Bool
+        preferredSelectionID: String?
     ) {
         profiles = savedProfiles
+        persistedProfiles = savedProfiles
         firstLanguage = savedPair.first
         secondLanguage = savedPair.second
         savedLanguagePair = savedPair
         apiKeys = [:]
+        typedKeyBoundEndpoints = [:]
         storedKeyProfileIDs = savedStoredKeyIDs
         hasLoadedCredentialStatuses = true
         newlyAddedProfileIDs.removeAll()
@@ -544,10 +736,8 @@ final class TranslatorSettingsModel: ObservableObject {
                 isAdvancedExpanded = false
             }
         }
-        message = showSavedMessage && !savedProfiles.isEmpty
-            ? localization.string("settings.message.saved", defaultValue: "已保存")
-            : nil
-        messageIsError = false
+        saveErrorMessage = nil
+        didJustSave = !savedProfiles.isEmpty
         listErrorMessage = nil
         languageErrorMessage = nil
     }
@@ -631,6 +821,7 @@ struct TranslatorSettingsView: View {
 
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
+    @FocusState private var focusedBaseURLProfileID: String?
 
     private var localization: PluginLocalization { model.localization }
 
@@ -1033,6 +1224,9 @@ struct TranslatorSettingsView: View {
         let baseURLTitle = localization.string("settings.provider.baseURL.title", defaultValue: "Base URL")
         return VStack(spacing: 0) {
             Button {
+                if model.isAdvancedExpanded {
+                    model.finishEditingBaseURL(for: profileID)
+                }
                 if accessibilityReduceMotion {
                     model.isAdvancedExpanded.toggle()
                 } else {
@@ -1083,6 +1277,15 @@ struct TranslatorSettingsView: View {
                     .labelsHidden()
                     .accessibilityLabel(baseURLTitle)
                     .textFieldStyle(.roundedBorder)
+                    .focused($focusedBaseURLProfileID, equals: profileID)
+                    .onSubmit {
+                        model.finishEditingBaseURL(for: profileID)
+                    }
+                    .onChange(of: focusedBaseURLProfileID) { oldValue, newValue in
+                        if let oldValue, oldValue != newValue {
+                            model.finishEditingBaseURL(for: oldValue)
+                        }
+                    }
                     .frame(minWidth: 180, idealWidth: 240, maxWidth: 320)
                 }
 
@@ -1128,34 +1331,130 @@ struct TranslatorSettingsView: View {
     }
 
     private var detailActionsRow: some View {
-        HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
+        let hasSaveStatus = model.saveStatus != .none
+        let hasTestStatus = model.testStatus != .idle
+        let isSaveError: Bool = {
+            if case .error = model.saveStatus { return true }
+            return false
+        }()
+
+        return HStack(alignment: .center, spacing: PluginSettingsTheme.Spacing.rowContentControl) {
+            if hasSaveStatus {
+                saveStatusView
+                    .layoutPriority(isSaveError && hasTestStatus ? 0 : 1)
+            }
+
+            if hasTestStatus {
+                testStatusView
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .layoutPriority(0)
+            } else {
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
+                Button(localization.string("settings.action.test", defaultValue: "测试")) {
+                    model.testSelectedProfile()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(model.isTestingSelectedProfile)
+                .help(localization.string(
+                    "settings.action.test.help",
+                    defaultValue: "发送一条简短的示例文本以验证配置，可能会消耗少量账户额度。"
+                ))
+
+                Button(localization.string("settings.action.save", defaultValue: "保存")) {
+                    model.save()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .fixedSize()
+            .layoutPriority(2)
+        }
+        .pluginSettingsListRowPadding(interactive: true)
+    }
+
+    @ViewBuilder
+    private var saveStatusView: some View {
+        switch model.saveStatus {
+        case .none:
+            EmptyView()
+        case .unsavedChanges:
             if let message = model.message {
-                HStack(spacing: 5) {
-                    if model.messageIsError {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(PluginSettingsTheme.Typography.statusBadge)
-                            .foregroundStyle(.red)
-                    } else {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(PluginSettingsTheme.Typography.statusBadge)
-                            .foregroundStyle(.green)
-                    }
+                Text(message)
+                    .font(PluginSettingsTheme.Typography.rowDescription)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .saved:
+            if let message = model.message {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(PluginSettingsTheme.Typography.statusBadge)
+                        .foregroundStyle(.green)
                     Text(message)
                         .font(PluginSettingsTheme.Typography.rowDescription)
-                        .foregroundStyle(model.messageIsError ? Color.red : Color.secondary)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-
-            Spacer(minLength: PluginSettingsTheme.Spacing.rowContentControl)
-
-            Button(localization.string("settings.action.save", defaultValue: "保存")) {
-                model.save()
+        case let .error(errorMessage):
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(PluginSettingsTheme.Typography.statusBadge)
+                    .foregroundStyle(.red)
+                Text(errorMessage)
+                    .font(PluginSettingsTheme.Typography.rowDescription)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
         }
-        .pluginSettingsListRowPadding(interactive: true)
+    }
+
+    @ViewBuilder
+    private var testStatusView: some View {
+        switch model.testStatus {
+        case .idle:
+            EmptyView()
+        case .testing:
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 12, height: 12)
+                Text(localization.string("settings.test.running", defaultValue: "正在测试…"))
+                    .font(PluginSettingsTheme.Typography.rowDescription)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .succeeded:
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(PluginSettingsTheme.Typography.statusBadge)
+                    .foregroundStyle(.green)
+                Text(localization.string("settings.test.success", defaultValue: "测试成功"))
+                    .font(PluginSettingsTheme.Typography.rowDescription)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case let .failed(errorMessage):
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(PluginSettingsTheme.Typography.statusBadge)
+                    .foregroundStyle(.red)
+                Text(errorMessage)
+                    .font(PluginSettingsTheme.Typography.rowDescription)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     // MARK: - Languages Section

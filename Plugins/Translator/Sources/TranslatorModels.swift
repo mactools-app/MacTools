@@ -239,6 +239,12 @@ enum TranslatorErrorFormatting {
         if let error = error as? TranslatorProviderProfileValidationError {
             return error.errorDescription(localization: localization)
         }
+        if let cocoaError = error as? CocoaError, cocoaError.code == .fileWriteUnknown {
+            return localization.string(
+                "settings.error.saveFailed",
+                defaultValue: "保存设置失败，请重试。"
+            )
+        }
         return error.localizedDescription
     }
 }

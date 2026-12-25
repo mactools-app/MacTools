@@ -10,6 +10,7 @@ struct TranslatorSourceTextView: NSViewRepresentable {
     let minHeight: CGFloat
     let maxHeight: CGFloat
     let focusRequestID: UInt
+    var currentFocusRequestID: (() -> UInt)? = nil
     @Binding var measuredHeight: CGFloat
     @Binding var isFocused: Bool
     let onTextChange: (String) -> Void
@@ -201,8 +202,11 @@ struct TranslatorSourceTextView: NSViewRepresentable {
         }
 
         func requestFocusIfNeeded(_ textView: TranslatorSourceNSTextView, requestID: UInt) {
-            guard requestID != 0,
-                  requestID != completedFocusRequestID,
+            guard requestID != 0 else {
+                cancelPendingFocus()
+                return
+            }
+            guard requestID != completedFocusRequestID,
                   requestID != pendingFocusRequestID else {
                 return
             }
@@ -211,7 +215,15 @@ struct TranslatorSourceTextView: NSViewRepresentable {
             focusTask = Task { @MainActor [weak self, weak textView] in
                 guard let self, let textView else { return }
                 for attempt in 0 ..< Self.maxFocusAttempts {
-                    guard !Task.isCancelled, pendingFocusRequestID == requestID else { return }
+                    guard !Task.isCancelled,
+                          pendingFocusRequestID == requestID,
+                          (parent.currentFocusRequestID?() ?? requestID) == requestID else {
+                        if pendingFocusRequestID == requestID {
+                            pendingFocusRequestID = 0
+                            focusTask = nil
+                        }
+                        return
+                    }
                     if let window = textView.window, window.isVisible, window.isKeyWindow,
                        window.makeFirstResponder(textView) {
                         completedFocusRequestID = requestID
