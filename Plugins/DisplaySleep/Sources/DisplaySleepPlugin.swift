@@ -21,6 +21,12 @@ private struct DisplaySleepPluginProvider: PluginProvider {
 @MainActor
 final class DisplaySleepPlugin:
     MacToolsPlugin, PluginCommandProviding, PluginActionProviding {
+    private enum ID {
+        static let plugin = "display-sleep"
+        static let execute = "execute"
+        static let actionSchemaVersion = 1
+    }
+
     var panelItems: [PluginPanelItem] {
         let state = rowState
         return [
@@ -41,7 +47,7 @@ final class DisplaySleepPlugin:
 
     var metadata: PluginMetadata {
         PluginMetadata(
-            id: "display-sleep",
+            id: ID.plugin,
             title: localization.string("metadata.title", defaultValue: "显示器休眠"),
             iconName: "display",
             iconTint: Color(nsColor: .systemIndigo),
@@ -63,6 +69,9 @@ final class DisplaySleepPlugin:
     private let localization: PluginLocalization
     private let presentationPreparation: @MainActor @Sendable () -> Void
     private let displaySleepRequest: @MainActor @Sendable () async -> Bool
+    private var isActive = true
+    private var hasSleepFailure = false
+    private var stateGeneration: UInt64 = 0
 
     init(
         localization: PluginLocalization = PluginLocalization(bundle: .main),
@@ -70,7 +79,7 @@ final class DisplaySleepPlugin:
             PluginPresentationSafety.prepareForWindowOrdering()
         },
         displaySleepRequest: @escaping @MainActor @Sendable () async -> Bool = {
-            await DisplaySleepPlugin.requestDisplaySleep()
+            await DisplaySleepPlugin.runDisplaySleepCommand()
         }
     ) {
         self.localization = localization
@@ -83,21 +92,33 @@ final class DisplaySleepPlugin:
         )
     }
 
+    func activate(context _: PluginRuntimeContext) {
+        isActive = true
+        hasSleepFailure = false
+        stateGeneration &+= 1
+    }
+
+    func deactivate(reason _: PluginDeactivationReason) {
+        isActive = false
+        hasSleepFailure = false
+        stateGeneration &+= 1
+    }
+
     var rowState: PluginPanelRowState {
         PluginPanelRowState(
             subtitle: metadata.defaultDescription,
             isOn: false,
-            isEnabled: true,
+            isEnabled: isActive,
             isAvailable: true,
             detail: nil,
-            errorMessage: nil
+            errorMessage: hasSleepFailure ? sleepFailedMessage : nil
         )
     }
 
     var commandDefinitions: [PluginCommandDefinition] {
         [
             PluginCommandDefinition(
-                id: "execute",
+                id: ID.execute,
                 title: localization.string(
                     "metadata.title",
                     defaultValue: "显示器休眠"
@@ -106,6 +127,7 @@ final class DisplaySleepPlugin:
                     "metadata.description",
                     defaultValue: "立即让显示器休眠"
                 ),
+                keywords: actionSearchKeywords,
                 systemImage: metadata.iconName
             )
         ]
@@ -114,16 +136,14 @@ final class DisplaySleepPlugin:
     var actionDefinitions: [ActionDefinition] {
         [
             ActionDefinition(
-                key: ActionKey(providerID: metadata.id, actionID: "execute"),
+                key: executeActionKey,
+                parameterSchemaVersion: ID.actionSchemaVersion,
                 title: localization.string("metadata.title", defaultValue: "显示器休眠"),
                 description: localization.string(
                     "metadata.description",
                     defaultValue: "立即让显示器休眠"
                 ),
-                keywords: [
-                    localization.string("metadata.title", defaultValue: "显示器休眠"),
-                    localization.string("metadata.description", defaultValue: "立即让显示器休眠"),
-                ],
+                keywords: actionSearchKeywords,
                 systemImage: metadata.iconName,
                 confirmation: ActionConfirmation(
                     title: localization.string(
@@ -145,28 +165,44 @@ final class DisplaySleepPlugin:
         ]
     }
 
+    func actionAvailability(for reference: ActionReference) -> ActionAvailability {
+        guard isValidActionReference(reference) else {
+            return .unavailable(PluginKitLocalization.actionInvalidParameters)
+        }
+        guard isActive else {
+            return .unavailable(PluginKitLocalization.actionUnavailable)
+        }
+        return .available
+    }
+
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        ActionExecutionHandle { [weak self] in
+        guard isValidActionReference(invocation.reference) else {
+            return ActionExecutionHandle {
+                .failed(message: PluginKitLocalization.actionInvalidParameters)
+            }
+        }
+        guard isActive else {
+            return ActionExecutionHandle {
+                .failed(message: PluginKitLocalization.actionUnavailable)
+            }
+        }
+
+        return ActionExecutionHandle { [weak self] in
             guard let self else { return .cancelled }
             return await self.sleepDisplays()
-                ? .succeeded()
-                : .failed(message: self.localization.string(
-                    "error.sleepFailed",
-                    defaultValue: "无法让显示器进入休眠。"
-                ))
         }
     }
 
     func handleCommand(id: String) {
-        guard id == "execute" else {
+        guard id == ID.execute else {
             return
         }
 
-        handleAction(.invokeAction(controlID: "execute"))
+        handleAction(.invokeAction(controlID: ID.execute))
     }
 
     func handleAction(_ action: PluginPanelAction) {
-        guard case let .invokeAction(controlID) = action, controlID == "execute" else {
+        guard isActive, case let .invokeAction(controlID) = action, controlID == ID.execute else {
             return
         }
 
@@ -175,27 +211,124 @@ final class DisplaySleepPlugin:
         }
     }
 
-    private func sleepDisplays() async -> Bool {
-        presentationPreparation()
-        let succeeded = await displaySleepRequest()
-        if succeeded {
-            logger.info("Requested display sleep via pmset")
-        } else {
-            logger.error("pmset displaysleepnow failed")
-        }
-        return succeeded
+    private var executeActionKey: ActionKey {
+        ActionKey(providerID: ID.plugin, actionID: ID.execute)
     }
 
-    nonisolated private static func requestDisplaySleep() async -> Bool {
+    private var sleepFailedMessage: String {
+        localization.string(
+            "error.sleepFailed",
+            defaultValue: "无法让显示器进入休眠。"
+        )
+    }
+
+    private var actionSearchKeywords: [String] {
+        var keywords: [String] = []
+        let candidates = [
+            metadata.title,
+            metadata.defaultDescription,
+            "Display Sleep",
+            "display",
+            "sleep",
+            "turn off displays",
+            "screen off",
+            "monitor",
+            "显示器休眠",
+            "关闭显示器",
+            "息屏",
+            "熄屏",
+            "顯示器睡眠",
+            "關閉顯示器",
+        ]
+        for candidate in candidates where !candidate.isEmpty && !keywords.contains(candidate) {
+            keywords.append(candidate)
+        }
+        return keywords
+    }
+
+    private func isValidActionReference(_ reference: ActionReference) -> Bool {
+        reference.key == executeActionKey
+            && reference.schemaVersion == ID.actionSchemaVersion
+            && reference.parameters == .empty
+    }
+
+    @discardableResult
+    private func sleepDisplays() async -> ActionExecutionResult {
+        guard !Task.isCancelled else {
+            return .cancelled
+        }
+        guard isActive else {
+            return .failed(message: PluginKitLocalization.actionUnavailable)
+        }
+
+        stateGeneration &+= 1
+        let requestGeneration = stateGeneration
+        presentationPreparation()
+        let succeeded = await displaySleepRequest()
+        guard !Task.isCancelled else {
+            return .cancelled
+        }
+        if succeeded {
+            logger.info("Requested display sleep via pmset")
+            if isActive && stateGeneration == requestGeneration && hasSleepFailure {
+                hasSleepFailure = false
+                onStateChange?()
+            }
+            return .succeeded()
+        }
+
+        logger.error("pmset displaysleepnow failed")
+        if isActive && stateGeneration == requestGeneration {
+            let changed = !hasSleepFailure
+            hasSleepFailure = true
+            if changed {
+                onStateChange?()
+            }
+        }
+        return .failed(message: sleepFailedMessage)
+    }
+
+    nonisolated static func runDisplaySleepCommand(
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/pmset"),
+        arguments: [String] = ["displaysleepnow"]
+    ) async -> Bool {
         await Task.detached(priority: .userInitiated) {
             let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-            task.arguments = ["displaysleepnow"]
+            task.executableURL = executableURL
+            task.arguments = arguments
+            task.standardInput = FileHandle.nullDevice
+            task.standardOutput = FileHandle.nullDevice
+            let errorPipe = Pipe()
+            task.standardError = errorPipe
+            defer {
+                try? errorPipe.fileHandleForReading.close()
+                try? errorPipe.fileHandleForWriting.close()
+            }
+
             do {
                 try task.run()
+                try? errorPipe.fileHandleForWriting.close()
+                let errorData = (try? errorPipe.fileHandleForReading.readToEnd()) ?? Data()
                 task.waitUntilExit()
-                return task.terminationReason == .exit && task.terminationStatus == 0
+                let succeeded = task.terminationReason == .exit && task.terminationStatus == 0
+                if !succeeded {
+                    let stderr = String(data: errorData, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    Logger(
+                        subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools",
+                        category: "DisplaySleepPlugin"
+                    ).error(
+                        "Display sleep command failed reason=\(task.terminationReason.rawValue, privacy: .public) status=\(task.terminationStatus, privacy: .public) stderr=\(stderr, privacy: .public)"
+                    )
+                }
+                return succeeded
             } catch {
+                Logger(
+                    subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools",
+                    category: "DisplaySleepPlugin"
+                ).error(
+                    "Failed to launch display sleep command: \(error.localizedDescription, privacy: .public)"
+                )
                 return false
             }
         }.value
