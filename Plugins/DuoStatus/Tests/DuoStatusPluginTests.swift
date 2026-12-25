@@ -326,6 +326,82 @@ final class DuoStatusPluginTests: XCTestCase {
         XCTAssertEqual(menuBar.options?.volumeStyle, .bar)
     }
 
+    func testSearchIndexesDeclarativeSettingsAcrossSectionsWithoutDuplicates() async throws {
+        let suiteName = "DuoStatusPluginTests-Search-\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+
+        let context = PluginRuntimeContext(pluginID: DuoStatusPlugin.pluginID, storage: StorageFake())
+        let plugin = DuoStatusPlugin(context: context, monitor: MonitorFake(), menuBar: MenuBarFake())
+        let host = makePluginHostForTests(
+            plugins: [plugin],
+            suiteName: suiteName,
+            loadDynamicPluginsOnInit: false
+        )
+
+        XCTAssertTrue(host.pluginSettingsSearchItems.isEmpty)
+        try PluginSettingsValidator.validate(try XCTUnwrap(plugin.settingsPage))
+
+        let defaultIndex = try await MacToolsSearchIndexBuilder.build(pluginHost: host)
+        let defaultSettingResults = defaultIndex.items.filter {
+            $0.kind == .setting && $0.id.hasPrefix("setting-row.\(DuoStatusPlugin.pluginID).")
+        }
+        XCTAssertEqual(defaultSettingResults.count, 14)
+        XCTAssertFalse(
+            defaultSettingResults.contains { $0.id == "setting-row.\(DuoStatusPlugin.pluginID).volume-style" }
+        )
+        for result in defaultSettingResults {
+            XCTAssertTrue(
+                PluginSystemImage.isAvailable(result.systemImage),
+                "Unavailable SF Symbol \(result.systemImage) for \(result.id)"
+            )
+        }
+
+        let defaultQueries: [(String, String)] = [
+            ("Duo Status display mode", "placement"),
+            ("Duo Status icon size", "icon-size"),
+            ("Duo Status threshold", "battery-critical-threshold"),
+            ("Duo Status hotspot", "distinguishes-hotspot"),
+            ("Duo Status bluetooth", "shows-bluetooth-audio-glyph"),
+            ("Duo Status volume style", "bottom-indicator"),
+            ("Duo Status dots", "bottom-indicator"),
+            ("Duo Status bar", "bottom-indicator")
+        ]
+        for (query, expectedRowID) in defaultQueries {
+            let matches = defaultIndex.results(matching: query)
+            XCTAssertTrue(
+                matches.contains { $0.id == "setting-row.\(DuoStatusPlugin.pluginID).\(expectedRowID)" },
+                "Expected query '\(query)' to match row '\(expectedRowID)'"
+            )
+        }
+
+        host.performSettingsAction(
+            pluginID: DuoStatusPlugin.pluginID,
+            action: .setSelection(controlID: "bottom-indicator", optionID: "volume")
+        )
+        try PluginSettingsValidator.validate(try XCTUnwrap(plugin.settingsPage))
+
+        let volumeIndex = try await MacToolsSearchIndexBuilder.build(pluginHost: host)
+        let volumeSettingResults = volumeIndex.items.filter {
+            $0.kind == .setting && $0.id.hasPrefix("setting-row.\(DuoStatusPlugin.pluginID).")
+        }
+        XCTAssertEqual(volumeSettingResults.count, 15)
+        XCTAssertTrue(
+            volumeIndex.results(matching: "Duo Status volume style").contains {
+                $0.id == "setting-row.\(DuoStatusPlugin.pluginID).volume-style"
+            }
+        )
+        for result in volumeSettingResults {
+            guard case let .navigate(.plugins(.configuration(pluginID)), .plugin(target)) = result.action else {
+                return XCTFail("Unexpected action for \(result.id)")
+            }
+            XCTAssertEqual(pluginID, DuoStatusPlugin.pluginID)
+            XCTAssertTrue(
+                host.hasPluginSettingsSearchTarget(target),
+                "Missing settings search anchor for \(target.entryID)"
+            )
+        }
+    }
+
     private func settingsRowIDs(_ plugin: DuoStatusPlugin) throws -> [String] {
         guard case let .form(sections) = plugin.settingsPage?.body else {
             XCTFail("Missing form")

@@ -138,6 +138,14 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                         description: placement == .primary
                             ? localization.string("settings.primaryDescription", defaultValue: "替换 MacTools 主图标，点击行为保持不变。")
                             : localization.string("settings.standaloneDescription", defaultValue: "独立显示，悬停查看状态，点击打开设置。"),
+                        systemImage: "menubar.rectangle",
+                        keywords: [
+                            "Duo Status",
+                            "menu bar",
+                            "display mode",
+                            "primary icon",
+                            "separate icon"
+                        ],
                         error: placementErrorMessage,
                         isEnabled: menuBarIconHostContext != nil,
                         control: .picker(
@@ -167,6 +175,15 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                     description: localization.string(
                         "settings.iconSizeDescription", defaultValue: "调整菜单栏图标的整体尺寸。"
                     ),
+                    systemImage: "arrow.up.left.and.arrow.down.right",
+                    keywords: [
+                        "Duo Status",
+                        localization.string("settings.menuBar", defaultValue: "菜单栏"),
+                        "appearance",
+                        "icon size",
+                        "scale",
+                        "menu bar"
+                    ],
                     control: .picker(
                         selectionID: options.iconSize.rawValue,
                         options: [
@@ -196,6 +213,13 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                     description: localization.string(
                         "settings.showsPercentageDescription", defaultValue: "在圆环顶部缺口显示电量数字。"
                     ),
+                    systemImage: "percent",
+                    keywords: [
+                        "Duo Status",
+                        "battery",
+                        "percentage",
+                        "percent"
+                    ],
                     control: .toggle(isOn: options.showsBatteryPercentage)
                 ),
                 PluginSettingsRow(
@@ -207,6 +231,17 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                         "settings.percentageWhenConnectedDescription",
                         defaultValue: "关闭后，接通电源时仅显示充电标记。"
                     ),
+                    systemImage: "powerplug",
+                    keywords: [
+                        "Duo Status",
+                        localization.string("settings.showsPercentage", defaultValue: "显示电量百分比"),
+                        localization.string("settings.chargingIndicator", defaultValue: "显示充电标记"),
+                        "battery",
+                        "percentage",
+                        "plugged in",
+                        "power",
+                        "charging"
+                    ],
                     isEnabled: options.showsBatteryPercentage,
                     control: .toggle(isOn: options.showsPercentageWhenConnected)
                 ),
@@ -216,6 +251,14 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                     description: localization.string(
                         "settings.chargingIndicatorDescription", defaultValue: "充电或接通电源时显示闪电标记。"
                     ),
+                    systemImage: "bolt.fill",
+                    keywords: [
+                        "Duo Status",
+                        "battery",
+                        "charging",
+                        "bolt",
+                        "power"
+                    ],
                     control: .toggle(isOn: options.showsChargingIndicator)
                 ),
                 PluginSettingsRow(
@@ -225,6 +268,16 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                         "settings.batteryColorPolicyDescription",
                         defaultValue: "标准保留现有颜色；增强加入低电量模式黄色，阈值仅增强模式可用。"
                     ),
+                    systemImage: "paintpalette",
+                    keywords: [
+                        "Duo Status",
+                        localization.string("settings.appearance", defaultValue: "外观"),
+                        localization.string("settings.criticalThreshold", defaultValue: "低电量阈值"),
+                        "battery",
+                        "color",
+                        "low power",
+                        "monochrome"
+                    ],
                     control: .picker(
                         selectionID: options.batteryColorPolicy.rawValue,
                         options: DuoStatusBatteryColorPolicy.allCases.map { policy in
@@ -246,6 +299,17 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                         "settings.criticalThresholdDescription",
                         defaultValue: "增强模式下，电量低于此值时以警示颜色显示。"
                     ),
+                    systemImage: "battery.25percent",
+                    keywords: [
+                        "Duo Status",
+                        localization.string("settings.batteryColorPolicy", defaultValue: "电量颜色"),
+                        localization.string("settings.batteryColorPolicy.enhanced", defaultValue: "增强"),
+                        "battery",
+                        "low battery",
+                        "critical",
+                        "threshold",
+                        "warning"
+                    ],
                     isEnabled: options.batteryColorPolicy == .enhanced,
                     control: .slider(
                         value: Double(options.batteryCriticalThreshold),
@@ -268,7 +332,8 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
     }
 
     private var networkSection: PluginSettingsSection {
-        PluginSettingsSection(
+        let wifiSignalTitle = localization.string("settings.indicatorWiFi", defaultValue: "Wi-Fi 信号")
+        return PluginSettingsSection(
             id: SettingsID.network,
             title: localization.string("settings.network", defaultValue: "网络"),
             systemImage: "wifi",
@@ -282,21 +347,60 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                     title: localization.string(
                         "settings.noInternet", defaultValue: "区分「已连接但无法上网」"
                     ),
+                    systemImage: "wifi.exclamationmark",
+                    keywords: [
+                        "Duo Status",
+                        wifiSignalTitle,
+                        localization.string("status.wifiNoInternet", defaultValue: "Wi-Fi 已连接，但无法访问互联网"),
+                        "network",
+                        "Wi-Fi",
+                        "no internet",
+                        "offline"
+                    ],
                     control: .toggle(isOn: options.distinguishesNoInternet)
                 ),
                 PluginSettingsRow(
                     id: SettingsID.distinguishesHotspot,
                     title: localization.string("settings.hotspot", defaultValue: "区分「个人热点」"),
+                    systemImage: "personalhotspot",
+                    keywords: [
+                        "Duo Status",
+                        wifiSignalTitle,
+                        "network",
+                        "Wi-Fi",
+                        "hotspot",
+                        "personal hotspot",
+                        "tethering"
+                    ],
                     control: .toggle(isOn: options.distinguishesHotspot)
                 ),
                 PluginSettingsRow(
                     id: SettingsID.distinguishesTemporaryNetwork,
                     title: localization.string("settings.temporary", defaultValue: "区分「临时网络」"),
+                    systemImage: "antenna.radiowaves.left.and.right",
+                    keywords: [
+                        "Duo Status",
+                        wifiSignalTitle,
+                        "network",
+                        "Wi-Fi",
+                        "temporary network",
+                        "ad-hoc"
+                    ],
                     control: .toggle(isOn: options.distinguishesTemporaryNetwork)
                 ),
                 PluginSettingsRow(
                     id: SettingsID.distinguishesInternetSharing,
                     title: localization.string("settings.sharing", defaultValue: "区分「互联网共享」"),
+                    systemImage: "network",
+                    keywords: [
+                        "Duo Status",
+                        wifiSignalTitle,
+                        localization.string("status.wifiShared", defaultValue: "正在共享互联网连接"),
+                        "network",
+                        "Wi-Fi",
+                        "internet sharing",
+                        "sharing"
+                    ],
                     control: .toggle(isOn: options.distinguishesInternetSharing)
                 )
             ]
@@ -323,6 +427,7 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
     }
 
     private var audioSection: PluginSettingsSection {
+        let networkTitle = localization.string("settings.network", defaultValue: "网络")
         var rows = [
             PluginSettingsRow(
                 id: SettingsID.bottomIndicator,
@@ -330,6 +435,22 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                 description: localization.string(
                     "settings.bottomIndicatorDescription", defaultValue: "选择圆环底部显示的内容。"
                 ),
+                systemImage: "circle.bottomhalf.filled",
+                keywords: [
+                    "Duo Status",
+                    networkTitle,
+                    localization.string("settings.volumeStyle", defaultValue: "音量样式"),
+                    localization.string("settings.volumeStyleDots", defaultValue: "圆点"),
+                    localization.string("settings.volumeStyleBar", defaultValue: "进度条"),
+                    "audio",
+                    "volume",
+                    "volume style",
+                    "dots",
+                    "bar",
+                    "Wi-Fi",
+                    "signal",
+                    "bottom indicator"
+                ],
                 control: .picker(
                     selectionID: options.bottomIndicator.rawValue,
                     options: [
@@ -350,6 +471,17 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                 description: localization.string(
                     "settings.volumeStyleDescription", defaultValue: "以圆点分档显示，或以进度条连续显示。"
                 ),
+                systemImage: "speaker.wave.2",
+                keywords: [
+                    "Duo Status",
+                    localization.string("settings.bottomIndicator", defaultValue: "底部指示"),
+                    localization.string("settings.indicatorVolume", defaultValue: "音量"),
+                    "audio",
+                    "volume",
+                    "volume style",
+                    "dots",
+                    "bar"
+                ],
                 control: .picker(
                     selectionID: options.volumeStyle.rawValue,
                     options: [
@@ -371,6 +503,16 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                 description: localization.string(
                     "settings.bluetoothGlyphDescription", defaultValue: "使用蓝牙音频设备时显示蓝牙标记。"
                 ),
+                systemImage: "headphones",
+                keywords: [
+                    "Duo Status",
+                    networkTitle,
+                    "audio",
+                    "bluetooth",
+                    "headphones",
+                    "airpods",
+                    "output"
+                ],
                 control: .toggle(isOn: options.showsBluetoothAudioGlyph)
             ),
             PluginSettingsRow(
@@ -380,6 +522,17 @@ final class DuoStatusPlugin: MacToolsPlugin, PluginSettingsPresenting,
                     "settings.networkErrorsFirstDescription",
                     defaultValue: "网络异常时仍显示网络状态，而不是蓝牙标记。"
                 ),
+                systemImage: "exclamationmark.triangle",
+                keywords: [
+                    "Duo Status",
+                    networkTitle,
+                    localization.string("settings.bluetoothGlyph", defaultValue: "蓝牙输出时替换网络图标"),
+                    "audio",
+                    "bluetooth",
+                    "network",
+                    "error",
+                    "priority"
+                ],
                 isEnabled: options.showsBluetoothAudioGlyph,
                 control: .toggle(isOn: options.bluetoothGlyphPrioritizesNetworkErrors)
             )
