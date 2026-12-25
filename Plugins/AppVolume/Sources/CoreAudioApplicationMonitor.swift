@@ -121,7 +121,7 @@ final class CoreAudioApplicationObservationWorker: AudioApplicationObservationWo
     )
 }
 
-private enum CoreAudioApplicationQuery {
+enum CoreAudioApplicationQuery {
     private struct Group {
         var displayName: String
         var bundleIdentifier: String?
@@ -138,6 +138,26 @@ private enum CoreAudioApplicationQuery {
     static func snapshot(processObjectIDs: [AudioObjectID]) -> AudioApplicationQueryResult {
         var groups: [String: Group] = [:]
         var isComplete = true
+        let currentPID = getpid()
+        var applicationResolver = AudioProcessApplicationResolver<NSRunningApplication>(
+            regularAppForPID: { processID in
+                guard let application = NSRunningApplication(processIdentifier: processID),
+                      application.activationPolicy == .regular else {
+                    return nil
+                }
+                return application
+            },
+            parentPID: parentProcessID(processID:),
+            regularRunningApplications: {
+                NSWorkspace.shared.runningApplications.compactMap { application in
+                    guard application.activationPolicy == .regular,
+                          let bundleIdentifier = application.bundleIdentifier else {
+                        return nil
+                    }
+                    return (bundleIdentifier, application)
+                }
+            }
+        )
 
         for processObjectID in processObjectIDs {
             guard let isRunning = boolProperty(
@@ -152,13 +172,13 @@ private enum CoreAudioApplicationQuery {
                 isComplete = false
                 continue
             }
-            guard pid != getpid() else { continue }
+            guard pid != currentPID else { continue }
 
             let audioBundleIdentifier = stringProperty(
                 objectID: processObjectID,
                 selector: kAudioProcessPropertyBundleID
             )
-            let runningApplication = responsibleApplication(
+            let runningApplication = applicationResolver.resolve(
                 processID: pid,
                 audioBundleIdentifier: audioBundleIdentifier
             )
@@ -180,23 +200,32 @@ private enum CoreAudioApplicationQuery {
             }
         }
 
-        let applications = groups.map { id, group in
-            AudioApplication(
-                id: id,
-                displayName: group.displayName,
-                bundleIdentifier: group.bundleIdentifier,
-                processObjectIDs: group.processObjectIDs.sorted()
-            )
-        }
-        .sorted {
-            $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending
-        }
+        let applications = sortedApplications(
+            groups.map { id, group in
+                AudioApplication(
+                    id: id,
+                    displayName: group.displayName,
+                    bundleIdentifier: group.bundleIdentifier,
+                    processObjectIDs: group.processObjectIDs.sorted()
+                )
+            }
+        )
 
         let output = defaultOutputDeviceUID()
         return AudioApplicationQueryResult(
             snapshot: AudioApplicationSnapshot(applications: applications, outputDeviceUID: output.uid),
             isComplete: isComplete && output.isComplete
         )
+    }
+
+    static func sortedApplications(_ applications: [AudioApplication]) -> [AudioApplication] {
+        applications.sorted { lhs, rhs in
+            let comparison = lhs.displayName.localizedStandardCompare(rhs.displayName)
+            if comparison != .orderedSame {
+                return comparison == .orderedAscending
+            }
+            return lhs.id < rhs.id
+        }
     }
 
     private static func defaultOutputDeviceUID() -> (uid: String?, isComplete: Bool) {
@@ -289,41 +318,6 @@ private enum CoreAudioApplicationQuery {
         return value as String?
     }
 
-    private static func responsibleApplication(
-        processID: pid_t,
-        audioBundleIdentifier: String?
-    ) -> NSRunningApplication? {
-        var visited: Set<pid_t> = []
-        var candidateProcessID = processID
-
-        while candidateProcessID > 0, visited.insert(candidateProcessID).inserted {
-            if let application = NSRunningApplication(processIdentifier: candidateProcessID),
-               application.activationPolicy == .regular {
-                return application
-            }
-
-            guard let parentProcessID = parentProcessID(processID: candidateProcessID),
-                  parentProcessID != candidateProcessID else {
-                break
-            }
-            candidateProcessID = parentProcessID
-        }
-
-        guard let audioBundleIdentifier else {
-            return nil
-        }
-
-        return NSWorkspace.shared.runningApplications.first { application in
-            guard application.activationPolicy == .regular,
-                  let bundleIdentifier = application.bundleIdentifier else {
-                return false
-            }
-
-            return audioBundleIdentifier == bundleIdentifier
-                || audioBundleIdentifier.hasPrefix(bundleIdentifier + ".")
-        }
-    }
-
     private static func parentProcessID(processID: pid_t) -> pid_t? {
         var processInfo = proc_bsdinfo()
         let infoSize = MemoryLayout<proc_bsdinfo>.stride
@@ -349,5 +343,114 @@ private enum CoreAudioApplicationQuery {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
+    }
+}
+
+struct AudioProcessApplicationResolver<App> {
+    private let regularAppForPID: (pid_t) -> App?
+    private let parentPID: (pid_t) -> pid_t?
+    private let regularRunningApplications: () -> [(bundleIdentifier: String, application: App)]
+
+    private var resolvedByPID: [pid_t: App?] = [:]
+    private var firstAppByBundleID: [String: (index: Int, application: App)]?
+    private var fallbackByAudioBundleID: [String: App?] = [:]
+
+    init(
+        regularAppForPID: @escaping (pid_t) -> App?,
+        parentPID: @escaping (pid_t) -> pid_t?,
+        regularRunningApplications: @escaping () -> [(bundleIdentifier: String, application: App)]
+    ) {
+        self.regularAppForPID = regularAppForPID
+        self.parentPID = parentPID
+        self.regularRunningApplications = regularRunningApplications
+    }
+
+    mutating func resolve(processID: pid_t, audioBundleIdentifier: String?) -> App? {
+        if let application = regularApplication(forProcessID: processID) {
+            return application
+        }
+
+        guard let audioBundleIdentifier else {
+            return nil
+        }
+
+        return fallbackApplication(forAudioBundleIdentifier: audioBundleIdentifier)
+    }
+
+    private mutating func regularApplication(forProcessID processID: pid_t) -> App? {
+        var visited: Set<pid_t> = []
+        var chain: [pid_t] = []
+        var candidateProcessID = processID
+        var resolved: App?
+
+        while candidateProcessID > 0 {
+            if let cached = resolvedByPID[candidateProcessID] {
+                resolved = cached
+                break
+            }
+            guard visited.insert(candidateProcessID).inserted else {
+                break
+            }
+            chain.append(candidateProcessID)
+
+            if let application = regularAppForPID(candidateProcessID) {
+                resolved = application
+                break
+            }
+
+            guard let parentProcessID = parentPID(candidateProcessID) else {
+                break
+            }
+            candidateProcessID = parentProcessID
+        }
+
+        for pid in chain {
+            resolvedByPID.updateValue(resolved, forKey: pid)
+        }
+        return resolved
+    }
+
+    private mutating func fallbackApplication(forAudioBundleIdentifier audioBundleIdentifier: String) -> App? {
+        if let cached = fallbackByAudioBundleID[audioBundleIdentifier] {
+            return cached
+        }
+
+        let index = bundleIdentifierIndex()
+        var bestMatch: (index: Int, application: App)?
+        var scanIndex = audioBundleIdentifier.startIndex
+        while scanIndex < audioBundleIdentifier.endIndex {
+            if audioBundleIdentifier[scanIndex] == "." {
+                let prefix = String(audioBundleIdentifier[..<scanIndex])
+                if let candidate = index[prefix],
+                   bestMatch == nil || candidate.index < bestMatch!.index {
+                    bestMatch = candidate
+                }
+            }
+            scanIndex = audioBundleIdentifier.index(after: scanIndex)
+        }
+        if let candidate = index[audioBundleIdentifier],
+           bestMatch == nil || candidate.index < bestMatch!.index {
+            bestMatch = candidate
+        }
+
+        let resolved = bestMatch?.application
+        fallbackByAudioBundleID.updateValue(resolved, forKey: audioBundleIdentifier)
+        return resolved
+    }
+
+    private mutating func bundleIdentifierIndex() -> [String: (index: Int, application: App)] {
+        if let existing = firstAppByBundleID {
+            return existing
+        }
+
+        let entries = regularRunningApplications()
+        var built: [String: (index: Int, application: App)] = Dictionary(
+            minimumCapacity: entries.count
+        )
+        for (position, entry) in entries.enumerated() where built[entry.bundleIdentifier] == nil {
+            built[entry.bundleIdentifier] = (position, entry.application)
+        }
+        firstAppByBundleID = built
+        return built
     }
 }

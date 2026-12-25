@@ -48,6 +48,11 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
         static let openPermission = "open-system-audio-permission"
     }
 
+    private enum SettingsID {
+        static let applicationsSection = "active-applications"
+        static let playbackStatus = "playback-status"
+    }
+
     private enum PermissionID {
         static let systemAudio = "system-audio-recording"
     }
@@ -93,7 +98,9 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
     }
     private var preservedPlaybackVolumes: [String: PlaybackVolume] = [:]
     private var volumes: [String: Double]
+    private var applicationsByID: [String: AudioApplication] = [:]
     private var controlApplicationIDs: [String: String] = [:]
+    private var controlIDByApplicationID: [String: String] = [:]
     private var isExpanded = false
     private var accessState = AppVolumeAccessState.unknown
     private var accessTask: Task<Void, Never>?
@@ -137,7 +144,6 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
     }
 
     var rowState: PluginPanelRowState {
-        rebuildControlApplicationIDs()
         let applications = snapshot.applications
 
         return PluginPanelRowState(
@@ -148,6 +154,24 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
             detail: panelDetail(applications: applications),
             errorMessage: panelErrorMessage
         )
+    }
+
+    var settingsPage: PluginSettingsPage? {
+        .form(
+            description: metadata.defaultDescription,
+            sections: [
+                PluginSettingsSection(
+                    id: SettingsID.applicationsSection,
+                    title: metadata.title,
+                    systemImage: metadata.iconName,
+                    rows: settingsApplicationRows
+                ),
+            ]
+        )
+        .onVisibilityChange { [weak self] isVisible in
+            guard isVisible else { return }
+            self?.monitor.refresh()
+        }
     }
 
     var permissionRequirements: [PluginPermissionRequirement] {
@@ -268,6 +292,9 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
         monitor.stop()
         router.stop()
         snapshot = .empty
+        applicationsByID.removeAll()
+        controlApplicationIDs.removeAll()
+        controlIDByApplicationID.removeAll()
         onStateChange?()
     }
 
@@ -340,33 +367,7 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
             }
             onStateChange?()
         case let .setSlider(controlID, value, phase):
-            guard !isCanonicalRouteInProgress,
-                  let applicationID = controlApplicationIDs[controlID] else {
-                return
-            }
-
-            let gain = max(0, min(1, value))
-            pendingPanelVolumes[applicationID] = gain
-            onStateChange?()
-            switch phase {
-            case .changed:
-                if !Self.isUnity(gain), accessState == .unknown {
-                    requestAccess(force: false, openSettingsOnFailure: false)
-                }
-                applyCurrentTargets()
-            case .ended:
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let result = await setVolume(gain, for: applicationID)
-                    if pendingPanelVolumes[applicationID] == gain {
-                        pendingPanelVolumes.removeValue(forKey: applicationID)
-                    }
-                    if case let .failed(message) = result {
-                        lastRouteErrorMessage = message
-                    }
-                    onStateChange?()
-                }
-            }
+            handleVolumeSlider(controlID: controlID, value: value, phase: phase)
         case let .invokeAction(controlID) where controlID == ControlID.openPermission:
             requestAccess(force: true, openSettingsOnFailure: true)
         default:
@@ -374,8 +375,54 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
         }
     }
 
-    func handleSettingsAction(_ action: PluginSettingsAction) {}
+    func handleSettingsAction(_ action: PluginSettingsAction) {
+        switch action {
+        case let .setNumber(controlID, value, phase):
+            let sliderPhase: PluginPanelAction.SliderPhase = switch phase {
+            case .changed: .changed
+            case .committed: .ended
+            }
+            handleVolumeSlider(controlID: controlID, value: value / 100, phase: sliderPhase)
+        default:
+            break
+        }
+    }
+
     func handleShortcutAction(id: String) {}
+
+    private func handleVolumeSlider(
+        controlID: String,
+        value: Double,
+        phase: PluginPanelAction.SliderPhase
+    ) {
+        guard !isCanonicalRouteInProgress,
+              let applicationID = controlApplicationIDs[controlID] else {
+            return
+        }
+
+        let gain = max(0, min(1, value))
+        pendingPanelVolumes[applicationID] = gain
+        onStateChange?()
+        switch phase {
+        case .changed:
+            if !Self.isUnity(gain), accessState == .unknown {
+                requestAccess(force: false, openSettingsOnFailure: false)
+            }
+            applyCurrentTargets()
+        case .ended:
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let result = await setVolume(gain, for: applicationID)
+                if pendingPanelVolumes[applicationID] == gain {
+                    pendingPanelVolumes.removeValue(forKey: applicationID)
+                }
+                if case let .failed(message) = result {
+                    lastRouteErrorMessage = message
+                }
+                onStateChange?()
+            }
+        }
+    }
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
         guard let target = actionTarget(for: invocation.reference) else {
@@ -392,20 +439,23 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
 
     private func receive(_ snapshot: AudioApplicationSnapshot) {
         guard isActive else { return }
+        let nextApplicationsByID = Self.indexApplicationsByID(snapshot.applications)
         preservedPlaybackVolumes = preservedPlaybackVolumes.filter { id, playback in
-            snapshot.applications.contains {
-                $0.id == id && Set($0.processObjectIDs) == playback.processObjectIDs
-            }
+            guard let application = nextApplicationsByID[id] else { return false }
+            return Set(application.processObjectIDs) == playback.processObjectIDs
         }
         // Once playback ends, even a restart with the same bundle ID is a new target.
-        if let target = pendingPlayback, !snapshot.applications.contains(where: {
-            $0.id == target.id && Set($0.processObjectIDs) == target.processes
-        }) {
-            pendingPlayback = nil
-            canonicalRoutingVolumes = nil
+        if let target = pendingPlayback {
+            let matchesPending = nextApplicationsByID[target.id].map {
+                Set($0.processObjectIDs) == target.processes
+            } ?? false
+            if !matchesPending {
+                pendingPlayback = nil
+                canonicalRoutingVolumes = nil
+            }
         }
         self.snapshot = snapshot
-        rebuildControlApplicationIDs()
+        updateSnapshotIndices(indexedByID: nextApplicationsByID)
         applyCurrentTargets()
         onStateChange?()
     }
@@ -457,7 +507,7 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
               case let .double(gain)? = reference.parameters[ActionParameterID.volume],
               gain >= 0,
               gain <= 1,
-              snapshot.applications.contains(where: { $0.id == applicationID }) else {
+              applicationsByID[applicationID] != nil else {
             return nil
         }
         return (applicationID, gain)
@@ -465,7 +515,7 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
 
     private func setVolume(_ gain: Double, for applicationID: String) async -> ActionExecutionResult {
         guard isActive,
-              let application = snapshot.applications.first(where: { $0.id == applicationID }),
+              let application = applicationsByID[applicationID],
               !application.processObjectIDs.isEmpty else {
             return .failed(message: localization.string(
                 "panel.subtitle.empty",
@@ -738,7 +788,7 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
         var controls = applications.map { application in
             let value = volume(for: application.id)
             return PluginPanelControl(
-                id: controlID(applicationID: application.id),
+                id: controlID(for: application.id),
                 kind: .slider,
                 options: [],
                 selectedOptionID: nil,
@@ -784,15 +834,125 @@ final class AppVolumePlugin: MacToolsPlugin, PluginActionProviding, PluginAction
         return PluginPanelDetail(controls: controls)
     }
 
-    private func rebuildControlApplicationIDs() {
-        controlApplicationIDs = Dictionary(
-            uniqueKeysWithValues: snapshot.applications.map {
-                (controlID(applicationID: $0.id), $0.id)
-            }
-        )
+    private var settingsSearchKeywords: [String] {
+        [
+            metadata.title,
+            metadata.defaultDescription,
+            localization.string("permission.systemAudio.title", defaultValue: "系统音频录制"),
+            "app volume",
+            "application volume",
+            "per-app volume",
+            "audio",
+            "volume",
+            "mute",
+            "mixer",
+            "应用音量",
+            "音频",
+            "音量",
+            "静音",
+            "混音",
+        ]
     }
 
-    private func controlID(applicationID: String) -> String {
+    private var settingsApplicationRows: [PluginSettingsRow] {
+        let statusVisuals: (systemImage: String, tone: PluginStatusTone) = if !router.isSupported {
+            ("exclamationmark.triangle", .caution)
+        } else if snapshot.applications.isEmpty {
+            ("speaker.slash", .neutral)
+        } else {
+            ("speaker.wave.2", .positive)
+        }
+
+        var rows: [PluginSettingsRow] = [
+            PluginSettingsRow(
+                id: SettingsID.playbackStatus,
+                title: metadata.title,
+                description: metadata.defaultDescription,
+                systemImage: metadata.iconName,
+                keywords: settingsSearchKeywords,
+                error: panelErrorMessage,
+                control: .status(
+                    text: panelSubtitle,
+                    systemImage: statusVisuals.systemImage,
+                    tone: statusVisuals.tone,
+                    actionTitle: nil
+                )
+            ),
+        ]
+
+        guard router.isSupported else {
+            return rows
+        }
+
+        for application in snapshot.applications {
+            let value = volume(for: application.id)
+            let percent = (value * 100).rounded()
+            rows.append(
+                PluginSettingsRow(
+                    id: controlID(for: application.id),
+                    title: application.displayName,
+                    systemImage: value < 0.005 ? "speaker.slash" : "speaker.wave.2",
+                    keywords: [
+                        application.displayName,
+                        application.id,
+                        metadata.title,
+                        "volume",
+                        "audio",
+                        "mute",
+                        "音量",
+                        "静音",
+                    ],
+                    isEnabled: accessState != .requesting && !isCanonicalRouteInProgress,
+                    control: .slider(
+                        value: percent,
+                        range: 0...100,
+                        step: 1,
+                        valueFormat: .percentage
+                    )
+                )
+            )
+        }
+
+        return rows
+    }
+
+    private static func indexApplicationsByID(
+        _ applications: [AudioApplication]
+    ) -> [String: AudioApplication] {
+        var indexed: [String: AudioApplication] = Dictionary(
+            minimumCapacity: applications.count
+        )
+        for application in applications where indexed[application.id] == nil {
+            indexed[application.id] = application
+        }
+        return indexed
+    }
+
+    private func updateSnapshotIndices(
+        indexedByID: [String: AudioApplication]
+    ) {
+        var nextControlApplicationIDs: [String: String] = Dictionary(
+            minimumCapacity: indexedByID.count
+        )
+        var nextControlIDByApplicationID: [String: String] = Dictionary(
+            minimumCapacity: indexedByID.count
+        )
+        for applicationID in indexedByID.keys {
+            let controlID = controlIDByApplicationID[applicationID]
+                ?? Self.makeControlID(applicationID: applicationID)
+            nextControlApplicationIDs[controlID] = applicationID
+            nextControlIDByApplicationID[applicationID] = controlID
+        }
+        applicationsByID = indexedByID
+        controlApplicationIDs = nextControlApplicationIDs
+        controlIDByApplicationID = nextControlIDByApplicationID
+    }
+
+    private func controlID(for applicationID: String) -> String {
+        controlIDByApplicationID[applicationID] ?? Self.makeControlID(applicationID: applicationID)
+    }
+
+    private static func makeControlID(applicationID: String) -> String {
         ControlID.volumePrefix + Data(applicationID.utf8).base64EncodedString()
     }
 

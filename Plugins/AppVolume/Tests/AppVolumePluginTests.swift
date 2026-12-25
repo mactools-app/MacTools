@@ -489,6 +489,141 @@ final class AppVolumePluginTests: XCTestCase {
         }
     }
 
+    func testSettingsPageExposesValidDeclarativeSearchMetadataAndRoutesSliderActions() async throws {
+        let monitor = AppVolumeMonitorMock()
+        let router = AppVolumeRouterMock(accessResult: true)
+        let plugin = makePlugin(monitor: monitor, router: router)
+        plugin.activate(context: PluginRuntimeContext(pluginID: "app-volume"))
+        defer { plugin.deactivate(reason: .hostShutdown) }
+
+        let anyPlugin: any MacToolsPlugin = plugin
+        XCTAssertNil(anyPlugin as? any PluginSettingsSearchProviding)
+
+        let emptyPage = try XCTUnwrap(plugin.settingsPage)
+        XCTAssertNoThrow(try PluginSettingsValidator.validate(emptyPage))
+        guard case let .form(emptySections) = emptyPage.body,
+              let emptySection = emptySections.first,
+              case let .rows(emptyRows) = emptySection.content else {
+            return XCTFail("Expected declarative form rows in AppVolume settings page")
+        }
+        XCTAssertEqual(emptyRows.count, 1)
+        let statusRow = try XCTUnwrap(emptyRows.first)
+        XCTAssertEqual(statusRow.id, "playback-status")
+        XCTAssertTrue(statusRow.keywords.contains("audio"))
+        XCTAssertTrue(statusRow.keywords.contains("volume"))
+        XCTAssertTrue(statusRow.keywords.contains("mute"))
+        XCTAssertNotNil(statusRow.systemImage)
+
+        let music = application(id: "com.example.music", name: "Music", objectID: 111)
+        monitor.send(snapshot(applications: [music]))
+
+        let activePage = try XCTUnwrap(plugin.settingsPage)
+        XCTAssertNoThrow(try PluginSettingsValidator.validate(activePage))
+        guard case let .form(activeSections) = activePage.body,
+              let activeSection = activeSections.first,
+              case let .rows(activeRows) = activeSection.content else {
+            return XCTFail("Expected active application rows in AppVolume settings page")
+        }
+        XCTAssertEqual(activeRows.count, 2)
+        let sliderRow = activeRows[1]
+        XCTAssertEqual(sliderRow.title, "Music")
+        XCTAssertTrue(sliderRow.keywords.contains("com.example.music"))
+        guard case let .slider(value, range, step, valueFormat) = sliderRow.control else {
+            return XCTFail("Expected slider control for active audio application")
+        }
+        XCTAssertEqual(value, 100)
+        XCTAssertEqual(range, 0...100)
+        XCTAssertEqual(step, 1)
+        XCTAssertEqual(valueFormat, .percentage)
+
+        plugin.handleSettingsAction(.setNumber(controlID: sliderRow.id, value: 40, phase: .committed))
+        for _ in 0 ..< 100 where router.lastTargets.first?.gain != 0.4 {
+            await Task.yield()
+        }
+        XCTAssertEqual(router.lastTargets.first?.id, "com.example.music")
+        XCTAssertEqual(try XCTUnwrap(router.lastTargets.first?.gain), 0.4, accuracy: 0.001)
+
+        let unsupportedPlugin = makePlugin(router: AppVolumeRouterMock(isSupported: false))
+        let unsupportedPage = try XCTUnwrap(unsupportedPlugin.settingsPage)
+        XCTAssertNoThrow(try PluginSettingsValidator.validate(unsupportedPage))
+        guard case let .form(unsupportedSections) = unsupportedPage.body,
+              let unsupportedSection = unsupportedSections.first,
+              case let .rows(unsupportedRows) = unsupportedSection.content else {
+            return XCTFail("Expected status row on unsupported systems")
+        }
+        XCTAssertEqual(unsupportedRows.count, 1)
+        XCTAssertNotNil(unsupportedRows[0].error)
+    }
+
+    func testApplicationResolverCachesParentWalkAndBundlePrefixLookup() {
+        var pidQueries: [pid_t: Int] = [:]
+        var parentQueries: [pid_t: Int] = [:]
+        var workspaceEnumerationCount = 0
+
+        let regularAppsByPID: [pid_t: String] = [100: "Browser"]
+        let parentsByPID: [pid_t: pid_t] = [
+            1001: 500,
+            1002: 500,
+            500: 100,
+            2001: 1,
+            2002: 1,
+            3001: 1,
+            3002: 1,
+            4001: 1,
+        ]
+        let runningApps: [(bundleIdentifier: String, application: String)] = [
+            ("com.alpha", "AlphaRoot"),
+            ("com.alpha.player", "AlphaPlayer"),
+            ("com.beta.browser", "BetaBrowser"),
+            ("com.beta", "BetaRoot"),
+        ]
+
+        var resolver = AudioProcessApplicationResolver<String>(
+            regularAppForPID: { pid in
+                pidQueries[pid, default: 0] += 1
+                return regularAppsByPID[pid]
+            },
+            parentPID: { pid in
+                parentQueries[pid, default: 0] += 1
+                return parentsByPID[pid]
+            },
+            regularRunningApplications: {
+                workspaceEnumerationCount += 1
+                return runningApps
+            }
+        )
+
+        XCTAssertEqual(resolver.resolve(processID: 1001, audioBundleIdentifier: "com.browser.helper"), "Browser")
+        XCTAssertEqual(resolver.resolve(processID: 1002, audioBundleIdentifier: "com.browser.helper"), "Browser")
+        XCTAssertEqual(workspaceEnumerationCount, 0)
+        XCTAssertEqual(pidQueries[500], 1)
+        XCTAssertEqual(pidQueries[100], 1)
+        XCTAssertEqual(parentQueries[500], 1)
+
+        XCTAssertEqual(resolver.resolve(processID: 2001, audioBundleIdentifier: "com.alpha.player.helper"), "AlphaRoot")
+        XCTAssertEqual(resolver.resolve(processID: 2002, audioBundleIdentifier: "com.beta.browser.audio"), "BetaBrowser")
+        XCTAssertEqual(resolver.resolve(processID: 3001, audioBundleIdentifier: "com.beta.browser2"), "BetaRoot")
+        XCTAssertNil(resolver.resolve(processID: 3002, audioBundleIdentifier: "com.beta2.browser"))
+        XCTAssertNil(resolver.resolve(processID: 3002, audioBundleIdentifier: "com.beta2.browser"))
+        XCTAssertEqual(resolver.resolve(processID: 4001, audioBundleIdentifier: "com.beta.browser"), "BetaBrowser")
+
+        XCTAssertEqual(workspaceEnumerationCount, 1)
+        XCTAssertEqual(pidQueries[1], 1)
+        XCTAssertEqual(parentQueries[1], 1)
+    }
+
+    func testSortedApplicationsBreaksDisplayNameTiesDeterministically() {
+        let first = AudioApplication(id: "com.example.a", displayName: "Player", bundleIdentifier: "com.example.a", processObjectIDs: [2])
+        let second = AudioApplication(id: "com.example.b", displayName: "Player", bundleIdentifier: "com.example.b", processObjectIDs: [1])
+        let third = AudioApplication(id: "com.example.z", displayName: "Alpha", bundleIdentifier: "com.example.z", processObjectIDs: [3])
+
+        let sortedFromReverse = CoreAudioApplicationQuery.sortedApplications([second, first, third])
+        let sortedFromForward = CoreAudioApplicationQuery.sortedApplications([third, first, second])
+
+        XCTAssertEqual(sortedFromReverse.map(\.id), ["com.example.z", "com.example.a", "com.example.b"])
+        XCTAssertEqual(sortedFromReverse, sortedFromForward)
+    }
+
     private func makePlugin(
         storage: AppVolumeStorageMock? = nil,
         monitor: AppVolumeMonitorMock? = nil,
