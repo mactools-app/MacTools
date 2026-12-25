@@ -55,10 +55,16 @@ final class ActionShortcutAssignmentStore {
     static let maximumAssignmentCount = 512
     private static let currentVersion = 1
 
+    private struct CachedPayload {
+        let data: Data
+        let assignments: [ActionShortcutAssignmentRecord]
+    }
+
     private let defaults: any ActionShortcutAssignmentPersisting
     var preferencesBackupChangeReporter: PreferencesBackupChangeReporter?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private var cachedPayload: CachedPayload?
 
     private(set) var loadError: String?
     init(
@@ -79,24 +85,33 @@ final class ActionShortcutAssignmentStore {
 
     func assignments() -> [ActionShortcutAssignmentRecord] {
         guard let storedValue = defaults.object(forKey: DefaultsKey.payload) else {
+            cachedPayload = nil
             loadError = nil
             return []
         }
         guard let data = storedValue as? Data else {
+            cachedPayload = nil
             loadError = FeatureL10n.string("快捷键数据无法读取。")
             return []
+        }
+        if let cachedPayload, cachedPayload.data == data {
+            loadError = nil
+            return cachedPayload.assignments
         }
         do {
             let payload = try decoder.decode(Payload.self, from: data)
             guard payload.version == Self.currentVersion,
                   payload.assignments.count <= Self.maximumAssignmentCount,
                   Set(payload.assignments.map(\.id)).count == payload.assignments.count else {
+                cachedPayload = nil
                 loadError = FeatureL10n.string("快捷键数据格式无效。")
                 return []
             }
+            cachedPayload = CachedPayload(data: data, assignments: payload.assignments)
             loadError = nil
             return payload.assignments
         } catch {
+            cachedPayload = nil
             loadError = FeatureL10n.string("快捷键数据无法读取。")
             return []
         }

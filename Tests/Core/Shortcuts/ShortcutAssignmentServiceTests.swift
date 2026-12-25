@@ -98,6 +98,39 @@ final class ShortcutAssignmentServiceTests: XCTestCase {
         XCTAssertEqual(store.assignments(), [first])
     }
 
+    func testShortcutStoreAndAssignmentStoreCachesStayCoherentAcrossDirectDefaultsMutations() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let shortcutStore = ShortcutStore(userDefaults: defaults)
+        let firstBinding = ShortcutBinding(keyCode: UInt16(kVK_ANSI_1), modifiers: [.command, .shift])
+        let secondBinding = ShortcutBinding(keyCode: UInt16(kVK_ANSI_2), modifiers: [.command, .shift])
+        shortcutStore.setCustomization(.custom(firstBinding), for: "demo.shortcut")
+        XCTAssertEqual(shortcutStore.customization(for: "demo.shortcut"), .custom(firstBinding))
+
+        let encodedSecond = try JSONEncoder().encode(ShortcutCustomization.custom(secondBinding))
+        defaults.set(encodedSecond, forKey: "shortcut.customization.demo.shortcut")
+        XCTAssertEqual(shortcutStore.customization(for: "demo.shortcut"), .custom(secondBinding))
+
+        defaults.set(Data("corrupt".utf8), forKey: "shortcut.customization.demo.shortcut")
+        XCTAssertEqual(shortcutStore.customization(for: "demo.shortcut"), .inheritDefault)
+        XCTAssertNil(defaults.object(forKey: "shortcut.customization.demo.shortcut"))
+
+        let assignmentStore = ActionShortcutAssignmentStore(userDefaults: defaults)
+        let record = ActionShortcutAssignmentRecord(
+            reference: ActionReference(key: ActionKey(providerID: "demo", actionID: "run")),
+            binding: firstBinding
+        )
+        XCTAssertEqual(assignmentStore.replaceAll([record]), .committed)
+        XCTAssertEqual(assignmentStore.assignments(), [record])
+
+        defaults.set(Data("corrupt-payload".utf8), forKey: "action-shortcuts.assignments")
+        XCTAssertTrue(assignmentStore.assignments().isEmpty)
+        XCTAssertNotNil(assignmentStore.loadError)
+
+        defaults.removeObject(forKey: "action-shortcuts.assignments")
+        XCTAssertTrue(assignmentStore.assignments().isEmpty)
+        XCTAssertNil(assignmentStore.loadError)
+    }
+
     func testConflictReplacementIsAtomicAndReservedBindingsCannotBeReplaced() throws {
         let harness = try makeHarness()
         let first = harness.references[0]
