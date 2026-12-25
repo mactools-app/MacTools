@@ -787,7 +787,7 @@ final class TrackpadGesturesPlugin: MacToolsPlugin, TrackpadInputServiceConsumin
         if store.isTesting {
             return localization.string("panel.subtitle.testing", defaultValue: "正在测试手势")
         }
-        let count = store.mappings.lazy.filter(\.isEnabled).count
+        let count = store.enabledGestures.count
         guard count > 0 else {
             return localization.string("panel.subtitle.empty", defaultValue: "尚未配置手势")
         }
