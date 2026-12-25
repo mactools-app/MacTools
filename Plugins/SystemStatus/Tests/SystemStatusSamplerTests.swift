@@ -386,4 +386,137 @@ final class SystemStatusSamplerTests: XCTestCase {
         XCTAssertEqual(SystemStatusBatteryPowerNormalizer.derivedWatts(voltageMillivolts: 12_000, amperageMilliamps: 0), 0)
     }
 
+    func testRegexCacheReusesCompiledInstancesSeparatesOptionsAndCachesInvalidPatterns() throws {
+        let cache = SystemStatusRegexCache(capacity: 256)
+        let caseInsensitiveFirst = try XCTUnwrap(cache.regex(for: #"temp=(\d+)"#, options: [.caseInsensitive]))
+        let caseInsensitiveSecond = try XCTUnwrap(cache.regex(for: #"temp=(\d+)"#, options: [.caseInsensitive]))
+        let caseSensitive = try XCTUnwrap(cache.regex(for: #"temp=(\d+)"#, options: []))
+
+        XCTAssertTrue(caseInsensitiveFirst === caseInsensitiveSecond)
+        XCTAssertFalse(caseInsensitiveFirst === caseSensitive)
+        XCTAssertEqual(caseInsensitiveFirst.options, [.caseInsensitive])
+        XCTAssertEqual(caseSensitive.options, [])
+        XCTAssertEqual(cache.count, 2)
+
+        XCTAssertNil(cache.regex(for: "[unclosed", options: [.caseInsensitive]))
+        XCTAssertNil(cache.regex(for: "[unclosed", options: [.caseInsensitive]))
+        XCTAssertEqual(cache.count, 3)
+
+        XCTAssertNotNil(cache.regex(for: "[unclosed", options: [.ignoreMetacharacters]))
+        XCTAssertNil(cache.regex(for: "[unclosed", options: []))
+        XCTAssertEqual(cache.count, 5)
+    }
+
+    func testRegexCacheDistinguishesCanonicallyEquivalentUnicodePatterns() throws {
+        let validNFC = "([f-\u{00E9}])"
+        let invalidNFD = "([f-e\u{0301}])"
+        XCTAssertEqual(validNFC, invalidNFD)
+
+        let invalidFirst = SystemStatusRegexCache(capacity: 256)
+        XCTAssertNil(invalidFirst.regex(for: invalidNFD, options: []))
+        XCTAssertNotNil(invalidFirst.regex(for: validNFC, options: []))
+        XCTAssertEqual(invalidFirst.count, 2)
+
+        let validFirst = SystemStatusRegexCache(capacity: 256)
+        XCTAssertNotNil(validFirst.regex(for: validNFC, options: []))
+        XCTAssertNil(validFirst.regex(for: invalidNFD, options: []))
+        XCTAssertEqual(validFirst.count, 2)
+
+        XCTAssertEqual(SystemStatusSampler.regexCaptures(invalidNFD, options: [], in: "g"), [])
+        XCTAssertEqual(SystemStatusSampler.regexCaptures(validNFC, options: [], in: "g"), ["g"])
+        XCTAssertEqual(SystemStatusSampler.regexCaptures("(\u{00E9})", options: [], in: "\u{00E9}"), ["\u{00E9}"])
+        XCTAssertEqual(SystemStatusSampler.regexCaptures("(e\u{0301})", options: [], in: "e\u{0301}"), ["e\u{0301}"])
+    }
+
+    func testRegexCacheCapsEntriesAtConfiguredLimit() throws {
+        XCTAssertEqual(SystemStatusRegexCache.defaultCapacity, 256)
+
+        let cache = SystemStatusRegexCache(capacity: SystemStatusRegexCache.defaultCapacity)
+        for index in 0..<400 {
+            let pattern = index.isMultiple(of: 5) ? "[invalid-\(index)" : "sensor_\(index)=([0-9]+)"
+            let regex = cache.regex(for: pattern, options: [.caseInsensitive])
+            if index.isMultiple(of: 5) {
+                XCTAssertNil(regex)
+            } else {
+                XCTAssertNotNil(regex)
+            }
+            XCTAssertLessThanOrEqual(cache.count, SystemStatusRegexCache.defaultCapacity)
+        }
+        XCTAssertEqual(cache.count, SystemStatusRegexCache.defaultCapacity)
+
+        let bounded = SystemStatusRegexCache(capacity: 2)
+        let first = try XCTUnwrap(bounded.regex(for: "first", options: []))
+        let second = try XCTUnwrap(bounded.regex(for: "second", options: []))
+        let third = try XCTUnwrap(bounded.regex(for: "third", options: []))
+        XCTAssertEqual(bounded.count, 2)
+        XCTAssertTrue(bounded.regex(for: "second", options: []) === second)
+        XCTAssertTrue(bounded.regex(for: "third", options: []) === third)
+        let recompiledFirst = try XCTUnwrap(bounded.regex(for: "first", options: []))
+        XCTAssertFalse(recompiledFirst === first)
+        XCTAssertEqual(bounded.count, 2)
+    }
+
+    func testRegexCapturesAndHIDSensorTemperaturesPreserveParsingBehavior() {
+        XCTAssertEqual(
+            SystemStatusSampler.regexCaptures(#"temp=(\d+)"#, options: [], in: "TEMP=42 temp=55"),
+            ["55"]
+        )
+        XCTAssertEqual(
+            SystemStatusSampler.regexCaptures(#"temp=(\d+)"#, options: [.caseInsensitive], in: "TEMP=42 temp=55"),
+            ["42", "55"]
+        )
+        XCTAssertEqual(SystemStatusSampler.regexCaptures("[unclosed", in: "temp=42"), [])
+        XCTAssertEqual(SystemStatusSampler.regexCaptures(#"temp=\d+"#, in: "temp=42"), [])
+        XCTAssertEqual(SystemStatusSampler.regexCaptures(#"(?:(\d+)|abc)"#, in: "abc 123"), ["123"])
+
+        let output = [
+            "+-o pACC MTR Temp Sensor0  <class IOHIDEventService>",
+            "  \"temperatemperature\" = 45.5",
+            "  \"Temperature\" = 5120, \"Temperature_aux\" = 63.25",
+            "  \"temperature\" = 0",
+            "  \"temperature\" = 110",
+            "| +-o Other Device  <class IOHIDEventService>",
+            "  \"temperature\" = 44.0",
+            "  \"Product\" = \"eACC MTR Temp Sensor1\"",
+            "  \"Temperature\" = 4850",
+            "+-o NonASCII Sensor  <class IOHIDEventService>",
+            "  \"Product\" = \"GPU MTR Temp 温度\"",
+            "  \"温度temperature\" = 52.5",
+        ].joined(separator: "\r\n")
+
+        let temperatures = SystemStatusSampler.hidSensorTemperatures(
+            output: output,
+            keyPrefixes: ["pACC MTR Temp", "eACC MTR Temp", "GPU MTR Temp"]
+        )
+        XCTAssertEqual(temperatures, [45.5, 51.2, 63.25, 48.5, 52.5])
+        XCTAssertEqual(SystemStatusSampler.hidSensorTemperatures(output: "", keyPrefixes: ["pACC"]), [])
+        XCTAssertEqual(SystemStatusSampler.hidSensorTemperatures(output: output, keyPrefixes: []), [])
+    }
+
+    func testRegexCacheSupportsConcurrentAccess() async {
+        let cache = SystemStatusRegexCache(capacity: SystemStatusRegexCache.defaultCapacity)
+        await withTaskGroup(of: Bool.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    for step in 0..<150 {
+                        let index = (worker * 17 + step) % 300
+                        let pattern = index.isMultiple(of: 6) ? "[bad(\(index)" : "k\(index)=([0-9]+)"
+                        let options: NSRegularExpression.Options = step.isMultiple(of: 2) ? [.caseInsensitive] : []
+                        let regex = cache.regex(for: pattern, options: options)
+                        if index.isMultiple(of: 6) {
+                            if regex != nil { return false }
+                        } else if regex == nil {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
+            for await ok in group {
+                XCTAssertTrue(ok)
+            }
+        }
+        XCTAssertLessThanOrEqual(cache.count, SystemStatusRegexCache.defaultCapacity)
+    }
+
 }

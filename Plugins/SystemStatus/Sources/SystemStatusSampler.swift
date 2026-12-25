@@ -6,6 +6,82 @@ import MacToolsPluginKit
 import OSLog
 import SystemConfiguration
 
+final class SystemStatusRegexCache: @unchecked Sendable {
+    struct Key: Hashable, Sendable {
+        let patternUTF16: [UInt16]
+        let optionsRawValue: UInt
+
+        init(pattern: String, options: NSRegularExpression.Options) {
+            self.patternUTF16 = Array(pattern.utf16)
+            self.optionsRawValue = options.rawValue
+        }
+    }
+
+    private enum Entry {
+        case compiled(NSRegularExpression)
+        case invalid
+    }
+
+    static let defaultCapacity = 256
+    static let shared = SystemStatusRegexCache(capacity: defaultCapacity)
+
+    private let capacity: Int
+    private let lock = NSLock()
+    private var entries: [Key: Entry] = [:]
+    private var evictionRing: [Key] = []
+    private var evictionCursor = 0
+
+    init(capacity: Int = defaultCapacity) {
+        self.capacity = max(1, capacity)
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.count
+    }
+
+    func regex(for pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
+        let key = Key(pattern: pattern, options: options)
+
+        lock.lock()
+        if let cached = entries[key] {
+            lock.unlock()
+            return Self.unwrap(cached)
+        }
+        lock.unlock()
+
+        let compiled = try? NSRegularExpression(pattern: pattern, options: options)
+        let entry: Entry = compiled.map(Entry.compiled) ?? .invalid
+
+        lock.lock()
+        if let existing = entries[key] {
+            lock.unlock()
+            return Self.unwrap(existing)
+        }
+        if entries.count >= capacity {
+            let evictedKey = evictionRing[evictionCursor]
+            entries.removeValue(forKey: evictedKey)
+            evictionRing[evictionCursor] = key
+            evictionCursor = (evictionCursor + 1) % capacity
+        } else {
+            evictionRing.append(key)
+        }
+        entries[key] = entry
+        lock.unlock()
+        return compiled
+    }
+
+    private static func unwrap(_ entry: Entry) -> NSRegularExpression? {
+        switch entry {
+        case .compiled(let regex):
+            return regex
+        case .invalid:
+            return nil
+        }
+    }
+}
+
 protocol SystemStatusSampling: Sendable {
     func setDemand(_ demand: SystemStatusSamplingDemand) async
     func collectFast(referenceDate: Date, demand: SystemStatusSamplingDemand) async -> SystemStatusFastSample
@@ -45,6 +121,38 @@ actor SystemStatusSampler: SystemStatusSampling {
     private static let hostPort = mach_host_self()
     private static let systemPowerHealthCacheInterval: TimeInterval = 60 * 60
     private static let networkMetadataCacheInterval: TimeInterval = 10
+    private static let hidTemperaturePattern = #"temperature[^=]*=\s*([0-9]+(?:\.[0-9]+)?)"#
+    private static let cpuHIDKeyPrefixes = ["pACC MTR Temp", "eACC MTR Temp"]
+    private static let gpuHIDKeyPrefixes = ["GPU MTR Temp"]
+    private static let hidTemperaturePropertyKeys = ["temperature", "Temperature"]
+    private static let hidSensorCandidateKeys = ["Product", "product", "name", "Name", "IOName"]
+    private static let smcCPUDirectKeys = ["TC0D", "TC0E", "TC0F", "TC0P", "TC0H", "TCAD"]
+    private static let smcCPUAppleSiliconKeys = [
+        "Tp09", "Tp0T", "Tp01", "Tp05", "Tp0D", "Tp0H", "Tp0L", "Tp0P", "Tp0X", "Tp0b",
+        "Tp1h", "Tp1t", "Tp1p", "Tp1l", "Tp0f", "Tp0j",
+        "Te05", "Te09", "Te0H", "Te0L", "Te0P", "Te0S",
+        "Tf04", "Tf09", "Tf0A", "Tf0B", "Tf0D", "Tf0E", "Tf44", "Tf49", "Tf4A", "Tf4B", "Tf4D", "Tf4E",
+        "Tp0V", "Tp0Y", "Tp0e",
+        "Tp00", "Tp04", "Tp08", "Tp0C", "Tp0G", "Tp0K", "Tp0O", "Tp0R", "Tp0U", "Tp0a", "Tp0d", "Tp0g", "Tp0m", "Tp0p", "Tp0u", "Tp0y"
+    ]
+    private static let smcGPUKeys = [
+        "TCGC", "TG0D", "TGDD", "TG0H", "TG0P", "TG0T", "TG1D", "TG1P", "TG1H", "TG1T",
+        "Tg05", "Tg0D", "Tg0L", "Tg0T",
+        "Tg0f", "Tg0j",
+        "Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A",
+        "Tg0G", "Tg0H", "Tg1U", "Tg1k", "Tg0K", "Tg0d", "Tg0e", "Tg0U", "Tg0X", "Tg0g", "Tg1Y", "Tg1c", "Tg1g"
+    ]
+    private static let noiseInterfacePrefixes = [
+        "lo", "awdl", "utun", "llw", "bridge", "gif", "stf", "xhc", "anpi", "ap", "ipsec", "ppp", "tun", "tap", "wg"
+    ]
+    private static let vpnInterfacePrefixes = ["utun", "tun", "tap", "ppp", "ipsec"]
+    private static let pppInterfaceType = (kSCNetworkInterfaceTypePPP as String).lowercased()
+    private static let ipSecInterfaceType = (kSCNetworkInterfaceTypeIPSec as String).lowercased()
+    private static let ieee80211InterfaceType = (kSCNetworkInterfaceTypeIEEE80211 as String).lowercased()
+    private static let ethernetInterfaceType = (kSCNetworkInterfaceTypeEthernet as String).lowercased()
+    private static let disallowedPublicIPAddressCharacters = CharacterSet(
+        charactersIn: "0123456789abcdefABCDEF:.%"
+    ).inverted
     private static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools",
         category: "SystemStatusSampler"
@@ -286,7 +394,7 @@ actor SystemStatusSampler: SystemStatusSampling {
         }
 
         let values = collectHIDSensorTemperatures(
-            keyPrefixes: ["pACC MTR Temp", "eACC MTR Temp"]
+            keyPrefixes: cpuHIDKeyPrefixes
         )
 
         guard !values.isEmpty else {
@@ -301,22 +409,13 @@ actor SystemStatusSampler: SystemStatusSampling {
             return nil
         }
 
-        let directKeys = ["TC0D", "TC0E", "TC0F", "TC0P", "TC0H", "TCAD"]
-        for key in directKeys {
+        for key in smcCPUDirectKeys {
             if let value = smcReader.value(for: key), isValidTemperature(value) {
                 return value
             }
         }
 
-        let appleSiliconKeys = [
-            "Tp09", "Tp0T", "Tp01", "Tp05", "Tp0D", "Tp0H", "Tp0L", "Tp0P", "Tp0X", "Tp0b",
-            "Tp1h", "Tp1t", "Tp1p", "Tp1l", "Tp0f", "Tp0j",
-            "Te05", "Te09", "Te0H", "Te0L", "Te0P", "Te0S",
-            "Tf04", "Tf09", "Tf0A", "Tf0B", "Tf0D", "Tf0E", "Tf44", "Tf49", "Tf4A", "Tf4B", "Tf4D", "Tf4E",
-            "Tp0V", "Tp0Y", "Tp0e",
-            "Tp00", "Tp04", "Tp08", "Tp0C", "Tp0G", "Tp0K", "Tp0O", "Tp0R", "Tp0U", "Tp0a", "Tp0d", "Tp0g", "Tp0m", "Tp0p", "Tp0u", "Tp0y"
-        ]
-        let values = appleSiliconKeys.compactMap { key in
+        let values = smcCPUAppleSiliconKeys.compactMap { key in
             smcReader.value(for: key)
         }.filter(isValidTemperature)
 
@@ -333,7 +432,7 @@ actor SystemStatusSampler: SystemStatusSampling {
         }
 
         let values = collectHIDSensorTemperatures(
-            keyPrefixes: ["GPU MTR Temp"]
+            keyPrefixes: gpuHIDKeyPrefixes
         )
 
         guard !values.isEmpty else {
@@ -348,14 +447,7 @@ actor SystemStatusSampler: SystemStatusSampling {
             return nil
         }
 
-        let keys = [
-            "TCGC", "TG0D", "TGDD", "TG0H", "TG0P", "TG0T", "TG1D", "TG1P", "TG1H", "TG1T",
-            "Tg05", "Tg0D", "Tg0L", "Tg0T",
-            "Tg0f", "Tg0j",
-            "Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A",
-            "Tg0G", "Tg0H", "Tg1U", "Tg1k", "Tg0K", "Tg0d", "Tg0e", "Tg0U", "Tg0X", "Tg0g", "Tg1Y", "Tg1c", "Tg1g"
-        ]
-        let values = keys.compactMap { smcReader.value(for: $0) }.filter(isValidTemperature)
+        let values = smcGPUKeys.compactMap { smcReader.value(for: $0) }.filter(isValidTemperature)
         guard !values.isEmpty else {
             return nil
         }
@@ -364,27 +456,37 @@ actor SystemStatusSampler: SystemStatusSampling {
     }
 
     nonisolated static func hidSensorTemperatures(output: String, keyPrefixes: [String]) -> [Double] {
-        let lines = output.components(separatedBy: .newlines)
+        guard !output.isEmpty, !keyPrefixes.isEmpty,
+              let temperatureRegex = SystemStatusRegexCache.shared.regex(
+                  for: hidTemperaturePattern,
+                  options: [.caseInsensitive]
+              ) else {
+            return []
+        }
+
         var isMatchingSensor = false
         var values: [Double] = []
 
-        for line in lines {
-            if line.contains("+-o ") || line.contains("| +-o ") {
+        for line in output.split(whereSeparator: \.isNewline) {
+            if line.contains("+-o ") {
                 isMatchingSensor = keyPrefixes.contains { line.localizedCaseInsensitiveContains($0) }
-            } else if keyPrefixes.contains(where: { line.localizedCaseInsensitiveContains($0) }) {
+            } else if !isMatchingSensor, keyPrefixes.contains(where: { line.localizedCaseInsensitiveContains($0) }) {
                 isMatchingSensor = true
             }
 
-            guard isMatchingSensor else {
+            guard isMatchingSensor, line.utf8.contains(UInt8(ascii: "=")) else {
                 continue
             }
 
-            let celsiusValues = regexCaptures(#"temperature[^=]*=\s*([0-9]+(?:\.[0-9]+)?)"#, in: line)
-                .compactMap(Double.init)
-                .map(normalizedTemperatureCelsius)
-                .filter(isValidTemperature)
-
-            values.append(contentsOf: celsiusValues)
+            enumerateRegexCaptures(using: temperatureRegex, in: String(line)) { capture in
+                guard let rawValue = Double(capture) else {
+                    return
+                }
+                let normalized = normalizedTemperatureCelsius(rawValue)
+                if isValidTemperature(normalized) {
+                    values.append(normalized)
+                }
+            }
         }
 
         return values
@@ -418,7 +520,7 @@ actor SystemStatusSampler: SystemStatusSampling {
                 continue
             }
 
-            for key in ["temperature", "Temperature"] {
+            for key in hidTemperaturePropertyKeys {
                 if
                     let rawTemperature = numberValue(properties[key]),
                     isValidTemperature(normalizedTemperatureCelsius(rawTemperature))
@@ -433,7 +535,7 @@ actor SystemStatusSampler: SystemStatusSampling {
     }
 
     private static func hidSensorMatches(properties: [String: Any], keyPrefixes: [String]) -> Bool {
-        let candidates = ["Product", "product", "name", "Name", "IOName"].compactMap { key in
+        let candidates = hidSensorCandidateKeys.compactMap { key in
             stringValue(properties[key] as Any)
         }
 
@@ -1371,8 +1473,7 @@ actor SystemStatusSampler: SystemStatusSampling {
 
     private static func isNoiseInterface(_ name: String) -> Bool {
         let lowercasedName = name.lowercased()
-        let noisePrefixes = ["lo", "awdl", "utun", "llw", "bridge", "gif", "stf", "xhc", "anpi", "ap", "ipsec", "ppp", "tun", "tap", "wg"]
-        return noisePrefixes.contains { lowercasedName.hasPrefix($0) }
+        return noiseInterfacePrefixes.contains { lowercasedName.hasPrefix($0) }
     }
 
     private static func networkInterfaceMetadata() -> [String: NetworkInterfaceMetadata] {
@@ -1424,15 +1525,15 @@ actor SystemStatusSampler: SystemStatusSampling {
         let lowercasedInterfaceType = interfaceType?.lowercased() ?? ""
 
         if isVPNInterfaceName(lowercasedName)
-            || lowercasedInterfaceType == (kSCNetworkInterfaceTypePPP as String).lowercased()
-            || lowercasedInterfaceType == (kSCNetworkInterfaceTypeIPSec as String).lowercased()
+            || lowercasedInterfaceType == pppInterfaceType
+            || lowercasedInterfaceType == ipSecInterfaceType
             || lowercasedLocalizedName.contains("vpn")
             || lowercasedLocalizedName.contains("tunnel")
         {
             return "VPN"
         }
 
-        if lowercasedInterfaceType == (kSCNetworkInterfaceTypeIEEE80211 as String).lowercased()
+        if lowercasedInterfaceType == ieee80211InterfaceType
             || lowercasedLocalizedName.contains("wi-fi")
             || lowercasedLocalizedName.contains("wifi")
             || lowercasedLocalizedName.contains("airport")
@@ -1441,7 +1542,7 @@ actor SystemStatusSampler: SystemStatusSampling {
             return "Wi-Fi"
         }
 
-        if lowercasedInterfaceType == (kSCNetworkInterfaceTypeEthernet as String).lowercased()
+        if lowercasedInterfaceType == ethernetInterfaceType
             || lowercasedName.hasPrefix("eth")
             || lowercasedLocalizedName.contains("ethernet")
             || lowercasedLocalizedName.contains("以太网")
@@ -1457,8 +1558,7 @@ actor SystemStatusSampler: SystemStatusSampling {
     }
 
     private static func isVPNInterfaceName(_ lowercasedName: String) -> Bool {
-        let vpnPrefixes = ["utun", "tun", "tap", "ppp", "ipsec"]
-        return vpnPrefixes.contains { lowercasedName.hasPrefix($0) }
+        vpnInterfacePrefixes.contains { lowercasedName.hasPrefix($0) }
     }
 
     private static func runCommand(path: String, arguments: [String], timeout: TimeInterval = 1) async -> String? {
@@ -1486,18 +1586,34 @@ actor SystemStatusSampler: SystemStatusSampling {
         return result.standardOutput
     }
 
-    private static func regexCaptures(_ pattern: String, in value: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+    nonisolated static func regexCaptures(
+        _ pattern: String,
+        options: NSRegularExpression.Options = [.caseInsensitive],
+        in value: String
+    ) -> [String] {
+        guard let regex = SystemStatusRegexCache.shared.regex(for: pattern, options: options) else {
             return []
         }
 
-        let range = NSRange(value.startIndex..<value.endIndex, in: value)
-        return regex.matches(in: value, range: range).compactMap { match in
-            guard match.numberOfRanges > 1, let captureRange = Range(match.range(at: 1), in: value) else {
-                return nil
-            }
+        var captures: [String] = []
+        enumerateRegexCaptures(using: regex, in: value) { capture in
+            captures.append(String(capture))
+        }
+        return captures
+    }
 
-            return String(value[captureRange])
+    private nonisolated static func enumerateRegexCaptures(
+        using regex: NSRegularExpression,
+        in value: String,
+        body: (Substring) -> Void
+    ) {
+        let range = NSRange(value.startIndex..<value.endIndex, in: value)
+        regex.enumerateMatches(in: value, range: range) { match, _, _ in
+            guard let match, match.numberOfRanges > 1,
+                  let captureRange = Range(match.range(at: 1), in: value) else {
+                return
+            }
+            body(value[captureRange])
         }
     }
 
@@ -1546,8 +1662,7 @@ actor SystemStatusSampler: SystemStatusSampling {
             return false
         }
 
-        let allowedCharacters = CharacterSet(charactersIn: "0123456789abcdefABCDEF:.%")
-        return value.rangeOfCharacter(from: allowedCharacters.inverted) == nil
+        return value.rangeOfCharacter(from: disallowedPublicIPAddressCharacters) == nil
     }
 
     private struct NetworkInterfaceMetadata {
