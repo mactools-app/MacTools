@@ -24,6 +24,7 @@ final class SystemMutePluginTests: XCTestCase {
         var muteState: Bool
         var observationAvailable = true
         var setMuteResult: Bool
+        var setMuteCalls: [Bool] = []
         var observedVolume: Double?
         var volumeWrites: [Double] = []
         var volumeResult: Result<Double, SystemOutputVolumeError>?
@@ -42,11 +43,212 @@ final class SystemMutePluginTests: XCTestCase {
             (observationAvailable ? muteState : nil, observedVolume)
         }
         func setMuteState(_ muted: Bool) -> Bool {
+            setMuteCalls.append(muted)
             if setMuteResult {
                 muteState = muted
             }
             return setMuteResult
         }
+    }
+
+    func testConformsToCompactSwitchProvidingForControlRow() {
+        let plugin = SystemMutePlugin(controller: MockController(muteState: false))
+        let compactProvider: any PluginPanelCompactSwitchProviding = plugin
+
+        XCTAssertEqual(compactProvider.compactSwitchItemIDs, ["control"])
+        let switchRowIDs = Set(plugin.panelItems.compactMap { item -> String? in
+            guard case let .row(row) = item.content, row.descriptor.controlStyle == .switch else {
+                return nil
+            }
+            return item.id
+        })
+        XCTAssertTrue(compactProvider.compactSwitchItemIDs.isSubset(of: switchRowIDs))
+    }
+
+    func testActionAvailabilityAcceptsValidSchemaVersionOneReferences() throws {
+        let plugin = SystemMutePlugin(controller: MockController(muteState: false))
+        let validReferences: [ActionReference] = plugin.actionCatalogEntries.map(\.reference) + [
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-output-volume"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["percent": .double(0)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-output-volume"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["percent": .double(50.5)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-output-volume"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["percent": .double(100)])
+            ),
+        ]
+
+        XCTAssertEqual(validReferences.count, 6)
+        for reference in validReferences {
+            XCTAssertEqual(plugin.actionAvailability(for: reference), .available)
+        }
+    }
+
+    func testActionAvailabilityAndBeginActionRejectInvalidSchemaProviderAndParameters() async throws {
+        let controller = MockController(muteState: false)
+        let plugin = SystemMutePlugin(controller: controller)
+        let invalidReferences: [ActionReference] = [
+            ActionReference(key: ActionKey(providerID: "system-mute", actionID: "toggle"), schemaVersion: 0),
+            ActionReference(key: ActionKey(providerID: "system-mute", actionID: "toggle"), schemaVersion: 2),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-enabled"),
+                schemaVersion: 2,
+                parameters: try ActionParameterSet(["enabled": .boolean(true)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-output-volume"),
+                schemaVersion: 2,
+                parameters: try ActionParameterSet(["percent": .double(50)])
+            ),
+            ActionReference(key: ActionKey(providerID: "other-plugin", actionID: "toggle"), schemaVersion: 1),
+            ActionReference(
+                key: ActionKey(providerID: "other-plugin", actionID: "set-enabled"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["enabled": .boolean(true)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "other-plugin", actionID: "set-output-volume"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["percent": .double(50)])
+            ),
+            ActionReference(key: ActionKey(providerID: "system-mute", actionID: "unknown"), schemaVersion: 1),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "toggle"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["enabled": .boolean(true)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-enabled"),
+                schemaVersion: 1
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-enabled"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["enabled": .string("true")])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-enabled"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["muted": .boolean(true)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-enabled"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["enabled": .boolean(true), "extra": .boolean(false)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-output-volume"),
+                schemaVersion: 1
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-output-volume"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["percent": .integer(50)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-output-volume"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["percent": .double(-0.1)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-output-volume"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["percent": .double(100.1)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-output-volume"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["percent": .double(50), "extra": .string("ignored")])
+            ),
+        ]
+
+        for reference in invalidReferences {
+            XCTAssertEqual(
+                plugin.actionAvailability(for: reference),
+                .unavailable(PluginKitLocalization.actionInvalidParameters)
+            )
+            let result = try await plugin.beginAction(
+                ActionInvocation(reference: reference, source: .test, mode: .background)
+            ).result()
+            XCTAssertEqual(result, .failed(message: PluginKitLocalization.actionInvalidParameters))
+        }
+
+        XCTAssertTrue(controller.setMuteCalls.isEmpty)
+        XCTAssertTrue(controller.volumeWrites.isEmpty)
+        XCTAssertFalse(plugin.rowState.isOn)
+    }
+
+    func testBeginActionDefersMuteMutationUntilResultAndRespectsCancellation() async throws {
+        let controller = MockController(muteState: false)
+        let plugin = SystemMutePlugin(controller: controller)
+        let setEnabledRef = ActionReference(
+            key: ActionKey(providerID: "system-mute", actionID: "set-enabled"),
+            schemaVersion: 1,
+            parameters: try ActionParameterSet(["enabled": .boolean(true)])
+        )
+        let handle = try plugin.beginAction(
+            ActionInvocation(reference: setEnabledRef, source: .test, mode: .background)
+        )
+
+        XCTAssertTrue(controller.setMuteCalls.isEmpty)
+        handle.cancel()
+        let result = await handle.result()
+
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertTrue(controller.setMuteCalls.isEmpty)
+        XCTAssertFalse(plugin.rowState.isOn)
+    }
+
+    func testBeginActionInFlightCancellationSkipsMuteAndVolumeWrites() async throws {
+        let controller = MockController(muteState: false)
+        let plugin = SystemMutePlugin(controller: controller)
+        var stateChanges = 0
+        plugin.onStateChange = { stateChanges += 1 }
+
+        let references: [ActionReference] = [
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-enabled"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["enabled": .boolean(true)])
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "toggle"),
+                schemaVersion: 1
+            ),
+            ActionReference(
+                key: ActionKey(providerID: "system-mute", actionID: "set-output-volume"),
+                schemaVersion: 1,
+                parameters: try ActionParameterSet(["percent": .double(40)])
+            ),
+        ]
+
+        for reference in references {
+            let handle = try plugin.beginAction(
+                ActionInvocation(reference: reference, source: .test, mode: .background)
+            )
+            let resultTask = Task { @MainActor in
+                await handle.result()
+            }
+            let cancelTask = Task { @MainActor in
+                handle.cancel()
+            }
+            await cancelTask.value
+            let result = await resultTask.value
+
+            XCTAssertEqual(result, .cancelled)
+        }
+
+        XCTAssertTrue(controller.setMuteCalls.isEmpty)
+        XCTAssertTrue(controller.volumeWrites.isEmpty)
+        XCTAssertFalse(plugin.rowState.isOn)
+        XCTAssertEqual(stateChanges, 0)
     }
 
     func testPanelStateReflectsMuteState() {
