@@ -2,6 +2,13 @@ import Combine
 import Foundation
 import MacToolsPluginKit
 
+enum AIUsageManualRefreshOutcome: Equatable {
+    case startedSucceeded
+    case startedFailed
+    case skipped
+    case cancelled
+}
+
 @MainActor
 final class AIUsageViewModel: ObservableObject {
     @Published private(set) var preferences: AIUsagePreferences
@@ -170,25 +177,51 @@ final class AIUsageViewModel: ObservableObject {
         }
     }
 
+    var canRefreshManually: Bool {
+        isActive && activityAllowsWork && task == nil && !refreshableProviders(manual: true, at: now()).isEmpty
+    }
+
     func refresh(manual: Bool = false) {
-        guard isActive, activityAllowsWork, task == nil else { return }
-        let date = now()
-        let providers = preferences.queryableProviders.filter { provider in
+        _ = startRefresh(manual: manual)
+    }
+
+    func refreshAndAwait(manual: Bool = true) async -> AIUsageManualRefreshOutcome {
+        guard let (runningTask, providers, runGeneration) = startRefresh(manual: manual) else {
+            return .skipped
+        }
+        await runningTask.value
+        guard isActive, generation == runGeneration, !Task.isCancelled else {
+            return .cancelled
+        }
+        let anySucceeded = providers.contains { provider in
+            states[provider]?.failure == nil && states[provider]?.snapshot != nil
+        }
+        return anySucceeded ? .startedSucceeded : .startedFailed
+    }
+
+    private func refreshableProviders(manual: Bool, at date: Date) -> [AIUsageProvider] {
+        preferences.queryableProviders.filter { provider in
             if provider == .claude && isAuthorizingKeychain { return false }
             let state = states[provider] ?? AIUsageProviderState()
             if case .rateLimited = state.failure, date < state.nextRefresh { return false }
             if let last = lastAttempts[provider], date.timeIntervalSince(last) < 60 { return false }
             return manual || date >= state.nextRefresh
         }
-        guard !providers.isEmpty else { return }
+    }
+
+    private func startRefresh(manual: Bool) -> (Task<Void, Never>, [AIUsageProvider], Int)? {
+        guard isActive, activityAllowsWork, task == nil else { return nil }
+        let date = now()
+        let providers = refreshableProviders(manual: manual, at: date)
+        guard !providers.isEmpty else { return nil }
         for provider in providers { lastAttempts[provider] = date }
         isRefreshing = true
         onChange?()
-        let generation = generation
+        let runGeneration = generation
         let client = client
         let allowsKeychain = preferences.allowsClaudeKeychain
         let allowsFileAccess = preferences.allowsCredentialAccess
-        task = Task { [weak self] in
+        let runningTask = Task { [weak self] in
             let results = await withTaskGroup(of: (AIUsageProvider, AIUsageFetchResult).self) { group in
                 for provider in providers {
                     group.addTask {
@@ -199,12 +232,14 @@ final class AIUsageViewModel: ObservableObject {
                 for await result in group { results.append(result) }
                 return results
             }
-            guard let self, !Task.isCancelled, self.generation == generation else { return }
+            guard let self, !Task.isCancelled, self.generation == runGeneration else { return }
             for (provider, result) in results { self.apply(result, for: provider) }
             self.task = nil
             self.isRefreshing = false
             self.onChange?()
         }
+        task = runningTask
+        return (runningTask, providers, runGeneration)
     }
 
     private func apply(_ fetched: AIUsageFetchResult, for provider: AIUsageProvider) {

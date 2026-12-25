@@ -219,6 +219,55 @@ final class AIUsageViewModelTests: XCTestCase {
         model.stop()
     }
 
+    func testCanonicalActionsRespectAvailabilityAndToggleMenuBar() async throws {
+        let client = AIUsageTestClient()
+        let model = makeModel(client)
+        let plugin = AIUsagePlugin(context: .init(pluginID: "ai-usage"), model: model)
+        defer { model.stop() }
+
+        XCTAssertEqual(plugin.actionDefinitions.map(\.key.actionID), ["refresh", "toggle-menu-bar"])
+        XCTAssertEqual(plugin.actionDefinitions.map(\.externalInvocationPolicy), [.unavailable, .unavailable])
+
+        let refreshRef = ActionReference(key: ActionKey(providerID: "ai-usage", actionID: "refresh"))
+        let toggleRef = ActionReference(key: ActionKey(providerID: "ai-usage", actionID: "toggle-menu-bar"))
+        let badSchemaRef = ActionReference(key: ActionKey(providerID: "ai-usage", actionID: "toggle-menu-bar"), schemaVersion: 2)
+
+        XCTAssertFalse(plugin.actionAvailability(for: refreshRef).isAvailable)
+        XCTAssertFalse(plugin.actionAvailability(for: toggleRef).isAvailable)
+        XCTAssertFalse(plugin.actionAvailability(for: badSchemaRef).isAvailable)
+
+        plugin.activate(context: .init(pluginID: "ai-usage"))
+        XCTAssertFalse(plugin.actionAvailability(for: refreshRef).isAvailable)
+        XCTAssertEqual(plugin.actionAvailability(for: toggleRef), .available)
+
+        let before = model.preferences.showsMenuBar
+        let toggleHandle = try plugin.beginAction(ActionInvocation(reference: toggleRef, source: .actionGrid, mode: .background))
+        let toggleResult = await toggleHandle.result()
+        guard case .succeeded = toggleResult else {
+            return XCTFail("Expected toggle to succeed, got \(toggleResult)")
+        }
+        XCTAssertEqual(model.preferences.showsMenuBar, !before)
+
+        enable(model)
+        await settle(model)
+        XCTAssertFalse(plugin.actionAvailability(for: refreshRef).isAvailable)
+        date.addTimeInterval(61)
+        XCTAssertEqual(plugin.actionAvailability(for: refreshRef), .available)
+        let refreshHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        let refreshResult = await refreshHandle.result()
+        XCTAssertEqual(refreshResult, .succeeded())
+        let count = await client.count
+        XCTAssertEqual(count, 2)
+
+        await client.setResult(.failure(.network))
+        date.addTimeInterval(61)
+        let failHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        let failResult = await failHandle.result()
+        guard case .failed = failResult else {
+            return XCTFail("Expected failed refresh outcome, got \(failResult)")
+        }
+    }
+
     private func makeModel(_ client: AIUsageTestClient) -> AIUsageViewModel {
         AIUsageViewModel(storage: AIUsageTestStorage(), client: client, now: { self.date })
     }
