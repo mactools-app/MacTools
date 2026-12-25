@@ -74,10 +74,13 @@ enum ZshConfigFileType: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    func fileURL(in homeDirectory: URL) -> URL {
+        homeDirectory.appendingPathComponent(rawValue)
+    }
+
     /// Absolute URL under the user's home directory.
     var fileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(rawValue)
+        fileURL(in: FileManager.default.homeDirectoryForCurrentUser)
     }
 }
 
@@ -98,8 +101,11 @@ struct ZshFileStatus {
     }
 
     /// Probes the actual file status through FileManager.
-    static func probe(_ type: ZshConfigFileType) -> ZshFileStatus {
-        let url = type.fileURL
+    static func probe(
+        _ type: ZshConfigFileType,
+        in homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> ZshFileStatus {
+        let url = type.fileURL(in: homeDirectory)
         let fm = FileManager.default
         var isDir: ObjCBool = false
         let exists = fm.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue

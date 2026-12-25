@@ -20,6 +20,118 @@ private struct ZshConfigPluginProvider: PluginProvider {
     }
 }
 
+enum ZshConfigSettingsSearchEntryID {
+    static let editor = "editor"
+    static let quickInsert = "quick-insert"
+    static let fileInfo = "file-info"
+    static let save = "save"
+    static let openExternal = "open-external"
+
+    static func file(_ type: ZshConfigFileType) -> String {
+        "file.\(type.rawValue.dropFirst())"
+    }
+
+    static func fileType(for entryID: String) -> ZshConfigFileType? {
+        ZshConfigFileType.allCases.first { file($0) == entryID }
+    }
+}
+
+enum ZshConfigEditorTab: CaseIterable, Equatable {
+    case editor
+    case quickInsert
+
+    var icon: String {
+        switch self {
+        case .editor:      return "square.and.pencil"
+        case .quickInsert: return "bolt.fill"
+        }
+    }
+
+    func title(localization: PluginLocalization) -> String {
+        switch self {
+        case .editor:
+            return localization.string("editor.tab.editor", defaultValue: "编辑")
+        case .quickInsert:
+            return localization.string("editor.tab.quickInsert", defaultValue: "快速插入")
+        }
+    }
+}
+
+struct ZshConfigSearchFocusResult: Equatable {
+    let preferredTab: ZshConfigEditorTab?
+    let revealsFileInfo: Bool
+}
+
+@MainActor
+final class ZshConfigSettingsSearchFocusController: ObservableObject {
+    @Published private(set) var requestID: UInt = 0
+    private var consumedTabRequestID: UInt = 0
+    private var consumedFindBarRequestID: UInt = 0
+
+    func requestFocus() {
+        requestID &+= 1
+    }
+
+    func consumePendingTabSwitch() -> Bool {
+        guard consumedTabRequestID != requestID else { return false }
+        consumedTabRequestID = requestID
+        return true
+    }
+
+    func consumePendingFindBarPresentation() -> Bool {
+        guard consumedFindBarRequestID != requestID else { return false }
+        consumedFindBarRequestID = requestID
+        return true
+    }
+
+    @discardableResult
+    static func focusSearchTarget(
+        _ target: PluginSettingsSearchTarget?,
+        pluginID: String,
+        store: ZshConfigStore
+    ) -> ZshConfigSearchFocusResult? {
+        guard let target, target.pluginID == pluginID else {
+            return nil
+        }
+
+        if let fileType = ZshConfigSettingsSearchEntryID.fileType(for: target.entryID) {
+            guard !store.hasUnsavedChanges else {
+                return ZshConfigSearchFocusResult(
+                    preferredTab: fileType == store.selectedType ? .editor : nil,
+                    revealsFileInfo: false
+                )
+            }
+            store.select(fileType)
+            return ZshConfigSearchFocusResult(
+                preferredTab: .editor,
+                revealsFileInfo: false
+            )
+        }
+
+        switch target.entryID {
+        case ZshConfigSettingsSearchEntryID.editor,
+             ZshConfigSettingsSearchEntryID.save,
+             ZshConfigSettingsSearchEntryID.openExternal:
+            return ZshConfigSearchFocusResult(
+                preferredTab: .editor,
+                revealsFileInfo: false
+            )
+        case ZshConfigSettingsSearchEntryID.quickInsert:
+            return ZshConfigSearchFocusResult(
+                preferredTab: .quickInsert,
+                revealsFileInfo: false
+            )
+        case ZshConfigSettingsSearchEntryID.fileInfo:
+            return ZshConfigSearchFocusResult(
+                preferredTab: .editor,
+                revealsFileInfo: true
+            )
+        default:
+            return nil
+        }
+    }
+}
+
 // MARK: - Control IDs
 
 private enum ControlID {
@@ -29,7 +141,12 @@ private enum ControlID {
 // MARK: - Plugin
 
 @MainActor
-final class ZshConfigPlugin: MacToolsPlugin, PluginSettingsPresenting {
+final class ZshConfigPlugin:
+    MacToolsPlugin,
+    PluginSettingsPresenting,
+    PluginSettingsSearchProviding,
+    PluginSettingsSearchFocusing,
+    PluginSettingsSearchFocusMetadataProviding {
     var panelItems: [PluginPanelItem] {
         let state = rowState
         let descriptor = rowDescriptor
@@ -76,9 +193,8 @@ final class ZshConfigPlugin: MacToolsPlugin, PluginSettingsPresenting {
     var shortcutBindingResolver: ((String) -> ShortcutBinding?)?
     var requestSettingsPresentation: (() -> Void)?
 
-    // MARK: Private
-
-    private let store: ZshConfigStore
+    let store: ZshConfigStore
+    let settingsSearchFocusController = ZshConfigSettingsSearchFocusController()
     private let localization: PluginLocalization
     private let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools",
@@ -87,10 +203,13 @@ final class ZshConfigPlugin: MacToolsPlugin, PluginSettingsPresenting {
 
     // MARK: Init
 
-    init(context: PluginRuntimeContext = PluginRuntimeContext(pluginID: "zsh-config")) {
+    init(
+        context: PluginRuntimeContext = PluginRuntimeContext(pluginID: "zsh-config"),
+        store: ZshConfigStore? = nil
+    ) {
         let localization = PluginLocalization(bundle: context.resourceBundle)
         self.localization = localization
-        self.store = ZshConfigStore(localization: localization)
+        self.store = store ?? ZshConfigStore(localization: localization)
         self.rowDescriptor = PluginPanelRowDescriptor(
             controlStyle: .button,
             menuActionBehavior: .dismissBeforeHandling,
@@ -163,17 +282,119 @@ final class ZshConfigPlugin: MacToolsPlugin, PluginSettingsPresenting {
         requestPermissionGuidance?(PermissionID.automation)
     }
 
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        let fileSelectorTitle = localization.string("editor.fileSelector.title", defaultValue: "配置文件")
+        let fileEntries = ZshConfigFileType.allCases.map { type in
+            PluginSettingsSearchEntry(
+                id: ZshConfigSettingsSearchEntryID.file(type),
+                title: type.filename,
+                description: type.role(localization: localization),
+                keywords: [
+                    fileSelectorTitle,
+                    type.filename,
+                    "~/\(type.filename)",
+                    type.whenLoaded(localization: localization),
+                    type.recommendedUse(localization: localization),
+                    "zsh",
+                ],
+                systemImage: "doc.text"
+            )
+        }
+
+        let snippets = ZshSnippet.localizedSnippets(localization: localization)
+        let editorControls: [PluginSettingsSearchEntry] = [
+            PluginSettingsSearchEntry(
+                id: ZshConfigSettingsSearchEntryID.editor,
+                title: localization.string("editor.tab.editor", defaultValue: "编辑"),
+                description: localization.string(
+                    "configuration.description",
+                    defaultValue: "在应用内直接查看和编辑 zsh 配置文件，支持常用片段快速插入。"
+                ),
+                keywords: [
+                    fileSelectorTitle,
+                    localization.string("editor.action.createFile", defaultValue: "创建文件"),
+                    "zsh",
+                ],
+                systemImage: "square.and.pencil"
+            ),
+            PluginSettingsSearchEntry(
+                id: ZshConfigSettingsSearchEntryID.quickInsert,
+                title: localization.string("editor.tab.quickInsert", defaultValue: "快速插入"),
+                description: snippets.map(\.title).joined(separator: " · "),
+                keywords: snippets.flatMap { [$0.title, $0.description] }
+                    + ["alias", "export", "PATH", "source", "function", "eval"],
+                systemImage: "bolt.fill"
+            ),
+            PluginSettingsSearchEntry(
+                id: ZshConfigSettingsSearchEntryID.fileInfo,
+                title: localization.string("editor.fileInfo.help", defaultValue: "查看加载时机与推荐用途"),
+                description: "\(localization.string("editor.fileInfo.whenLoaded", defaultValue: "加载时机")) · \(localization.string("editor.fileInfo.recommendedUse", defaultValue: "推荐用途"))",
+                keywords: [
+                    localization.string("editor.fileInfo.whenLoaded", defaultValue: "加载时机"),
+                    localization.string("editor.fileInfo.recommendedUse", defaultValue: "推荐用途"),
+                    fileSelectorTitle,
+                ],
+                systemImage: "info.circle"
+            ),
+            PluginSettingsSearchEntry(
+                id: ZshConfigSettingsSearchEntryID.save,
+                title: localization.string("editor.action.save", defaultValue: "保存"),
+                description: localization.format(
+                    "editor.action.save.help",
+                    defaultValue: "保存前会自动备份为 %@.bak",
+                    store.selectedType.filename
+                ),
+                keywords: [
+                    localization.string("editor.action.save", defaultValue: "保存"),
+                    localization.string("editor.action.createFile", defaultValue: "创建文件"),
+                    ".bak",
+                ],
+                systemImage: "square.and.arrow.down"
+            ),
+            PluginSettingsSearchEntry(
+                id: ZshConfigSettingsSearchEntryID.openExternal,
+                title: localization.string("editor.action.openExternal", defaultValue: "在系统编辑器中打开"),
+                description: localization.string(
+                    "editor.action.openExternal.help",
+                    defaultValue: "在系统默认文本编辑器中打开此文件"
+                ),
+                keywords: [
+                    localization.string("editor.action.openExternal", defaultValue: "在系统编辑器中打开"),
+                    "zsh",
+                ],
+                systemImage: "arrow.up.forward.app"
+            ),
+        ]
+
+        return fileEntries + editorControls
+    }
+
+    var isSettingsSearchAvailable: Bool {
+        store.statusMap[store.selectedType]?.exists == true
+    }
+
+    func focusSettingsSearch() {
+        guard isSettingsSearchAvailable else { return }
+        settingsSearchFocusController.requestFocus()
+    }
+
     // MARK: - Configuration
 
     var settingsPage: PluginSettingsPage? {
-        .workspace(
+        let pluginID = metadata.id
+        return .workspace(
             description: localization.string(
                 "configuration.description",
                 defaultValue: "在应用内直接查看和编辑 zsh 配置文件，支持常用片段快速插入。"
             ),
             scrolling: .selfManaged
         ) { [self] _ in
-            ZshConfigEditorView(store: self.store, localization: self.localization)
+            ZshConfigEditorView(
+                store: self.store,
+                pluginID: pluginID,
+                localization: self.localization,
+                searchFocusController: self.settingsSearchFocusController
+            )
         }
     }
 

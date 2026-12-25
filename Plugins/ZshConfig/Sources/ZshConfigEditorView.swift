@@ -4,9 +4,12 @@ import MacToolsPluginKit
 // MARK: - ZshConfigEditorView
 
 struct ZshConfigEditorView: View {
+    @Environment(\.pluginSettingsSearchTarget) private var searchTarget
     @ObservedObject var store: ZshConfigStore
+    @ObservedObject private var searchFocusController: ZshConfigSettingsSearchFocusController
+    private let pluginID: String
     private let localization: PluginLocalization
-    @State private var contentTab: ContentTab = .editor
+    @State private var contentTab: ZshConfigEditorTab = .editor
     @State private var activeSnippet: ZshSnippet? = nil
     @State private var snippetInput: String = ""
     @State private var showFileInfo: Bool = false
@@ -17,31 +20,14 @@ struct ZshConfigEditorView: View {
 
     init(
         store: ZshConfigStore,
-        localization: PluginLocalization = PluginLocalization(bundle: .main)
+        pluginID: String = "zsh-config",
+        localization: PluginLocalization = PluginLocalization(bundle: .main),
+        searchFocusController: ZshConfigSettingsSearchFocusController = .init()
     ) {
         self.store = store
+        self.pluginID = pluginID
         self.localization = localization
-    }
-
-    private enum ContentTab: CaseIterable {
-        case editor
-        case quickInsert
-
-        var icon: String {
-            switch self {
-            case .editor:      return "square.and.pencil"
-            case .quickInsert: return "bolt.fill"
-            }
-        }
-
-        func title(localization: PluginLocalization) -> String {
-            switch self {
-            case .editor:
-                return localization.string("editor.tab.editor", defaultValue: "编辑")
-            case .quickInsert:
-                return localization.string("editor.tab.quickInsert", defaultValue: "快速插入")
-            }
-        }
+        self.searchFocusController = searchFocusController
     }
 
     var body: some View {
@@ -49,6 +35,12 @@ struct ZshConfigEditorView: View {
             fileSelectorSection
             contentTabBar
             contentBody
+        }
+        .onChange(of: searchFocusController.requestID, initial: true) { _, _ in
+            handlePendingSearchFocus()
+        }
+        .onChange(of: searchTarget, initial: true) { _, target in
+            applySearchTarget(target)
         }
     }
 
@@ -60,14 +52,26 @@ struct ZshConfigEditorView: View {
                 title: localization.string("editor.fileSelector.title", defaultValue: "配置文件"),
                 icon: "doc.text"
             )
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(ZshConfigFileType.allCases) { type in
-                        fileTabButton(type: type)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(ZshConfigFileType.allCases) { type in
+                            fileTabButton(type: type)
+                        }
+                    }
+                    .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
+                    .padding(.vertical, 2)
+                }
+                .onChange(of: searchTarget, initial: true) { _, target in
+                    guard let target,
+                          target.pluginID == pluginID,
+                          ZshConfigSettingsSearchEntryID.fileType(for: target.entryID) != nil else {
+                        return
+                    }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(target.scrollID, anchor: .center)
                     }
                 }
-                .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
-                .padding(.vertical, 2)
             }
             .padding(.horizontal, -PluginSettingsTheme.Spacing.rowHorizontal)
         }
@@ -100,13 +104,17 @@ struct ZshConfigEditorView: View {
             )
         }
         .buttonStyle(.plain)
+        .pluginSettingsSearchAnchor(
+            pluginID: pluginID,
+            entryID: ZshConfigSettingsSearchEntryID.file(type)
+        )
     }
 
     // MARK: - Content Tab Bar
 
     private var contentTabBar: some View {
         HStack(spacing: 0) {
-            ForEach(ContentTab.allCases, id: \.self) { tab in
+            ForEach(ZshConfigEditorTab.allCases, id: \.self) { tab in
                 contentTabButton(tab)
             }
         }
@@ -117,7 +125,7 @@ struct ZshConfigEditorView: View {
         )
     }
 
-    private func contentTabButton(_ tab: ContentTab) -> some View {
+    private func contentTabButton(_ tab: ZshConfigEditorTab) -> some View {
         let isSelected = contentTab == tab
         return Button {
             withAnimation(.easeInOut(duration: 0.15)) {
@@ -212,6 +220,10 @@ struct ZshConfigEditorView: View {
         }
         .pluginSettingsListRowPadding()
         .pluginSettingsCardBackground(.standard)
+        .pluginSettingsSearchAnchor(
+            pluginID: pluginID,
+            entryID: ZshConfigSettingsSearchEntryID.fileInfo
+        )
 
         if showFileInfo {
             fileInfoPanel
@@ -265,7 +277,8 @@ struct ZshConfigEditorView: View {
                 text: isWritable ? $store.editingContent : .constant(store.editingContent),
                 isEditable: isWritable,
                 onChange: { store.markEdited() },
-                scrollToBottomID: scrollToBottomID
+                scrollToBottomID: scrollToBottomID,
+                searchFocusController: searchFocusController
             )
             .frame(minHeight: 200, maxHeight: .infinity)
         }
@@ -277,6 +290,10 @@ struct ZshConfigEditorView: View {
         .overlay(
             RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.field, style: .continuous)
                 .stroke(PluginSettingsTheme.Palette.separator, lineWidth: PluginSettingsTheme.Stroke.hairline)
+        )
+        .pluginSettingsSearchAnchor(
+            pluginID: pluginID,
+            entryID: ZshConfigSettingsSearchEntryID.editor
         )
     }
 
@@ -306,8 +323,16 @@ struct ZshConfigEditorView: View {
                     defaultValue: "保存前会自动备份为 %@.bak",
                     store.selectedType.filename
                 ))
+                .pluginSettingsSearchAnchor(
+                    pluginID: pluginID,
+                    entryID: ZshConfigSettingsSearchEntryID.save
+                )
             } else {
                 readOnlyBadge
+                    .pluginSettingsSearchAnchor(
+                        pluginID: pluginID,
+                        entryID: ZshConfigSettingsSearchEntryID.save
+                    )
             }
             Spacer()
             Button {
@@ -322,6 +347,10 @@ struct ZshConfigEditorView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .help(localization.string("editor.action.openExternal.help", defaultValue: "在系统默认文本编辑器中打开此文件"))
+            .pluginSettingsSearchAnchor(
+                pluginID: pluginID,
+                entryID: ZshConfigSettingsSearchEntryID.openExternal
+            )
         }
 
         if let error = store.saveError {
@@ -354,15 +383,44 @@ struct ZshConfigEditorView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
-            if status.isWritable {
-                Button(localization.string("editor.action.createFile", defaultValue: "创建文件")) {
-                    store.createCurrentFile()
-                }
+            HStack(spacing: PluginSettingsTheme.Spacing.controlCluster) {
+                if status.isWritable {
+                    Button(localization.string("editor.action.createFile", defaultValue: "创建文件")) {
+                        store.createCurrentFile()
+                    }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .disabled(store.isBusy)
-                    .padding(.top, 2)
+                    .pluginSettingsSearchAnchor(
+                        pluginID: pluginID,
+                        entryID: ZshConfigSettingsSearchEntryID.save
+                    )
+                } else {
+                    readOnlyBadge
+                        .pluginSettingsSearchAnchor(
+                            pluginID: pluginID,
+                            entryID: ZshConfigSettingsSearchEntryID.save
+                        )
+                }
+                Button {
+                    store.openInExternalEditor(store.selectedType)
+                } label: {
+                    Label(
+                        localization.string("editor.action.openExternal", defaultValue: "在系统编辑器中打开"),
+                        systemImage: "square.and.pencil"
+                    )
+                    .font(PluginSettingsTheme.Typography.controlLabel)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!status.isWritable || store.isBusy)
+                .help(localization.string("editor.action.openExternal.help", defaultValue: "在系统默认文本编辑器中打开此文件"))
+                .pluginSettingsSearchAnchor(
+                    pluginID: pluginID,
+                    entryID: ZshConfigSettingsSearchEntryID.openExternal
+                )
             }
+            .padding(.top, 2)
             if let error = store.saveError {
                 errorBanner(message: error)
             }
@@ -370,6 +428,10 @@ struct ZshConfigEditorView: View {
         .frame(maxWidth: .infinity, minHeight: 200)
         .padding(PluginSettingsTheme.Spacing.rowHorizontal)
         .pluginSettingsCardBackground(.standard)
+        .pluginSettingsSearchAnchor(
+            pluginID: pluginID,
+            entryID: ZshConfigSettingsSearchEntryID.editor
+        )
     }
 
     // MARK: - Quick Insert Tab
@@ -417,6 +479,10 @@ struct ZshConfigEditorView: View {
             }
             .pluginSettingsCardBackground(.standard)
         }
+        .pluginSettingsSearchAnchor(
+            pluginID: pluginID,
+            entryID: ZshConfigSettingsSearchEntryID.quickInsert
+        )
     }
 
     private func snippetRow(snippet: ZshSnippet) -> some View {
@@ -611,6 +677,27 @@ struct ZshConfigEditorView: View {
     }
 
     // MARK: - Helper Functions
+
+    private func handlePendingSearchFocus() {
+        guard searchFocusController.consumePendingTabSwitch() else { return }
+        contentTab = .editor
+    }
+
+    private func applySearchTarget(_ target: PluginSettingsSearchTarget?) {
+        guard let outcome = ZshConfigSettingsSearchFocusController.focusSearchTarget(
+            target,
+            pluginID: pluginID,
+            store: store
+        ) else {
+            return
+        }
+        if let tab = outcome.preferredTab {
+            contentTab = tab
+        }
+        if outcome.revealsFileInfo {
+            showFileInfo = true
+        }
+    }
 
     private var snippets: [ZshSnippet] {
         ZshSnippet.localizedSnippets(localization: localization)
