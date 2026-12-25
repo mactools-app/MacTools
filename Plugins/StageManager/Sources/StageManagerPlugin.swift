@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import Foundation
 import OSLog
 import SwiftUI
@@ -15,27 +16,55 @@ protocol StageManagerCommandRunning {
 
 struct DefaultsStageManagerCommandRunner: StageManagerCommandRunning {
     private let localization: PluginLocalization
+    private let domain: String
+    private let postNotification: () -> Void
 
-    init(localization: PluginLocalization = PluginLocalization(bundle: .main)) {
+    init(
+        localization: PluginLocalization = PluginLocalization(bundle: .main),
+        domain: String = StageManagerDefaults.windowManagerDomain,
+        postNotification: @escaping () -> Void = DefaultsStageManagerCommandRunner.postWindowManagerNotification
+    ) {
         self.localization = localization
+        self.domain = domain
+        self.postNotification = postNotification
     }
 
     func setStageManagerEnabled(_ isEnabled: Bool) throws {
-        guard let defaults = UserDefaults(suiteName: StageManagerDefaults.windowManagerDomain) else {
-            throw NSError(
-                domain: "StageManagerPlugin",
-                code: 1,
-                userInfo: [
-                    NSLocalizedDescriptionKey: localization.string(
-                        "error.preferencesUnavailable",
-                        defaultValue: "无法访问台前调度偏好设置"
-                    )
-                ]
-            )
+        let cfDomain = domain as CFString
+        let cfKey = StageManagerDefaults.globallyEnabledKey as CFString
+
+        guard !CFPreferencesAppValueIsForced(cfKey, cfDomain),
+              let defaults = UserDefaults(suiteName: domain)
+        else {
+            throw preferencesUnavailableError()
         }
 
         defaults.set(isEnabled, forKey: StageManagerDefaults.globallyEnabledKey)
 
+        guard CFPreferencesAppSynchronize(cfDomain),
+              let persistedValue = (CFPreferencesCopyAppValue(cfKey, cfDomain) as? NSNumber)?.boolValue,
+              persistedValue == isEnabled
+        else {
+            throw preferencesUnavailableError()
+        }
+
+        postNotification()
+    }
+
+    private func preferencesUnavailableError() -> NSError {
+        NSError(
+            domain: "StageManagerPlugin",
+            code: 1,
+            userInfo: [
+                NSLocalizedDescriptionKey: localization.string(
+                    "error.preferencesUnavailable",
+                    defaultValue: "无法访问台前调度偏好设置"
+                )
+            ]
+        )
+    }
+
+    private static func postWindowManagerNotification() {
         DistributedNotificationCenter.default().postNotificationName(
             NSNotification.Name("com.apple.WindowManager.GloballyEnabled.changed"),
             object: nil,
@@ -86,6 +115,16 @@ final class StageManagerPlugin: MacToolsPlugin, PluginActionProviding {
         static let toggle = "toggle"
     }
 
+    private enum ResolvedAction {
+        case toggle
+        case setEnabled(Bool)
+    }
+
+    private enum ActionValidationResult {
+        case valid(ResolvedAction)
+        case rejected(String)
+    }
+
     var metadata: PluginMetadata {
         PluginMetadata(
             id: "stage-manager",
@@ -114,6 +153,7 @@ final class StageManagerPlugin: MacToolsPlugin, PluginActionProviding {
     private let stateReader: () -> Bool
     private let localization: PluginLocalization
 
+    private var isActive = true
     private var isStageManagerEnabled: Bool
     private var lastErrorMessage: String?
 
@@ -134,7 +174,7 @@ final class StageManagerPlugin: MacToolsPlugin, PluginActionProviding {
                 ? localization.string("panel.subtitle.enabled", defaultValue: "已开启")
                 : localization.string("panel.subtitle.disabled", defaultValue: "已关闭"),
             isOn: isStageManagerEnabled,
-            isEnabled: true,
+            isEnabled: isActive,
             isAvailable: true,
             detail: nil,
             errorMessage: lastErrorMessage
@@ -150,7 +190,7 @@ final class StageManagerPlugin: MacToolsPlugin, PluginActionProviding {
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.toggle),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "Stage Manager"],
+                keywords: actionKeywords(extra: ["toggle", "switch"]),
                 systemImage: metadata.iconName,
                 externalInvocationPolicy: .allowed,
                 capabilities: [.automatic, .background, .foregroundInteractive]
@@ -159,7 +199,7 @@ final class StageManagerPlugin: MacToolsPlugin, PluginActionProviding {
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.setEnabled),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "Stage Manager"],
+                keywords: actionKeywords(extra: ["set", "enabled"]),
                 systemImage: metadata.iconName,
                 parameters: [
                     ActionParameterDefinition(id: "enabled", title: metadata.title, kind: .boolean),
@@ -193,7 +233,23 @@ final class StageManagerPlugin: MacToolsPlugin, PluginActionProviding {
         ]
     }
 
+    func activate(context: PluginRuntimeContext) {
+        isActive = true
+        isStageManagerEnabled = stateReader()
+        lastErrorMessage = nil
+        onStateChange?()
+    }
+
+    func deactivate(reason: PluginDeactivationReason) {
+        isActive = false
+        lastErrorMessage = nil
+        onStateChange?()
+    }
+
     func refresh() {
+        guard isActive else {
+            return
+        }
         let latestState = stateReader()
         if latestState != isStageManagerEnabled {
             isStageManagerEnabled = latestState
@@ -202,11 +258,11 @@ final class StageManagerPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     func handleAction(_ action: PluginPanelAction) {
-        guard case let .setSwitch(isEnabled) = action else {
+        guard isActive, case let .setSwitch(isEnabled) = action else {
             return
         }
 
-        setStageManagerEnabled(isEnabled)
+        _ = setStageManagerEnabled(isEnabled)
     }
 
     func permissionState(for permissionID: String) -> PluginPermissionState {
@@ -217,27 +273,83 @@ final class StageManagerPlugin: MacToolsPlugin, PluginActionProviding {
     func handleSettingsAction(_ action: PluginSettingsAction) {}
     func handleShortcutAction(id: String) {}
 
+    func actionAvailability(for reference: ActionReference) -> ActionAvailability {
+        switch validateAction(for: reference) {
+        case .valid:
+            return .available
+        case let .rejected(reason):
+            return .unavailable(reason)
+        }
+    }
+
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        let enabled: Bool
-        switch invocation.reference.key.actionID {
-        case ActionID.toggle:
-            enabled = !stateReader()
-        case ActionID.setEnabled:
-            guard case let .boolean(value)? = invocation.reference.parameters["enabled"] else {
-                return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
+        switch validateAction(for: invocation.reference) {
+        case let .rejected(reason):
+            return ActionExecutionHandle { .failed(message: reason) }
+        case let .valid(resolvedAction):
+            return ActionExecutionHandle { [weak self] in
+                guard let self, !Task.isCancelled else {
+                    return .cancelled
+                }
+                guard self.isActive else {
+                    return .failed(message: PluginKitLocalization.actionUnavailable)
+                }
+                let enabled: Bool
+                switch resolvedAction {
+                case .toggle:
+                    enabled = !self.stateReader()
+                case let .setEnabled(value):
+                    enabled = value
+                }
+                if let errorMessage = self.setStageManagerEnabled(enabled) {
+                    return .failed(message: errorMessage)
+                }
+                return .succeeded()
             }
-            enabled = value
+        }
+    }
+
+    private func validateAction(for reference: ActionReference) -> ActionValidationResult {
+        guard isActive else {
+            return .rejected(PluginKitLocalization.actionUnavailable)
+        }
+        guard reference.key.providerID == metadata.id else {
+            return .rejected(PluginKitLocalization.actionUnavailable)
+        }
+        guard reference.schemaVersion == 1 else {
+            return .rejected(PluginKitLocalization.actionInvalidParameters)
+        }
+        switch reference.key.actionID {
+        case ActionID.toggle:
+            guard reference.parameters.entries.isEmpty else {
+                return .rejected(PluginKitLocalization.actionInvalidParameters)
+            }
+            return .valid(.toggle)
+        case ActionID.setEnabled:
+            guard reference.parameters.entries.count == 1,
+                  case let .boolean(value)? = reference.parameters["enabled"]
+            else {
+                return .rejected(PluginKitLocalization.actionInvalidParameters)
+            }
+            return .valid(.setEnabled(value))
         default:
-            return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
+            return .rejected(PluginKitLocalization.actionUnavailable)
         }
-        let succeeded = setStageManagerEnabled(enabled)
-        let failureMessage = lastErrorMessage ?? localization.string(
-            "error.preferencesUnavailable",
-            defaultValue: "无法访问台前调度偏好设置"
-        )
-        return ActionExecutionHandle {
-            succeeded ? .succeeded() : .failed(message: failureMessage)
-        }
+    }
+
+    private func actionKeywords(extra: [String]) -> [String] {
+        var seen = Set<String>()
+        let candidates = [
+            metadata.title,
+            metadata.defaultDescription,
+            localization.string("action.enable.title", defaultValue: "开启台前调度"),
+            localization.string("action.disable.title", defaultValue: "关闭台前调度"),
+            "Stage Manager",
+            "stage",
+            "manager",
+            "window",
+        ] + extra
+        return candidates.filter { seen.insert($0).inserted }
     }
 
     private func actionReference(enabled: Bool) -> ActionReference {
@@ -252,24 +364,29 @@ final class StageManagerPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     @discardableResult
-    private func setStageManagerEnabled(_ isEnabled: Bool) -> Bool {
+    private func setStageManagerEnabled(_ isEnabled: Bool) -> String? {
         do {
             try commandRunner.setStageManagerEnabled(isEnabled)
             isStageManagerEnabled = isEnabled
             lastErrorMessage = nil
             onStateChange?()
-            return true
+            return nil
         } catch {
-            logger.error("Failed to update Stage Manager state: \(error.localizedDescription, privacy: .public)")
-            lastErrorMessage = error.localizedDescription
-            refresh()
+            let message = error.localizedDescription
+            logger.error("Failed to update Stage Manager state: \(message, privacy: .public)")
+            lastErrorMessage = message
+            isStageManagerEnabled = stateReader()
             onStateChange?()
-            return false
+            return message
         }
     }
 
     private nonisolated static func readStageManagerState() -> Bool {
-        let defaults = UserDefaults(suiteName: StageManagerDefaults.windowManagerDomain)
-        return defaults?.object(forKey: StageManagerDefaults.globallyEnabledKey) as? Bool ?? false
+        let domain = StageManagerDefaults.windowManagerDomain as CFString
+        _ = CFPreferencesAppSynchronize(domain)
+        return (CFPreferencesCopyAppValue(
+            StageManagerDefaults.globallyEnabledKey as CFString,
+            domain
+        ) as? NSNumber)?.boolValue ?? false
     }
 }
