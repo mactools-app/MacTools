@@ -248,6 +248,485 @@ final class DeviceBatteryViewModelTests: XCTestCase {
         viewModel.stop()
     }
 
+    func testLowBatteryNotificationSuppressesThresholdJitterUntilRecoveryHysteresis() {
+        let notifier = RecordingLowBatteryAlertNotifier()
+        let localization = PluginLocalization(bundle: .main)
+        let controller = DeviceBatteryLowBatteryNotificationController(notifier: notifier)
+
+        for level in [19, 20, 24, 19] {
+            controller.evaluate(
+                snapshot: makeNotificationSnapshot(items: [makeNotificationItem(id: "mouse", level: level)]),
+                isEnabled: true,
+                threshold: 20,
+                localization: localization
+            )
+        }
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [makeNotificationItem(id: "mouse", level: 25)]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [makeNotificationItem(id: "mouse", level: 19)]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 2)
+
+        let highThresholdNotifier = RecordingLowBatteryAlertNotifier()
+        let highThresholdController = DeviceBatteryLowBatteryNotificationController(
+            notifier: highThresholdNotifier
+        )
+        for level in [98, 99, 98] {
+            highThresholdController.evaluate(
+                snapshot: makeNotificationSnapshot(items: [makeNotificationItem(id: "phone", level: level)]),
+                isEnabled: true,
+                threshold: 99,
+                localization: localization
+            )
+        }
+        XCTAssertEqual(highThresholdNotifier.notifications.count, 1)
+
+        highThresholdController.evaluate(
+            snapshot: makeNotificationSnapshot(items: [makeNotificationItem(id: "phone", level: 100)]),
+            isEnabled: true,
+            threshold: 99,
+            localization: localization
+        )
+        highThresholdController.evaluate(
+            snapshot: makeNotificationSnapshot(items: [makeNotificationItem(id: "phone", level: 98)]),
+            isEnabled: true,
+            threshold: 99,
+            localization: localization
+        )
+        XCTAssertEqual(highThresholdNotifier.notifications.count, 2)
+    }
+
+    func testLowBatteryNotificationSuppressesChargingFlickersAndInvalidReadings() {
+        let notifier = RecordingLowBatteryAlertNotifier()
+        let localization = PluginLocalization(bundle: .main)
+        let controller = DeviceBatteryLowBatteryNotificationController(notifier: notifier)
+
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "sensor", level: 5, chargeState: .invalid)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertTrue(notifier.notifications.isEmpty)
+
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "mouse", level: 14, chargeState: .normal)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        for item in [
+            makeNotificationItem(id: "mouse", level: 14, chargeState: .charging),
+            makeNotificationItem(id: "mouse", level: 22, chargeState: .charging),
+            makeNotificationItem(id: "mouse", level: 14, chargeState: .plugged),
+            makeNotificationItem(id: "mouse", level: 12, chargeState: .charged),
+            makeNotificationItem(id: "mouse", level: 100, chargeState: .invalid),
+            makeNotificationItem(id: "mouse", level: 95, chargeState: .charging, isConnected: false)
+        ] {
+            controller.evaluate(
+                snapshot: makeNotificationSnapshot(items: [item]),
+                isEnabled: true,
+                threshold: 20,
+                localization: localization
+            )
+        }
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "mouse", level: 14, chargeState: .normal)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "mouse", level: 25, chargeState: .charging)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "mouse", level: 14, chargeState: .normal)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 2)
+
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "mouse", level: nil, chargeState: .charged)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "mouse", level: 14, chargeState: .normal)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 3)
+    }
+
+    func testLowBatteryNotificationSuppressesBriefDisconnectAndPrunesSustainedDisconnect() {
+        let notifier = RecordingLowBatteryAlertNotifier()
+        let localization = PluginLocalization(bundle: .main)
+        var currentDate = Date(timeIntervalSince1970: 1_000_000)
+        let controller = DeviceBatteryLowBatteryNotificationController(
+            notifier: notifier,
+            now: { currentDate }
+        )
+
+        let mouseLow = makeNotificationItem(id: "mouse", level: 12)
+        let keyboardLow = makeNotificationItem(id: "keyboard", level: 15)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [mouseLow, keyboardLow]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        currentDate = currentDate.addingTimeInterval(60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "mouse", level: 12, isConnected: false),
+                keyboardLow
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        currentDate = currentDate.addingTimeInterval(10 * 60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [mouseLow, keyboardLow]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        currentDate = currentDate.addingTimeInterval(60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [keyboardLow]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        currentDate = currentDate.addingTimeInterval(30 * 60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [mouseLow, keyboardLow]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 2)
+        XCTAssertEqual(notifier.notifications[1].deviceIDs, ["source:test:mouse|aggregate"])
+    }
+
+    func testLowBatteryNotificationPreservesStateAcrossTransientErrorsAndEnforcesStaleTTL() {
+        let notifier = RecordingLowBatteryAlertNotifier()
+        let localization = PluginLocalization(bundle: .main)
+        var currentDate = Date(timeIntervalSince1970: 2_000_000)
+        let controller = DeviceBatteryLowBatteryNotificationController(
+            notifier: notifier,
+            now: { currentDate }
+        )
+
+        let mac = makeNotificationItem(
+            id: "internal",
+            level: 85,
+            kind: .internalBattery,
+            deviceIdentity: .internalBattery
+        )
+        let hidMouse = makeNotificationItem(
+            id: "vendor-hid-mouse",
+            level: 12,
+            kind: .vendorHIDMouse,
+            deviceIdentity: .vendorHID(.rapoo, "1")
+        )
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(
+                items: [mac, hidMouse],
+                accessState: .ready,
+                vendorHIDState: .connected
+            ),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        currentDate = currentDate.addingTimeInterval(60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [], accessState: .scanning),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        currentDate = currentDate.addingTimeInterval(45 * 60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(
+                items: [mac],
+                accessState: .ready,
+                vendorHIDState: .failed("temporary")
+            ),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        currentDate = currentDate.addingTimeInterval(31 * 60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(
+                items: [mac, hidMouse],
+                accessState: .ready,
+                vendorHIDState: .connected
+            ),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        currentDate = currentDate.addingTimeInterval(23 * 60 * 60 + 50 * 60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [], accessState: .noDevices),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        currentDate = currentDate.addingTimeInterval(20 * 60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [], accessState: .noDevices),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(
+                items: [mac, hidMouse],
+                accessState: .ready,
+                vendorHIDState: .connected
+            ),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 2)
+    }
+
+    func testLowBatteryNotificationBridgesAliasesAcrossHysteresisDisconnectAndConflictingItems() {
+        let notifier = RecordingLowBatteryAlertNotifier()
+        let localization = PluginLocalization(bundle: .main)
+        var currentDate = Date(timeIntervalSince1970: 2_500_000)
+        let controller = DeviceBatteryLowBatteryNotificationController(
+            notifier: notifier,
+            now: { currentDate }
+        )
+
+        let btID = DeviceBatteryDeviceIdentity.bluetooth("AA:BB:CC:DD:EE:FF")
+        let bcID = DeviceBatteryDeviceIdentity.batteryCenter("BC-GROUP")
+        let mobileID = DeviceBatteryDeviceIdentity.mobileDevice("UDID-1")
+
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "bt", level: 15, deviceIdentity: btID)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(
+                    id: "merged",
+                    level: 22,
+                    deviceIdentity: btID,
+                    alternateDeviceIdentities: [bcID]
+                )
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "bc", level: 15, deviceIdentity: bcID)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        currentDate = currentDate.addingTimeInterval(60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(
+                    id: "bc-disconnected",
+                    level: 15,
+                    isConnected: false,
+                    deviceIdentity: bcID,
+                    alternateDeviceIdentities: [mobileID]
+                )
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        currentDate = currentDate.addingTimeInterval(60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "mobile-reconnected", level: 15, deviceIdentity: mobileID)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [
+                makeNotificationItem(id: "mobile-high", level: 35, deviceIdentity: mobileID),
+                makeNotificationItem(id: "mobile-low", level: 15, deviceIdentity: mobileID)
+            ]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+    }
+
+    func testLowBatteryNotificationHandlesBackwardClockJumpDuringDisconnectHysteresis() {
+        let notifier = RecordingLowBatteryAlertNotifier()
+        let localization = PluginLocalization(bundle: .main)
+        var currentDate = Date(timeIntervalSince1970: 3_000_000)
+        let controller = DeviceBatteryLowBatteryNotificationController(
+            notifier: notifier,
+            now: { currentDate }
+        )
+
+        let mouseLow = makeNotificationItem(id: "mouse", level: 12)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [mouseLow]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        currentDate = currentDate.addingTimeInterval(60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [], accessState: .noDevices),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+
+        currentDate = currentDate.addingTimeInterval(-2 * 60 * 60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [], accessState: .noDevices),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [mouseLow]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 1)
+
+        currentDate = currentDate.addingTimeInterval(60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [], accessState: .noDevices),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        currentDate = currentDate.addingTimeInterval(-2 * 60 * 60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [], accessState: .noDevices),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        currentDate = currentDate.addingTimeInterval(30 * 60)
+        controller.evaluate(
+            snapshot: makeNotificationSnapshot(items: [mouseLow]),
+            isEnabled: true,
+            threshold: 20,
+            localization: localization
+        )
+        XCTAssertEqual(notifier.notifications.count, 2)
+    }
+
+    private func makeNotificationSnapshot(
+        items: [DeviceBatteryItem],
+        accessState: DeviceBatteryAccessState = .ready,
+        vendorHIDState: VendorHIDBatteryAccessState = .idle
+    ) -> DeviceBatterySnapshot {
+        DeviceBatterySnapshot(
+            accessState: accessState,
+            items: items,
+            lastUpdated: Date(timeIntervalSince1970: 1_000_000),
+            vendorHIDState: vendorHIDState
+        )
+    }
+
+    private func makeNotificationItem(
+        id: String,
+        level: Int?,
+        kind: DeviceBatteryKind = .bluetooth,
+        chargeState: DeviceBatteryChargeState = .normal,
+        isConnected: Bool = true,
+        deviceIdentity: DeviceBatteryDeviceIdentity? = nil,
+        alternateDeviceIdentities: Set<DeviceBatteryDeviceIdentity> = []
+    ) -> DeviceBatteryItem {
+        DeviceBatteryItem(
+            id: id,
+            deviceIdentity: deviceIdentity ?? .source("test:\(id)"),
+            name: id.capitalized,
+            model: nil,
+            kind: kind,
+            level: level,
+            chargeState: chargeState,
+            parentName: nil,
+            source: "test",
+            lastUpdated: Date(timeIntervalSince1970: 1_000_000),
+            isConnected: isConnected,
+            detail: nil,
+            componentIdentity: nil,
+            alternateDeviceIdentities: alternateDeviceIdentities
+        )
+    }
+
     private func makeViewModel(
         sampler: RecordingDeviceBatterySampler,
         powerObserver: RecordingPowerSourceObserver? = nil,
@@ -434,4 +913,23 @@ private final class RecordingVendorHIDBatteryMonitor: VendorHIDBatteryMonitoring
     func start() {}
     func stop() {}
     func refresh() {}
+}
+
+@MainActor
+private final class RecordingLowBatteryAlertNotifier: DeviceBatteryLowBatteryNotifying {
+    private(set) var notifications: [DeviceBatteryLowBatteryNotification] = []
+
+    func notifyLowBatteryDevices(
+        _ items: [DeviceBatteryItem],
+        threshold: Int,
+        localization: PluginLocalization
+    ) {
+        notifications.append(
+            DeviceBatteryLowBatteryNotificationContent.make(
+                items: items,
+                threshold: threshold,
+                localization: localization
+            )
+        )
+    }
 }
