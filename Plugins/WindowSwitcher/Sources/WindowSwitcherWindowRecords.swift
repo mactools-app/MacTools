@@ -7,30 +7,47 @@ import Darwin
 struct WindowSwitcherWindowRecord: Equatable, Sendable {
     static let minimumWindowSize = CGSize(width: 80, height: 60)
 
+    private static let windowNumberKey = kCGWindowNumber as String
+    private static let ownerPIDKey = kCGWindowOwnerPID as String
+    private static let layerKey = kCGWindowLayer as String
+    private static let alphaKey = kCGWindowAlpha as String
+    private static let boundsKey = kCGWindowBounds as String
+    private static let nameKey = kCGWindowName as String
+    private static let isOnscreenKey = kCGWindowIsOnscreen as String
+
+    private static let cfBooleanTypeID = CFBooleanGetTypeID()
+    private static let cfDictionaryTypeID = CFDictionaryGetTypeID()
+    private static let cfNumberTypeID = CFNumberGetTypeID()
+    private static let cfStringTypeID = CFStringGetTypeID()
+
     let windowNumber: CGWindowID
     let processIdentifier: pid_t
     let title: String
     let isOnScreen: Bool?
     let bounds: CGRect
     var hasSpace: Bool? = nil
+    // Core Graphics can omit names without Screen Recording permission.
+    // Absence is not evidence of an empty title.
     var titleIsAvailable = true
     var isOnActiveSpace: Bool? = nil
     var isOnFullscreenSpace: Bool? = nil
 
     static func parse(_ windowInfo: [[String: Any]]) -> [Self] {
-        var seenWindowNumbers = Set<CGWindowID>()
+        guard !windowInfo.isEmpty else { return [] }
+        let initialCapacity = min(windowInfo.count, 64)
+        var seenWindowNumbers = Set<CGWindowID>(minimumCapacity: initialCapacity)
         var records: [WindowSwitcherWindowRecord] = []
+        records.reserveCapacity(initialCapacity)
 
         for item in windowInfo {
-            guard let windowNumber = number(in: item, forKey: kCGWindowNumber),
-                  windowNumber > 0,
-                  let processIdentifier = processIdentifier(in: item),
-                  processIdentifier > 0,
-                  number(in: item, forKey: kCGWindowLayer) == 0,
-                  let alpha = numericValue(in: item, forKey: kCGWindowAlpha),
+            guard number(in: item, forKey: Self.layerKey) == 0,
+                  let alpha = numericValue(in: item, forKey: Self.alphaKey),
                   alpha > 0,
                   alpha <= 1,
-                  let bounds = rect(in: item[kCGWindowBounds as String]),
+                  let windowNumber = number(in: item, forKey: Self.windowNumberKey),
+                  windowNumber > 0,
+                  let processIdentifier = processIdentifier(in: item),
+                  let bounds = rect(in: item[Self.boundsKey]),
                   bounds.width >= minimumWindowSize.width,
                   bounds.height >= minimumWindowSize.height
             else {
@@ -41,16 +58,15 @@ struct WindowSwitcherWindowRecord: Equatable, Sendable {
                 continue
             }
 
+            let rawTitle = item[Self.nameKey]
             records.append(
                 WindowSwitcherWindowRecord(
                     windowNumber: windowNumber,
                     processIdentifier: processIdentifier,
-                    title: item[kCGWindowName as String] as? String ?? "",
-                    isOnScreen: boolean(in: item, forKey: kCGWindowIsOnscreen),
+                    title: rawTitle as? String ?? "",
+                    isOnScreen: boolean(in: item, forKey: Self.isOnscreenKey),
                     bounds: bounds,
-                    // Core Graphics can omit names without Screen Recording
-                    // permission. Absence is not evidence of an empty title.
-                    titleIsAvailable: item[kCGWindowName as String] != nil
+                    titleIsAvailable: rawTitle != nil
                 )
             )
         }
@@ -58,7 +74,76 @@ struct WindowSwitcherWindowRecord: Equatable, Sendable {
         return records
     }
 
-    private static func number(in item: [String: Any], forKey key: CFString) -> UInt32? {
+    static func parse(_ windowInfo: CFArray) -> [Self] {
+        let count = CFArrayGetCount(windowInfo)
+        guard count > 0 else { return [] }
+
+        let initialCapacity = min(count, 64)
+        var seenWindowNumbers = Set<CGWindowID>(minimumCapacity: initialCapacity)
+        var records: [WindowSwitcherWindowRecord] = []
+        records.reserveCapacity(initialCapacity)
+
+        let layerKeyPtr = Unmanaged.passUnretained(kCGWindowLayer).toOpaque()
+        let alphaKeyPtr = Unmanaged.passUnretained(kCGWindowAlpha).toOpaque()
+        let numberKeyPtr = Unmanaged.passUnretained(kCGWindowNumber).toOpaque()
+        let ownerPIDKeyPtr = Unmanaged.passUnretained(kCGWindowOwnerPID).toOpaque()
+        let boundsKeyPtr = Unmanaged.passUnretained(kCGWindowBounds).toOpaque()
+        let nameKeyPtr = Unmanaged.passUnretained(kCGWindowName).toOpaque()
+        let isOnscreenKeyPtr = Unmanaged.passUnretained(kCGWindowIsOnscreen).toOpaque()
+
+        for index in 0..<count {
+            guard let rawItem = CFArrayGetValueAtIndex(windowInfo, index) else { continue }
+            let itemRef = Unmanaged<CFTypeRef>.fromOpaque(rawItem).takeUnretainedValue()
+            guard CFGetTypeID(itemRef) == Self.cfDictionaryTypeID else { continue }
+            let dictionary = Unmanaged<CFDictionary>.fromOpaque(rawItem).takeUnretainedValue()
+
+            guard cfIntegerValue(in: dictionary, key: layerKeyPtr, min: 0, max: 0) != nil,
+                  let alpha = cfNumericValue(in: dictionary, key: alphaKeyPtr),
+                  alpha > 0,
+                  alpha <= 1,
+                  let rawWindowNumber = cfIntegerValue(in: dictionary, key: numberKeyPtr, min: 1, max: Int64(UInt32.max)),
+                  let rawProcessIdentifier = cfIntegerValue(in: dictionary, key: ownerPIDKeyPtr, min: 1, max: Int64(pid_t.max)),
+                  let bounds = cfRect(in: dictionary, key: boundsKeyPtr),
+                  bounds.width >= minimumWindowSize.width,
+                  bounds.height >= minimumWindowSize.height
+            else {
+                continue
+            }
+
+            let windowNumber = CGWindowID(rawWindowNumber)
+            guard seenWindowNumbers.insert(windowNumber).inserted else {
+                continue
+            }
+
+            let rawTitle = CFDictionaryGetValue(dictionary, nameKeyPtr)
+            let title: String
+            if let rawTitle {
+                let titleRef = Unmanaged<CFTypeRef>.fromOpaque(rawTitle).takeUnretainedValue()
+                if CFGetTypeID(titleRef) == Self.cfStringTypeID {
+                    title = Unmanaged<CFString>.fromOpaque(rawTitle).takeUnretainedValue() as String
+                } else {
+                    title = ""
+                }
+            } else {
+                title = ""
+            }
+
+            records.append(
+                WindowSwitcherWindowRecord(
+                    windowNumber: windowNumber,
+                    processIdentifier: pid_t(rawProcessIdentifier),
+                    title: title,
+                    isOnScreen: cfBooleanValue(in: dictionary, key: isOnscreenKeyPtr),
+                    bounds: bounds,
+                    titleIsAvailable: rawTitle != nil
+                )
+            )
+        }
+
+        return records
+    }
+
+    private static func number(in item: [String: Any], forKey key: String) -> UInt32? {
         guard let rawValue = numericValue(in: item, forKey: key),
               rawValue.rounded() == rawValue,
               rawValue >= 0,
@@ -70,26 +155,26 @@ struct WindowSwitcherWindowRecord: Equatable, Sendable {
         return UInt32(rawValue)
     }
 
-    private static func boolean(in item: [String: Any], forKey key: CFString) -> Bool? {
-        guard let value = item[key as String] as? NSNumber else {
+    private static func boolean(in item: [String: Any], forKey key: String) -> Bool? {
+        guard let value = item[key] as? NSNumber else {
             return nil
         }
 
         let cfValue = value as CFTypeRef
-        guard CFGetTypeID(cfValue) == CFBooleanGetTypeID() else {
+        guard CFGetTypeID(cfValue) == Self.cfBooleanTypeID else {
             return nil
         }
 
         return value.boolValue
     }
 
-    private static func numericValue(in item: [String: Any], forKey key: CFString) -> Double? {
-        guard let value = item[key as String] as? NSNumber else {
+    private static func numericValue(in item: [String: Any], forKey key: String) -> Double? {
+        guard let value = item[key] as? NSNumber else {
             return nil
         }
 
         let cfValue = value as CFTypeRef
-        guard CFGetTypeID(cfValue) != CFBooleanGetTypeID() else {
+        guard CFGetTypeID(cfValue) != Self.cfBooleanTypeID else {
             return nil
         }
 
@@ -102,7 +187,7 @@ struct WindowSwitcherWindowRecord: Equatable, Sendable {
     }
 
     private static func processIdentifier(in item: [String: Any]) -> pid_t? {
-        guard let rawValue = numericValue(in: item, forKey: kCGWindowOwnerPID),
+        guard let rawValue = numericValue(in: item, forKey: Self.ownerPIDKey),
               rawValue.rounded() == rawValue,
               rawValue > 0,
               rawValue <= Double(pid_t.max)
@@ -126,6 +211,61 @@ struct WindowSwitcherWindowRecord: Equatable, Sendable {
 
         return rect
     }
+
+    private static func cfIntegerValue(
+        in dictionary: CFDictionary,
+        key: UnsafeRawPointer,
+        min minimum: Int64,
+        max maximum: Int64
+    ) -> Int64? {
+        guard let rawValue = CFDictionaryGetValue(dictionary, key) else { return nil }
+        let ref = Unmanaged<CFTypeRef>.fromOpaque(rawValue).takeUnretainedValue()
+        guard CFGetTypeID(ref) == Self.cfNumberTypeID else { return nil }
+        let cfNum = Unmanaged<CFNumber>.fromOpaque(rawValue).takeUnretainedValue()
+        if !CFNumberIsFloatType(cfNum) {
+            var intValue: Int64 = 0
+            if CFNumberGetValue(cfNum, .sInt64Type, &intValue) {
+                return (intValue >= minimum && intValue <= maximum) ? intValue : nil
+            }
+        }
+        var doubleValue: Double = 0
+        _ = CFNumberGetValue(cfNum, .float64Type, &doubleValue)
+        guard doubleValue.isFinite, doubleValue.rounded() == doubleValue,
+              doubleValue >= Double(minimum), doubleValue <= Double(maximum) else { return nil }
+        return Int64(doubleValue)
+    }
+
+    private static func cfNumericValue(in dictionary: CFDictionary, key: UnsafeRawPointer) -> Double? {
+        guard let rawValue = CFDictionaryGetValue(dictionary, key) else { return nil }
+        let ref = Unmanaged<CFTypeRef>.fromOpaque(rawValue).takeUnretainedValue()
+        guard CFGetTypeID(ref) == Self.cfNumberTypeID else { return nil }
+        var doubleValue: Double = 0
+        let cfNum = Unmanaged<CFNumber>.fromOpaque(rawValue).takeUnretainedValue()
+        _ = CFNumberGetValue(cfNum, .float64Type, &doubleValue)
+        return doubleValue.isFinite ? doubleValue : nil
+    }
+
+    private static func cfBooleanValue(in dictionary: CFDictionary, key: UnsafeRawPointer) -> Bool? {
+        guard let rawValue = CFDictionaryGetValue(dictionary, key) else { return nil }
+        let ref = Unmanaged<CFTypeRef>.fromOpaque(rawValue).takeUnretainedValue()
+        guard CFGetTypeID(ref) == Self.cfBooleanTypeID else { return nil }
+        return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(rawValue).takeUnretainedValue())
+    }
+
+    private static func cfRect(in dictionary: CFDictionary, key: UnsafeRawPointer) -> CGRect? {
+        guard let rawValue = CFDictionaryGetValue(dictionary, key) else { return nil }
+        let ref = Unmanaged<CFTypeRef>.fromOpaque(rawValue).takeUnretainedValue()
+        guard CFGetTypeID(ref) == Self.cfDictionaryTypeID,
+              let rect = CGRect(dictionaryRepresentation: Unmanaged<CFDictionary>.fromOpaque(rawValue).takeUnretainedValue()),
+              rect.origin.x.isFinite,
+              rect.origin.y.isFinite,
+              rect.width.isFinite,
+              rect.height.isFinite
+        else {
+            return nil
+        }
+        return rect
+    }
 }
 
 struct WindowSwitcherWindowRecordSnapshot: Sendable {
@@ -146,12 +286,13 @@ final class WindowSwitcherWindowRecords {
     private var windowRecordRefreshGeneration: UInt64 = 0
     private var windowRecordRefreshInFlightCount = 0
     private var timeoutTask: Task<Void, Never>?
-    private var waiters: [UUID: CheckedContinuation<WindowSwitcherWindowRecordSnapshot, Never>] = [:]
+    private var waiters: [UInt64: CheckedContinuation<WindowSwitcherWindowRecordSnapshot, Never>] = [:]
+    private var nextWaiterID: UInt64 = 0
 
     init(windowRecordRefreshTimeout: TimeInterval = 0.75,
          windowRecordProvider: @escaping @Sendable () -> [WindowSwitcherWindowRecord]? = {
              guard let info = CGWindowListCopyWindowInfo(
-                 [.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+                 [.optionAll, .excludeDesktopElements], kCGNullWindowID) else { return nil }
              return WindowSwitcherSpaceMembership.classify(records: WindowSwitcherWindowRecord.parse(info))
          }) {
         self.windowRecordRefreshTimeout = windowRecordRefreshTimeout.isFinite ? max(0, windowRecordRefreshTimeout) : 0.75
@@ -178,19 +319,22 @@ final class WindowSwitcherWindowRecords {
     }
 
     func isCurrentFallback(_ entry: WindowSwitcherAppEntry, requireSameOwner: Bool = false) async -> Bool {
+        guard let windowNumber = entry.windowNumber, entry.bounds.width > 0, entry.bounds.height > 0 else {
+            return false
+        }
         let snapshot = await freshWindowRecordSnapshot()
         guard !Task.isCancelled, snapshot.isFresh,
-              let record = currentWindowRecord(for: entry, in: snapshot.records) else { return false }
+              let record = currentWindowRecord(for: entry, windowNumber: windowNumber, in: snapshot.records)
+        else { return false }
         return !requireSameOwner || record.processIdentifier == entry.owningProcessIdentifier
     }
 
     private func currentWindowRecord(
         for entry: WindowSwitcherAppEntry,
+        windowNumber: CGWindowID,
         in records: [WindowSwitcherWindowRecord]
     ) -> WindowSwitcherWindowRecord? {
-        guard let windowNumber = entry.windowNumber,
-              entry.bounds.width > 0, entry.bounds.height > 0,
-              let record = records.first(where: {
+        guard let record = records.first(where: {
                   $0.windowNumber == windowNumber
                       && ($0.processIdentifier == entry.processIdentifier
                           || $0.processIdentifier == entry.owningProcessIdentifier)
@@ -277,7 +421,8 @@ final class WindowSwitcherWindowRecords {
         guard windowRecordRefreshTask != nil else {
             return WindowSwitcherWindowRecordSnapshot(records: windowRecords, isFresh: false)
         }
-        let id = UUID()
+        nextWaiterID &+= 1
+        let id = nextWaiterID
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled else {
@@ -308,8 +453,9 @@ final class WindowSwitcherWindowRecords {
     }
 
     private func finishWaiters(isFresh: Bool, startedAt: ContinuousClock.Instant? = nil) {
+        guard !waiters.isEmpty else { return }
         let pending = waiters
-        waiters.removeAll()
+        waiters.removeAll(keepingCapacity: true)
         let snapshot = WindowSwitcherWindowRecordSnapshot(records: windowRecords, isFresh: isFresh, startedAt: startedAt)
         for continuation in pending.values { continuation.resume(returning: snapshot) }
     }
@@ -341,9 +487,12 @@ enum WindowSwitcherSpaceMembership {
     static func isOnActiveSpace(_ window: CGWindowID) -> Bool? {
         guard let (connection, copySpaces) = functions, let copyDisplays else { return nil }
         let client = connection()
-        guard let spaces = copySpaces(client, 7, [NSNumber(value: window)] as CFArray)?.takeRetainedValue() as? [NSNumber],
+        let windowList = NSArray(object: NSNumber(value: window)) as CFArray
+        guard let spacesArray = copySpaces(client, 7, windowList)?.takeRetainedValue(),
+              let memberships = extractSpaceIDs(from: spacesArray),
+              !memberships.isEmpty,
               let displays = copyDisplays(client)?.takeRetainedValue() as? [[String: Any]] else { return nil }
-        return intersectsActiveSpaces(spaces.map(\.uint64Value), displays: displays)
+        return intersectsActiveSpaces(memberships, displays: displays)
     }
 
     static func intersectsActiveSpaces(_ memberships: [UInt64], displays: [[String: Any]]) -> Bool? {
@@ -351,9 +500,9 @@ enum WindowSwitcherSpaceMembership {
         var unknown = false
         for display in displays {
             guard let current = display["Current Space"] as? [String: Any],
-                  let id = (current["ManagedSpaceID"] ?? current["id64"]) as? NSNumber,
-                  id.uint64Value > 0 else { unknown = true; continue }
-            if memberships.contains(id.uint64Value) { return true }
+                  let id = positiveSpaceID(from: current["ManagedSpaceID"] ?? current["id64"])
+            else { unknown = true; continue }
+            if memberships.contains(id) { return true }
         }
         return unknown ? nil : false
     }
@@ -364,9 +513,60 @@ enum WindowSwitcherSpaceMembership {
         var isOnFullscreenSpace: Bool? = nil
     }
 
+    private enum SpaceIDSet {
+        case empty
+        case single(UInt64)
+        case pair(UInt64, UInt64)
+        case many(Set<UInt64>)
+
+        var isEmpty: Bool {
+            if case .empty = self { return true }
+            return false
+        }
+
+        mutating func insert(_ id: UInt64) {
+            switch self {
+            case .empty:
+                self = .single(id)
+            case .single(let first):
+                if first != id {
+                    self = .pair(first, id)
+                }
+            case .pair(let first, let second):
+                if first != id, second != id {
+                    var set = Set<UInt64>(minimumCapacity: 4)
+                    set.insert(first)
+                    set.insert(second)
+                    set.insert(id)
+                    self = .many(set)
+                }
+            case .many(var set):
+                self = .empty
+                set.insert(id)
+                self = .many(set)
+            }
+        }
+
+        func intersects(_ memberships: [UInt64]) -> Bool {
+            switch self {
+            case .empty:
+                return false
+            case .single(let target):
+                for id in memberships where id == target { return true }
+                return false
+            case .pair(let first, let second):
+                for id in memberships where id == first || id == second { return true }
+                return false
+            case .many(let set):
+                for id in memberships where set.contains(id) { return true }
+                return false
+            }
+        }
+    }
+
     private struct Topology {
-        var activeIDs = Set<UInt64>()
-        var fullscreenIDs = Set<UInt64>()
+        var activeIDs: SpaceIDSet = .empty
+        var fullscreenIDs: SpaceIDSet = .empty
         var hasUnknownActiveSpace = false
 
         init(displays: [[String: Any]]?) {
@@ -374,26 +574,37 @@ enum WindowSwitcherSpaceMembership {
                 hasUnknownActiveSpace = true
                 return
             }
-            fullscreenIDs = fullscreenSpaceIDs(in: displays)
             for display in displays {
-                guard let current = display["Current Space"] as? [String: Any],
-                      let id = (current["ManagedSpaceID"] ?? current["id64"]) as? NSNumber,
-                      id.uint64Value > 0 else { hasUnknownActiveSpace = true; continue }
-                activeIDs.insert(id.uint64Value)
+                WindowSwitcherSpaceMembership.forEachFullscreenSpaceID(in: display) {
+                    fullscreenIDs.insert($0)
+                }
+                if let current = display["Current Space"] as? [String: Any],
+                   let id = WindowSwitcherSpaceMembership.positiveSpaceID(from: current["ManagedSpaceID"] ?? current["id64"]) {
+                    activeIDs.insert(id)
+                } else {
+                    hasUnknownActiveSpace = true
+                }
             }
         }
 
         func classify(_ memberships: [UInt64]?) -> Classification {
             guard let memberships else { return Classification() }
-            var result = Classification(hasSpace: !memberships.isEmpty)
-            if !memberships.isEmpty {
-                result.isOnActiveSpace = !activeIDs.isDisjoint(with: memberships)
-                    ? true : (hasUnknownActiveSpace ? nil : false)
+            if memberships.isEmpty {
+                return Classification(
+                    hasSpace: false,
+                    isOnActiveSpace: nil,
+                    isOnFullscreenSpace: fullscreenIDs.isEmpty ? nil : false
+                )
             }
-            if !fullscreenIDs.isEmpty {
-                result.isOnFullscreenSpace = !fullscreenIDs.isDisjoint(with: memberships)
-            }
-            return result
+            let isOnActiveSpace: Bool? = activeIDs.intersects(memberships)
+                ? true : (hasUnknownActiveSpace ? nil : false)
+            let isOnFullscreenSpace: Bool? = fullscreenIDs.isEmpty
+                ? nil : fullscreenIDs.intersects(memberships)
+            return Classification(
+                hasSpace: true,
+                isOnActiveSpace: isOnActiveSpace,
+                isOnFullscreenSpace: isOnFullscreenSpace
+            )
         }
     }
 
@@ -403,10 +614,10 @@ enum WindowSwitcherSpaceMembership {
     }
 
     static func memberships(_ window: CGWindowID) -> [UInt64]? {
-        guard let (connection, copySpaces) = functions,
-              let spaces = copySpaces(connection(), 7, [NSNumber(value: window)] as CFArray)?.takeRetainedValue() as? [NSNumber]
-        else { return nil }
-        return spaces.map(\.uint64Value)
+        guard let (connection, copySpaces) = functions else { return nil }
+        let windowList = NSArray(object: NSNumber(value: window)) as CFArray
+        guard let spacesArray = copySpaces(connection(), 7, windowList)?.takeRetainedValue() else { return nil }
+        return extractSpaceIDs(from: spacesArray)
     }
 
     static func classify(_ window: CGWindowID) -> Classification {
@@ -420,29 +631,55 @@ enum WindowSwitcherSpaceMembership {
                          loadMemberships: (CGWindowID) -> [UInt64]? = { memberships($0) }) -> [WindowSwitcherWindowRecord] {
         guard !records.isEmpty else { return [] }
         let topology = Topology(displays: loadDisplays())
-        return records.map { record in
-            var record = record
-            let classification = topology.classify(loadMemberships(record.windowNumber))
-            record.hasSpace = classification.hasSpace ?? record.hasSpace
-            record.isOnActiveSpace = classification.isOnActiveSpace
-            record.isOnFullscreenSpace = classification.isOnFullscreenSpace
-            return record
+        var classified = records
+        for index in classified.indices {
+            let classification = topology.classify(loadMemberships(classified[index].windowNumber))
+            if let hasSpace = classification.hasSpace {
+                classified[index].hasSpace = hasSpace
+            }
+            classified[index].isOnActiveSpace = classification.isOnActiveSpace
+            classified[index].isOnFullscreenSpace = classification.isOnFullscreenSpace
         }
+        return classified
     }
 
     static func fullscreenSpaceIDs(in displays: [[String: Any]]) -> Set<UInt64> {
         var ids = Set<UInt64>()
         for display in displays {
-            for space in display["Spaces"] as? [[String: Any]] ?? [] {
-                guard (space["type"] as? NSNumber)?.intValue == 4,
-                      let id = (space["id64"] as? NSNumber)?.uint64Value, id > 0 else { continue }
-                ids.insert(id)
-            }
+            forEachFullscreenSpaceID(in: display) { ids.insert($0) }
         }
         return ids
     }
 
     static func hasSpace(_ window: CGWindowID) -> Bool? {
         memberships(window).map { !$0.isEmpty }
+    }
+
+    private static func forEachFullscreenSpaceID(in display: [String: Any], _ body: (UInt64) -> Void) {
+        guard let spaces = display["Spaces"] as? [[String: Any]] else { return }
+        for space in spaces {
+            guard (space["type"] as? NSNumber)?.intValue == 4,
+                  let id = positiveSpaceID(from: space["id64"]) else { continue }
+            body(id)
+        }
+    }
+
+    private static func positiveSpaceID(from value: Any?) -> UInt64? {
+        guard let id = (value as? NSNumber)?.uint64Value, id > 0 else { return nil }
+        return id
+    }
+
+    private static func extractSpaceIDs(from array: CFArray) -> [UInt64]? {
+        let count = CFArrayGetCount(array)
+        guard count > 0 else { return [] }
+        var result: [UInt64] = []
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            guard let raw = CFArrayGetValueAtIndex(array, index) else { return nil }
+            let ref = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+            guard let number = ref as? NSNumber else { return nil }
+            result.append(number.uint64Value)
+        }
+        return result
     }
 }
