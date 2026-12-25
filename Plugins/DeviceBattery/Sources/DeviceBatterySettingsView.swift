@@ -63,11 +63,16 @@ struct DeviceBatterySettingsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(PluginSettingsTheme.Spacing.cardContent)
+        .pluginSettingsSearchAnchor(
+            pluginID: DeviceBatteryPlugin.pluginID,
+            entryID: DeviceBatterySettingsSearchEntryID.layout
+        )
     }
 
     private var sourceSection: some View {
         VStack(spacing: 0) {
             sourceToggle(
+                entryID: DeviceBatterySettingsSearchEntryID.sourceInternal,
                 title: localization.string("settings.source.internal.title", defaultValue: "Mac 内置电池"),
                 description: localization.string(
                     "settings.source.internal.description",
@@ -78,6 +83,7 @@ struct DeviceBatterySettingsView: View {
                 action: store.setShowInternalBattery
             )
             sourceToggle(
+                entryID: DeviceBatterySettingsSearchEntryID.sourceAppleMobile,
                 title: localization.string(
                     "settings.source.appleMobile.title",
                     defaultValue: "iPhone、iPad 与 Apple Watch"
@@ -90,6 +96,7 @@ struct DeviceBatterySettingsView: View {
                 action: store.setShowAppleMobileDevices
             )
             sourceToggle(
+                entryID: DeviceBatterySettingsSearchEntryID.sourceBluetooth,
                 title: localization.string("settings.source.bluetooth.title", defaultValue: "蓝牙与 Apple 外设"),
                 description: localization.string(
                     "settings.source.bluetooth.description",
@@ -99,6 +106,7 @@ struct DeviceBatterySettingsView: View {
                 action: store.setShowBluetoothDevices
             )
             sourceToggle(
+                entryID: DeviceBatterySettingsSearchEntryID.sourceVendorHID,
                 title: localization.string("settings.source.vendorHID.title", defaultValue: "厂商 HID 鼠标"),
                 description: localization.string(
                     "settings.source.vendorHID.description",
@@ -140,6 +148,10 @@ struct DeviceBatterySettingsView: View {
             }
             .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
             .padding(.vertical, PluginSettingsTheme.Spacing.interactiveRowVertical)
+            .pluginSettingsSearchAnchor(
+                pluginID: DeviceBatteryPlugin.pluginID,
+                entryID: DeviceBatterySettingsSearchEntryID.lowBatteryNotification
+            )
 
             if store.lowBatteryNotificationEnabled {
                 Divider()
@@ -205,9 +217,14 @@ struct DeviceBatterySettingsView: View {
         }
         .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
         .padding(.vertical, PluginSettingsTheme.Spacing.interactiveRowVertical)
+        .pluginSettingsSearchAnchor(
+            pluginID: DeviceBatteryPlugin.pluginID,
+            entryID: DeviceBatterySettingsSearchEntryID.lowBatteryThreshold
+        )
     }
 
     private func sourceToggle(
+        entryID: String,
         title: String,
         description: String,
         isOn: Bool,
@@ -245,6 +262,7 @@ struct DeviceBatterySettingsView: View {
             }
             .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
             .padding(.vertical, PluginSettingsTheme.Spacing.interactiveRowVertical)
+            .pluginSettingsSearchAnchor(pluginID: DeviceBatteryPlugin.pluginID, entryID: entryID)
         }
     }
 

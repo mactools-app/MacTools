@@ -1034,6 +1034,38 @@ actor DeviceBatterySampler: DeviceBatterySampling {
         )
     }
 
+    private final class LockedLogWindowDateFormatter: @unchecked Sendable {
+        private let lock = NSLock()
+        private let formatter: DateFormatter
+        private var lastTimeZone: TimeZone?
+
+        init() {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            self.formatter = formatter
+        }
+
+        func string(from date: Date) -> String {
+            let defaultTimeZone = NSTimeZone.default
+            let timeZone = defaultTimeZone == .autoupdatingCurrent
+                ? NSTimeZone.system
+                : defaultTimeZone
+            lock.lock()
+            defer { lock.unlock() }
+            if lastTimeZone != timeZone {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = timeZone
+                formatter.calendar = calendar
+                formatter.timeZone = timeZone
+                lastTimeZone = timeZone
+            }
+            return formatter.string(from: date)
+        }
+    }
+
+    private static let logWindowDateFormatter = LockedLogWindowDateFormatter()
+
     static func logWindowArguments(
         startDate: Date?,
         fallbackLookback: String,
@@ -1047,11 +1079,7 @@ actor DeviceBatterySampler: DeviceBatterySampling {
             startDate,
             referenceDate.addingTimeInterval(-10 * 60)
         )
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return ["--start", formatter.string(from: cappedStartDate)]
+        return ["--start", logWindowDateFormatter.string(from: cappedStartDate)]
     }
 
     private static func batteryCenterLogItems(
