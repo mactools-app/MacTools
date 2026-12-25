@@ -110,4 +110,100 @@ final class DisplayVolumePluginTests: XCTestCase {
         XCTAssertEqual(controller.cancelOutstandingWritesCount, 1)
     }
 
+    func testSettingsPageEnrichesShortcutTargetRowWithoutDuplicateCustomSearchEntries() throws {
+        let controller = MockDisplayVolumeController()
+        let storage = DisplayVolumeMemoryStorage()
+        let plugin = DisplayVolumePlugin(
+            controller: controller,
+            shortcutPreferences: DisplayVolumeShortcutPreferences(storage: storage)
+        )
+
+        XCTAssertFalse(plugin as Any is any PluginSettingsSearchProviding)
+        XCTAssertFalse(plugin as Any is any PluginActionShortcutSettingsProviding)
+        XCTAssertEqual(
+            plugin.shortcutDefinitions.map(\.actionID),
+            ["display-volume.decrease", "display-volume.increase"]
+        )
+        XCTAssertTrue(
+            plugin.shortcutDefinitions.allSatisfy { $0.settingsGroupID == "display-volume.shortcuts" }
+        )
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        try PluginSettingsValidator.validate(page)
+        guard case let .form(sections) = page.body else {
+            return XCTFail("Expected a declarative form settings page")
+        }
+        XCTAssertEqual(sections.map(\.id), ["shortcut-target"])
+        guard case let .rows(rows) = sections[0].content, let row = rows.first else {
+            return XCTFail("Expected shortcut-target row")
+        }
+        XCTAssertEqual(row.id, "shortcut-target")
+        XCTAssertEqual(row.systemImage, "cursorarrow.motionlines")
+        XCTAssertEqual(row.keywords, ["屏幕", "选择音量快捷键控制的显示器范围。"])
+    }
+
+    func testBeginActionCancelsRemainingDisplaysMidFlightInAllDisplaysMode() async throws {
+        let controller = CancellingDisplayVolumeController(
+            displays: [
+                makeVolumeDisplay(id: 7, name: "Primary", volume: 0.50),
+                makeVolumeDisplay(id: 8, name: "Secondary", volume: 0.30)
+            ]
+        )
+        let storage = DisplayVolumeMemoryStorage()
+        let plugin = DisplayVolumePlugin(
+            controller: controller,
+            shortcutPreferences: DisplayVolumeShortcutPreferences(storage: storage),
+            mouseDisplayIDProvider: { 7 }
+        )
+
+        plugin.handleSettingsAction(
+            .setSelection(controlID: "shortcut-target", optionID: "allDisplays")
+        )
+        let invocation = ActionInvocation(
+            reference: ActionReference(
+                key: ActionKey(providerID: "display-volume", actionID: "display-volume.increase")
+            ),
+            source: .test,
+            mode: .background
+        )
+        let handle = try plugin.beginAction(invocation)
+        controller.onWrite = { displayID in
+            if displayID == 7 {
+                handle.cancel()
+            }
+        }
+
+        let result = await handle.result()
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertEqual(controller.writtenDisplayIDs, [7])
+    }
+
+}
+
+@MainActor
+private final class CancellingDisplayVolumeController: DisplayVolumeControlling {
+    var onStateChange: (() -> Void)?
+    var onWrite: ((CGDirectDisplayID) -> Void)?
+    private var snapshotValue: DisplayVolumeSnapshot
+    private(set) var writtenDisplayIDs: [CGDirectDisplayID] = []
+
+    init(displays: [DisplayVolumeDisplay]) {
+        self.snapshotValue = DisplayVolumeSnapshot(displays: displays, errorMessage: nil)
+    }
+
+    func refresh() {}
+    func snapshot() -> DisplayVolumeSnapshot { snapshotValue }
+    func setVolume(_ value: Double, for displayID: CGDirectDisplayID, phase: PluginPanelAction.SliderPhase) {}
+
+    func setVolumeAndWait(
+        _ value: Double,
+        for displayID: CGDirectDisplayID
+    ) async -> DisplayVolumeWriteResult {
+        writtenDisplayIDs.append(displayID)
+        onWrite?(displayID)
+        await Task.yield()
+        return .succeeded
+    }
+
+    func cancelOutstandingWrites() {}
 }
