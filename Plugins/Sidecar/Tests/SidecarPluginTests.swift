@@ -364,6 +364,79 @@ final class SidecarPluginTests: XCTestCase {
         XCTAssertEqual(unsupported.rowState.errorMessage, "此系统无法加载 SidecarCore")
     }
 
+    func testSettingsSearchEntriesHidePerDeviceControlsWhenNoDisplayedDevicesExist() throws {
+        let service = FakeSidecarService()
+        let store = SidecarPreferencesStore(storage: InMemoryPluginStorage())
+        store.reconcile(with: [SidecarDevice(id: "offline-default", name: "Offline iPad")])
+        let plugin = makePlugin(service: service, preferences: store)
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        XCTAssertNoThrow(
+            try PluginSettingsValidator.validate(page, availableShortcutGroupIDs: [])
+        )
+        let entries = plugin.settingsSearchEntries
+        XCTAssertEqual(entries.map(\.id), [SidecarSettingsSearchEntryID.devices])
+        XCTAssertEqual(entries.first?.title, "Sidecar 设备")
+        XCTAssertFalse(entries.first?.keywords.contains("Offline iPad") ?? true)
+        XCTAssertTrue(entries.first?.keywords.contains("未发现 Sidecar 设备") ?? false)
+    }
+
+    func testSettingsSearchEntriesIncludePerDeviceControlsForLiveAndCustomizedOfflineDevices() throws {
+        let service = FakeSidecarService(devices: [
+            SidecarDevice(id: "ipad-live", name: "Studio iPad", connectionState: .disconnected)
+        ])
+        let store = SidecarPreferencesStore(storage: InMemoryPluginStorage())
+        let plugin = makePlugin(service: service, preferences: store)
+
+        let livePage = try XCTUnwrap(plugin.settingsPage)
+        XCTAssertNoThrow(
+            try PluginSettingsValidator.validate(livePage, availableShortcutGroupIDs: [])
+        )
+        let liveEntries = plugin.settingsSearchEntries
+        XCTAssertEqual(
+            liveEntries.map(\.id),
+            [
+                SidecarSettingsSearchEntryID.devices,
+                SidecarSettingsSearchEntryID.connectionPolicy,
+            ]
+        )
+        XCTAssertTrue(liveEntries.allSatisfy { $0.keywords.contains("Studio iPad") })
+        let policyEntry = try XCTUnwrap(
+            liveEntries.first(where: { $0.id == SidecarSettingsSearchEntryID.connectionPolicy })
+        )
+        XCTAssertEqual(policyEntry.title, "连接策略")
+        XCTAssertTrue(policyEntry.keywords.contains("快捷键操作"))
+
+        let deviceShortcutGroupTitles = Set(
+            plugin.shortcutDefinitions
+                .filter { $0.settingsGroupID == "devices" }
+                .compactMap(\.settingsGroupTitle)
+        )
+        XCTAssertTrue(deviceShortcutGroupTitles.isDisjoint(with: Set(liveEntries.map(\.title))))
+
+        service.updateDevices([])
+        plugin.refresh()
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.map(\.id),
+            [SidecarSettingsSearchEntryID.devices]
+        )
+        let emptyPage = try XCTUnwrap(plugin.settingsPage)
+        XCTAssertNoThrow(
+            try PluginSettingsValidator.validate(emptyPage, availableShortcutGroupIDs: [])
+        )
+
+        XCTAssertTrue(store.updateTransport(.wiredOnly, for: "ipad-live"))
+        let offlineCustomizedEntries = plugin.settingsSearchEntries
+        XCTAssertEqual(
+            offlineCustomizedEntries.map(\.id),
+            [
+                SidecarSettingsSearchEntryID.devices,
+                SidecarSettingsSearchEntryID.connectionPolicy,
+            ]
+        )
+        XCTAssertTrue(offlineCustomizedEntries.allSatisfy { $0.keywords.contains("Studio iPad") })
+    }
+
     private func expandedDetail(for plugin: SidecarPlugin) -> PluginPanelDetail? {
         plugin.handleAction(.setDisclosureExpanded(true))
         return plugin.rowState.detail

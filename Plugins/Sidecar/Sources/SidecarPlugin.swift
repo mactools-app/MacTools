@@ -27,6 +27,11 @@ private enum ControlID {
     static let disconnectPrefix = "sidecar-disconnect."
 }
 
+enum SidecarSettingsSearchEntryID {
+    static let devices = "device-settings"
+    static let connectionPolicy = "connection-policy"
+}
+
 private enum SidecarShortcutID {
     static let devicePrefix = "device."
     static let connectFirstAvailable = "connect-first-available"
@@ -71,7 +76,7 @@ private struct SidecarSwitchRequest {
 }
 
 @MainActor
-final class SidecarPlugin: MacToolsPlugin, PluginPortablePreferencesProviding, PluginPortablePreferencesRestorationReporting, PluginPersistentPreferencesChangeSignaling, PluginShortcutBindingChangeHandling, PluginActionProviding, PluginLegacyActionShortcutProviding, PluginPortablePreferencesActionReferencesProviding, PluginActionReferenceBackupProviding {
+final class SidecarPlugin: MacToolsPlugin, PluginSettingsSearchProviding, PluginPortablePreferencesProviding, PluginPortablePreferencesRestorationReporting, PluginPersistentPreferencesChangeSignaling, PluginShortcutBindingChangeHandling, PluginActionProviding, PluginLegacyActionShortcutProviding, PluginPortablePreferencesActionReferencesProviding, PluginActionReferenceBackupProviding {
     var panelItems: [PluginPanelItem] {
         return [
             .row(id: "control", initialPlacement: .featurePanel,
@@ -265,7 +270,10 @@ final class SidecarPlugin: MacToolsPlugin, PluginPortablePreferencesProviding, P
                     ),
                     defaultBinding: preference.shortcut,
                     groupID: "devices",
-                    groupTitle: localization.string("settings.devices.title", defaultValue: "Sidecar 设备")
+                    groupTitle: localization.string(
+                        "settings.group.shortcutAutomation",
+                        defaultValue: "快捷键自动化"
+                    )
                 )
             }
 
@@ -441,16 +449,132 @@ final class SidecarPlugin: MacToolsPlugin, PluginPortablePreferencesProviding, P
         }
     }
 
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        let displayedDevices = preferences.displayedDevices(liveDevices: devices)
+        let deviceNames = displayedDevices.map(\.name)
+
+        var deviceSectionKeywords = [
+            localization.string(
+                "settings.priority.description",
+                defaultValue: "拖动可用显示器，设置“连接第一个可用显示器”使用的优先级。"
+            ),
+            localization.string(
+                "panel.wired.warning",
+                defaultValue: "请求仅通过有线连接，不请求 Wi-Fi 回退"
+            ),
+            localization.string(
+                "settings.refresh",
+                defaultValue: "刷新"
+            ),
+            localization.string(
+                "settings.connectFirstAvailable.title",
+                defaultValue: "连接第一个可用显示器"
+            ),
+        ]
+        if displayedDevices.isEmpty {
+            deviceSectionKeywords.append(
+                localization.string(
+                    "settings.devices.empty.title",
+                    defaultValue: "未发现 Sidecar 设备"
+                )
+            )
+        } else {
+            deviceSectionKeywords.append(contentsOf: deviceNames)
+        }
+
+        var entries = [
+            PluginSettingsSearchEntry(
+                id: SidecarSettingsSearchEntryID.devices,
+                title: localization.string(
+                    "settings.devices.title",
+                    defaultValue: "Sidecar 设备"
+                ),
+                description: localization.string(
+                    "settings.devices.description",
+                    defaultValue: "设备离线时仍会保留它的设置和快捷键。"
+                ),
+                keywords: deviceSectionKeywords,
+                systemImage: "display.2"
+            )
+        ]
+
+        guard !displayedDevices.isEmpty else {
+            return entries
+        }
+
+        entries.append(
+            PluginSettingsSearchEntry(
+                id: SidecarSettingsSearchEntryID.connectionPolicy,
+                title: localization.string(
+                    "settings.group.connectionPolicy",
+                    defaultValue: "连接策略"
+                ),
+                description: localization.string(
+                    "settings.transport.help",
+                    defaultValue: "连接时使用的传输方式"
+                ),
+                keywords: [
+                    localization.string(
+                        "settings.column.connection",
+                        defaultValue: "连接方式"
+                    ),
+                    localization.string(
+                        "settings.transport.automatic",
+                        defaultValue: "自动"
+                    ),
+                    localization.string(
+                        "settings.transport.wiredOnly",
+                        defaultValue: "仅有线"
+                    ),
+                    localization.string(
+                        "panel.action.wiredConnect",
+                        defaultValue: "仅通过有线连接"
+                    ),
+                    localization.string(
+                        "settings.column.shortcutAction",
+                        defaultValue: "快捷键操作"
+                    ),
+                    localization.string(
+                        "settings.shortcutAction.help",
+                        defaultValue: "此设备快捷键执行的操作"
+                    ),
+                    localization.string(
+                        "settings.column.shortcut",
+                        defaultValue: "快捷键"
+                    ),
+                    localization.string(
+                        "settings.column.action",
+                        defaultValue: "操作"
+                    ),
+                    localization.string(
+                        "settings.shortcutAction.toggle",
+                        defaultValue: "切换"
+                    ),
+                    localization.string(
+                        "panel.action.connect",
+                        defaultValue: "连接"
+                    ),
+                    localization.string(
+                        "panel.action.disconnect",
+                        defaultValue: "断开连接"
+                    ),
+                ] + deviceNames,
+                systemImage: "cable.connector"
+            )
+        )
+
+        return entries
+    }
+
     var settingsPage: PluginSettingsPage? {
         .form(
             description: metadata.defaultDescription,
             sections: [
                 PluginSettingsSection(
-                    id: "device-settings",
+                    id: SidecarSettingsSearchEntryID.devices,
                     title: localization.string("settings.devices.title", defaultValue: "Sidecar 设备"),
                     systemImage: "display.2",
-                    presentation: .edgeToEdge,
-                    embeddedShortcutGroupIDs: ["devices"]
+                    presentation: .edgeToEdge
                 ) { [weak self] context in
                     if let self {
                         SidecarSettingsView(
