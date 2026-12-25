@@ -106,6 +106,7 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     private var pollTimer: Timer?
     private var currentTrack: TrackInfo?
     private var currentLyrics: LyricsDocument = .empty
+    private var currentLineIndex: Int?
     private var currentLine: String = ""
     private var lyricsFetchTask: Task<Void, Never>?
     private var lyricsRetryTask: Task<Void, Never>?
@@ -282,6 +283,7 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
             floatingWindow.hideLyrics()
             currentTrack = nil
             currentLyrics = .empty
+            currentLineIndex = nil
             currentLine = ""
             errorMessage = nil
         }
@@ -437,6 +439,7 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
             floatingWindow.hideLyrics()
             currentTrack = nil
             currentLyrics = .empty
+            currentLineIndex = nil
             currentLine = ""
             errorMessage = nil
         }
@@ -557,6 +560,7 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
             cancelLyricsWork()
             currentTrack = nil
             currentLyrics = .empty
+            currentLineIndex = nil
             currentLine = ""
             floatingWindow.hideLyrics()
         }
@@ -569,6 +573,7 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
             if currentTrack != nil || !currentLyrics.lines.isEmpty || errorMessage != nil {
                 currentTrack = nil
                 currentLyrics = .empty
+                currentLineIndex = nil
                 currentLine = ""
                 errorMessage = nil
                 floatingWindow.hideLyrics()
@@ -586,12 +591,13 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
 
         if identityChanged {
             // Track changed: fetch new lyrics.
+            currentLineIndex = nil
             currentLine = ""
             currentLyrics = .empty
             fetchLyrics(for: track)
         } else if positionChanged {
             // Same track: update the displayed line.
-            updateDisplayedLine(position: track.position)
+            updateCurrentLine(position: track.position)
         }
 
         applyWindowVisibility()
@@ -624,15 +630,10 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     /// displayed state actually changed, so repeated polls do not churn the host.
     private func applyFetchedLyrics(_ lyrics: LyricsDocument, for track: TrackInfo) {
         currentLyrics = lyrics
+        currentLineIndex = nil
         currentLine = ""
-        if let line = lyrics.line(at: track.position) {
-            currentLine = line.text
-            if let translation = line.translation, !translation.isEmpty {
-                currentLine = "\(line.text)\n\(translation)"
-            }
-        }
+        updateCurrentLine(position: track.position)
         applyWindowVisibility()
-        updateDisplayedLine(position: track.position)
         notifyIfChanged()
     }
 
@@ -701,25 +702,21 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
         onStateChange?()
     }
 
-    private func updateDisplayedLine(position: TimeInterval) {
-        guard let track = currentTrack else { return }
+    private func updateCurrentLine(position: TimeInterval) {
         guard !currentLyrics.lines.isEmpty else {
+            currentLineIndex = nil
             currentLine = ""
-            floatingWindow.hideLyrics()
             return
         }
-        if let line = currentLyrics.line(at: position) {
-            currentLine = line.text
+        let nextIndex = currentLyrics.lineIndex(at: position, hint: currentLineIndex)
+        currentLineIndex = nextIndex
+        if let nextIndex {
+            let line = currentLyrics.lines[nextIndex]
             if let translation = line.translation, !translation.isEmpty {
                 currentLine = "\(line.text)\n\(translation)"
+            } else {
+                currentLine = line.text
             }
-        }
-        if track.state == .playing {
-            floatingWindow.update(
-                track: track,
-                lyrics: currentLyrics,
-                position: position
-            )
         }
     }
 

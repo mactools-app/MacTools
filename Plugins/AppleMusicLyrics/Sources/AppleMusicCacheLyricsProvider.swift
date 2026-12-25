@@ -170,9 +170,13 @@ final class AppleMusicCacheLyricsProvider: @unchecked Sendable {
     }
 
     private func cacheFileURL(named name: String) -> URL? {
-        let allowed = CharacterSet(charactersIn: "0123456789abcdefABCDEF-")
-        guard name.count == 36,
-              name.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+        guard name.utf8.count == 36,
+              name.utf8.allSatisfy({ byte in
+                  (byte >= 0x30 && byte <= 0x39)
+                      || (byte >= 0x41 && byte <= 0x46)
+                      || (byte >= 0x61 && byte <= 0x66)
+                      || byte == 0x2D
+              }) else {
             return nil
         }
         let url = cacheDirectory.appendingPathComponent(name, isDirectory: false)
@@ -218,7 +222,12 @@ final class AppleMusicCacheLyricsProvider: @unchecked Sendable {
         _ primaryLines: [LyricLine],
         with alternatives: [LocalizedTTMLAlternative]
     ) -> [LyricLine] {
-        var translations: [Int: String] = [:]
+        guard !alternatives.isEmpty else {
+            return primaryLines
+        }
+
+        var translations = [String?](repeating: nil, count: primaryLines.count)
+        var hasTranslation = false
 
         for alternative in alternatives {
             guard let parsed = try? AppleTTMLParser.parse(alternative.ttml) else { continue }
@@ -229,18 +238,23 @@ final class AppleMusicCacheLyricsProvider: @unchecked Sendable {
                    abs(primaryLines[alternativeIndex].time - alternativeLine.time) <= 1 {
                     index = alternativeIndex
                 } else {
-                    index = primaryLines.indices.min {
-                        abs(primaryLines[$0].time - alternativeLine.time)
-                            < abs(primaryLines[$1].time - alternativeLine.time)
-                    }
+                    index = LyricsDocument.nearestLineIndex(
+                        in: primaryLines,
+                        to: alternativeLine.time
+                    )
                 }
                 guard let index,
                       abs(primaryLines[index].time - alternativeLine.time) <= 1,
                       primaryLines[index].text != alternativeLine.text else { continue }
                 if translations[index] == nil {
                     translations[index] = alternativeLine.text
+                    hasTranslation = true
                 }
             }
+        }
+
+        guard hasTranslation else {
+            return primaryLines
         }
 
         return primaryLines.enumerated().map { index, line in
@@ -482,6 +496,7 @@ private enum TTMLLanguageDetector {
             guard !foundRoot else { return }
             foundRoot = true
             language = attributeDict["xml:lang"] ?? attributeDict["lang"]
+            parser.abortParsing()
         }
     }
 }

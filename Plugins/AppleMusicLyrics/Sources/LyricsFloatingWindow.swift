@@ -94,6 +94,7 @@ final class LyricsFloatingWindow: NSPanel {
     private var lyrics: LyricsDocument = .empty
     private var track: TrackInfo?
     private var lastPosition: TimeInterval = 0
+    private var lastLineIndex: Int?
     private var isDragging = false
     private var lastDragScreenPoint: NSPoint?
     private var dragView: DragHandlingView?
@@ -302,7 +303,11 @@ final class LyricsFloatingWindow: NSPanel {
         trackLabel.stringValue = track.title
         artistLabel.stringValue = track.artist
 
-        if let line = lyrics.line(at: position) {
+        let activeIndex = lyrics.lineIndex(at: position, hint: lastLineIndex)
+        lastLineIndex = activeIndex
+
+        if let activeIndex {
+            let line = lyrics.lines[activeIndex]
             let rendered = KaraokeRenderer.attributed(
                 line: line,
                 position: position,
@@ -312,10 +317,6 @@ final class LyricsFloatingWindow: NSPanel {
                 karaokeEnabled: lyricsAppearance.karaokeEnabled
             )
             if let translation = line.translation, !translation.isEmpty {
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.alignment = .center
-                paragraph.lineBreakMode = .byWordWrapping
-                paragraph.lineSpacing = 2
                 let translated = NSAttributedString(
                     string: "\n" + translation,
                     attributes: [
@@ -326,7 +327,7 @@ final class LyricsFloatingWindow: NSPanel {
                         .foregroundColor: lyricsAppearance.textColor.upcomingColor(
                             opacity: lyricsAppearance.textOpacity * 0.8
                         ),
-                        .paragraphStyle: paragraph
+                        .paragraphStyle: KaraokeRenderer.makeCenteredParagraphStyle()
                     ]
                 )
                 let mutable = NSMutableAttributedString(attributedString: rendered)
@@ -340,9 +341,9 @@ final class LyricsFloatingWindow: NSPanel {
         }
 
         if lyricsAppearance.showsNextLine,
-           let index = lyrics.lineIndex(at: position),
-           index + 1 < lyrics.lines.count {
-            let next = lyrics.lines[index + 1]
+           let activeIndex,
+           activeIndex + 1 < lyrics.lines.count {
+            let next = lyrics.lines[activeIndex + 1]
             nextLineLabel.stringValue = next.text
             nextLineLabel.isHidden = false
         } else {
@@ -421,6 +422,14 @@ final class LyricsFloatingWindow: NSPanel {
 /// While a word is being sung, its characters transition progressively so the
 /// current position is clearly visible.
 enum KaraokeRenderer {
+    static func makeCenteredParagraphStyle() -> NSParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineSpacing = 2
+        return paragraph
+    }
+
     static func attributed(
         line: LyricLine,
         position: TimeInterval,
@@ -429,15 +438,11 @@ enum KaraokeRenderer {
         upcomingColor: NSColor,
         karaokeEnabled: Bool = true
     ) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        paragraph.lineBreakMode = .byWordWrapping
-        paragraph.lineSpacing = 2
-
-        let base: [NSAttributedString.Key: Any] = [
+        let paragraph = makeCenteredParagraphStyle()
+        let sungAttrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .paragraphStyle: paragraph
+            .paragraphStyle: paragraph,
+            .foregroundColor: sungColor
         ]
 
         // When karaoke highlighting is disabled, the whole line uses the sung
@@ -445,11 +450,14 @@ enum KaraokeRenderer {
         // per-word timings in Apple Music's TTML are approximate, so this lets
         // users opt out of the progressive coloring when it does not line up.
         guard karaokeEnabled else {
-            var attrs = base
-            attrs[.foregroundColor] = sungColor
-            result.append(NSAttributedString(string: line.text, attributes: attrs))
-            return result
+            return NSAttributedString(string: line.text, attributes: sungAttrs)
         }
+
+        let upcomingAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .paragraphStyle: paragraph,
+            .foregroundColor: upcomingColor
+        ]
 
         // No per-word timings: fall back to whole-line coloring. If the line
         // has an end time, paint a left-to-right gradient based on playback
@@ -459,126 +467,214 @@ enum KaraokeRenderer {
             if let end, end > line.time {
                 let progress = min(1, max(0, (position - line.time) / (end - line.time)))
                 if progress <= 0 {
-                    var attrs = base
-                    attrs[.foregroundColor] = upcomingColor
-                    result.append(NSAttributedString(string: line.text, attributes: attrs))
+                    return NSAttributedString(string: line.text, attributes: upcomingAttrs)
                 } else if progress >= 1 {
-                    var attrs = base
-                    attrs[.foregroundColor] = sungColor
-                    result.append(NSAttributedString(string: line.text, attributes: attrs))
+                    return NSAttributedString(string: line.text, attributes: sungAttrs)
                 } else {
-                    appendGradient(
+                    return gradientAttributed(
                         line.text,
                         progress: progress,
-                        into: result,
-                        base: base,
                         sungColor: sungColor,
-                        upcomingColor: upcomingColor
+                        sungAttrs: sungAttrs,
+                        upcomingAttrs: upcomingAttrs
                     )
                 }
             } else {
-                var attrs = base
-                attrs[.foregroundColor] = position >= line.time ? sungColor : upcomingColor
-                result.append(NSAttributedString(string: line.text, attributes: attrs))
+                return NSAttributedString(
+                    string: line.text,
+                    attributes: position >= line.time ? sungAttrs : upcomingAttrs
+                )
             }
-            return result
         }
 
+        if line.hasMonotonicNonOverlappingWords,
+           !position.isNaN,
+           wordsMatchText(line.words, text: line.text) {
+            return monotonicWordsAttributed(
+                line: line,
+                position: position,
+                sungColor: sungColor,
+                sungAttrs: sungAttrs,
+                upcomingAttrs: upcomingAttrs
+            )
+        }
+
+        let result = NSMutableAttributedString()
         for word in line.words {
             appendWord(
                 word,
                 position: position,
                 into: result,
-                base: base,
-                sungColor: sungColor,
-                upcomingColor: upcomingColor
+                sungAttrs: sungAttrs,
+                upcomingAttrs: upcomingAttrs
             )
         }
         return result
+    }
+
+    private static func wordsMatchText(_ words: [LyricWord], text: String) -> Bool {
+        var totalUTF8 = 0
+        for word in words {
+            totalUTF8 += word.text.utf8.count
+        }
+        let textUTF8 = text.utf8
+        guard totalUTF8 == textUTF8.count else { return false }
+        var cursor = textUTF8.startIndex
+        for word in words {
+            let wordUTF8 = word.text.utf8
+            let end = textUTF8.index(cursor, offsetBy: wordUTF8.count)
+            if !textUTF8[cursor..<end].elementsEqual(wordUTF8) {
+                return false
+            }
+            cursor = end
+        }
+        return true
+    }
+
+    private static func monotonicWordsAttributed(
+        line: LyricLine,
+        position: TimeInterval,
+        sungColor: NSColor,
+        sungAttrs: [NSAttributedString.Key: Any],
+        upcomingAttrs: [NSAttributedString.Key: Any]
+    ) -> NSAttributedString {
+        let words = line.words
+        let fullText = line.text
+        let firstUnsung = line.firstUnsungWordIndex(at: position)
+
+        if firstUnsung == words.count {
+            return NSAttributedString(string: fullText, attributes: sungAttrs)
+        }
+        if firstUnsung == 0 && position < words[0].start {
+            return NSAttributedString(string: fullText, attributes: upcomingAttrs)
+        }
+
+        let totalUTF16 = fullText.utf16.count
+        var sungUTF16: Int
+        if firstUnsung <= words.count / 2 {
+            sungUTF16 = 0
+            for index in 0..<firstUnsung {
+                sungUTF16 += words[index].text.utf16.count
+            }
+        } else {
+            var remainingUTF16 = 0
+            for index in firstUnsung..<words.count {
+                remainingUTF16 += words[index].text.utf16.count
+            }
+            sungUTF16 = totalUTF16 - remainingUTF16
+        }
+
+        let activeWord = words[firstUnsung]
+        if position >= activeWord.start, !activeWord.text.isEmpty {
+            sungUTF16 += midWordSungUTF16Length(word: activeWord, position: position)
+        }
+
+        if sungUTF16 <= 0 {
+            return NSAttributedString(string: fullText, attributes: upcomingAttrs)
+        }
+        if sungUTF16 >= totalUTF16 {
+            return NSAttributedString(string: fullText, attributes: sungAttrs)
+        }
+
+        let result = NSMutableAttributedString(string: fullText, attributes: upcomingAttrs)
+        result.addAttribute(
+            .foregroundColor,
+            value: sungColor,
+            range: NSRange(location: 0, length: sungUTF16)
+        )
+        return result
+    }
+
+    private static func midWordSungUTF16Length(
+        word: LyricWord,
+        position: TimeInterval
+    ) -> Int {
+        let text = word.text
+        let duration = max(0.04, word.end - word.start)
+        let progress = min(1, max(0, (position - word.start) / duration))
+        let clusterCount = text.count
+        guard clusterCount > 1 else {
+            return text.utf16.count
+        }
+        let sungCount = min(clusterCount, max(1, Int(ceil(progress * Double(clusterCount)))))
+        if sungCount >= clusterCount {
+            return text.utf16.count
+        }
+        let splitIndex = text.index(text.startIndex, offsetBy: sungCount)
+        return text[..<splitIndex].utf16.count
     }
 
     private static func appendWord(
         _ word: LyricWord,
         position: TimeInterval,
         into result: NSMutableAttributedString,
-        base: [NSAttributedString.Key: Any],
-        sungColor: NSColor,
-        upcomingColor: NSColor
+        sungAttrs: [NSAttributedString.Key: Any],
+        upcomingAttrs: [NSAttributedString.Key: Any]
     ) {
         let text = word.text
         guard !text.isEmpty else { return }
 
         if position >= word.end {
-            var attrs = base
-            attrs[.foregroundColor] = sungColor
-            result.append(NSAttributedString(string: text, attributes: attrs))
+            result.append(NSAttributedString(string: text, attributes: sungAttrs))
             return
         }
 
         if position < word.start {
-            var attrs = base
-            attrs[.foregroundColor] = upcomingColor
-            result.append(NSAttributedString(string: text, attributes: attrs))
+            result.append(NSAttributedString(string: text, attributes: upcomingAttrs))
             return
         }
 
         // Mid-word: paint a progressive fraction of grapheme clusters.
         let duration = max(0.04, word.end - word.start)
         let progress = min(1, max(0, (position - word.start) / duration))
-        let clusters = Array(text)
-        guard clusters.count > 1 else {
-            var attrs = base
-            attrs[.foregroundColor] = sungColor
-            result.append(NSAttributedString(string: text, attributes: attrs))
+        let clusterCount = text.count
+        guard clusterCount > 1 else {
+            result.append(NSAttributedString(string: text, attributes: sungAttrs))
             return
         }
 
-        let sungCount = min(clusters.count, max(1, Int(ceil(progress * Double(clusters.count)))))
-        let sungPart = String(clusters.prefix(sungCount))
-        let restPart = String(clusters.suffix(clusters.count - sungCount))
-
-        var sungAttrs = base
-        sungAttrs[.foregroundColor] = sungColor
-        result.append(NSAttributedString(string: sungPart, attributes: sungAttrs))
-
-        if !restPart.isEmpty {
-            var restAttrs = base
-            restAttrs[.foregroundColor] = upcomingColor
-            result.append(NSAttributedString(string: restPart, attributes: restAttrs))
+        let sungCount = min(clusterCount, max(1, Int(ceil(progress * Double(clusterCount)))))
+        if sungCount >= clusterCount {
+            result.append(NSAttributedString(string: text, attributes: sungAttrs))
+            return
         }
+
+        let splitIndex = text.index(text.startIndex, offsetBy: sungCount)
+        result.append(NSAttributedString(string: String(text[..<splitIndex]), attributes: sungAttrs))
+        result.append(NSAttributedString(string: String(text[splitIndex...]), attributes: upcomingAttrs))
     }
 
     /// Paints a whole line with a left-to-right gradient when no per-word
     /// timings are available but the line has a start and end time.
-    private static func appendGradient(
+    private static func gradientAttributed(
         _ text: String,
         progress: Double,
-        into result: NSMutableAttributedString,
-        base: [NSAttributedString.Key: Any],
         sungColor: NSColor,
-        upcomingColor: NSColor
-    ) {
-        let clusters = Array(text)
-        guard clusters.count > 1 else {
-            var attrs = base
-            attrs[.foregroundColor] = progress >= 0.5 ? sungColor : upcomingColor
-            result.append(NSAttributedString(string: text, attributes: attrs))
-            return
+        sungAttrs: [NSAttributedString.Key: Any],
+        upcomingAttrs: [NSAttributedString.Key: Any]
+    ) -> NSAttributedString {
+        let clusterCount = text.count
+        guard clusterCount > 1 else {
+            return NSAttributedString(
+                string: text,
+                attributes: progress >= 0.5 ? sungAttrs : upcomingAttrs
+            )
         }
 
-        let sungCount = min(clusters.count, max(1, Int(ceil(progress * Double(clusters.count)))))
-        let sungPart = String(clusters.prefix(sungCount))
-        let restPart = String(clusters.suffix(clusters.count - sungCount))
-
-        var sungAttrs = base
-        sungAttrs[.foregroundColor] = sungColor
-        result.append(NSAttributedString(string: sungPart, attributes: sungAttrs))
-
-        if !restPart.isEmpty {
-            var restAttrs = base
-            restAttrs[.foregroundColor] = upcomingColor
-            result.append(NSAttributedString(string: restPart, attributes: restAttrs))
+        let sungCount = min(clusterCount, max(1, Int(ceil(progress * Double(clusterCount)))))
+        if sungCount >= clusterCount {
+            return NSAttributedString(string: text, attributes: sungAttrs)
         }
+
+        let splitIndex = text.index(text.startIndex, offsetBy: sungCount)
+        let sungUTF16 = text[..<splitIndex].utf16.count
+        let result = NSMutableAttributedString(string: text, attributes: upcomingAttrs)
+        result.addAttribute(
+            .foregroundColor,
+            value: sungColor,
+            range: NSRange(location: 0, length: sungUTF16)
+        )
+        return result
     }
 }
 
