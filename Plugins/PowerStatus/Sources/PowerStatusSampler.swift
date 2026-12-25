@@ -28,8 +28,10 @@ enum PowerStatusSampler {
 
         // Battery health. On Apple Silicon the compensated capacity that System
         // Settings reports lives on the pack node rather than the battery node.
+        let batteryData = extractDict(from: props, key: "BatteryData")
         let capacitySnapshot = readBatteryCapacitySnapshot(
             from: props,
+            batteryData: batteryData,
             packProps: getIOServiceProperties(className: "AppleSmartBatteryPack")
         )
         let batteryHealthPercent = capacitySnapshot.healthPercent
@@ -47,7 +49,6 @@ enum PowerStatusSampler {
         let chargingCurrent = chargerData.flatMap { extractInt(from: $0, key: "ChargingCurrent") }
 
         // Time estimates
-        let batteryData = extractDict(from: props, key: "BatteryData")
         let avgTimeToEmpty = batteryData.flatMap { extractInt(from: $0, key: "AvgTimeToEmpty") }
             ?? extractInt(from: props, key: "AvgTimeToEmpty")
         let avgTimeToFull = batteryData.flatMap { extractInt(from: $0, key: "AvgTimeToFull") }
@@ -416,7 +417,18 @@ enum PowerStatusSampler {
         from props: [String: Any],
         packProps: [String: Any]? = nil
     ) -> BatteryCapacitySnapshot {
-        let batteryData = extractDict(from: props, key: "BatteryData")
+        readBatteryCapacitySnapshot(
+            from: props,
+            batteryData: extractDict(from: props, key: "BatteryData"),
+            packProps: packProps
+        )
+    }
+
+    private static func readBatteryCapacitySnapshot(
+        from props: [String: Any],
+        batteryData: [String: Any]?,
+        packProps: [String: Any]?
+    ) -> BatteryCapacitySnapshot {
         let packBatteryData = packProps.flatMap { extractDict(from: $0, key: "BatteryData") }
 
         // Depending on the machine and macOS version these fields appear either
@@ -434,8 +446,6 @@ enum PowerStatusSampler {
         let designCapacity = capacityValue("DesignCapacity")
         let compensatedCapacity = capacityValue("FccComp1")
         let rawMaxCapacity = capacityValue("AppleRawMaxCapacity")
-        let fullChargeCapacity = capacityValue("FullChargeCapacity")
-        let nominalChargeCapacity = capacityValue("NominalChargeCapacity")
 
         // Temperature is in centidegrees
         let temperature = capacityValue("Temperature")
@@ -445,8 +455,8 @@ enum PowerStatusSampler {
         // The remaining keys are raw milliamp fallbacks for machines without it.
         let displayedCapacity = compensatedCapacity
             ?? rawMaxCapacity
-            ?? fullChargeCapacity
-            ?? nominalChargeCapacity
+            ?? capacityValue("FullChargeCapacity")
+            ?? capacityValue("NominalChargeCapacity")
 
         // Rounded up, not truncated or rounded to nearest: System Settings shows
         // 89% for 88.49%, where both of those report 88%. Capped because a fresh
