@@ -1480,7 +1480,7 @@ enum ClipboardRetentionPolicy {
                         protectedPayloadBytes = sum
                     }
                 } else if !isShortcutRetained {
-                    if let cutoff, !(item.lastActivityAt >= cutoff) {
+                    if let cutoff, !(item.lastActivityAt.timeIntervalSinceReferenceDate >= cutoff.timeIntervalSinceReferenceDate) {
                         fastPathViable = false
                     } else {
                         recentCount += 1
@@ -1597,7 +1597,7 @@ enum ClipboardRetentionPolicy {
                 selectedHistoryCount += 1
                 return
             }
-            if let cutoff, !(item.lastActivityAt >= cutoff) {
+            if let cutoff, !(item.lastActivityAt.timeIntervalSinceReferenceDate >= cutoff.timeIntervalSinceReferenceDate) {
                 return
             }
             if retainedRecentCount < availableRecentCount {
