@@ -15,7 +15,7 @@ public final class SiriPluginFactory: NSObject, MacToolsPluginBundleFactory {
 }
 
 @MainActor
-final class SiriPlugin: MacToolsPlugin, PluginActionProviding, PluginActionInputProviding, PluginActionInputPresentationRequesting, PluginActionExposureProviding, PluginActionPermissionProviding {
+final class SiriPlugin: MacToolsPlugin, PluginActionProviding, PluginActionInputProviding, PluginActionInputPresentationRequesting, PluginActionExposureProviding, PluginActionPermissionProviding, PluginSettingsSearchProviding {
     var panelItems: [PluginPanelItem] {
         return [
             .row(id: "control", initialPlacement: .featurePanel,
@@ -27,6 +27,8 @@ final class SiriPlugin: MacToolsPlugin, PluginActionProviding, PluginActionInput
     private enum ID {
         static let permission = "accessibility"
         static let ask = ActionKey(providerID: "siri", actionID: "ask-new-conversation")
+        static let askShortcut = "ask-siri"
+        static let statusSection = "status"
     }
     var metadata: PluginMetadata {
         PluginMetadata(id: "siri", title: "Siri", iconName: "sparkles", iconTint: .purple,
@@ -92,6 +94,43 @@ final class SiriPlugin: MacToolsPlugin, PluginActionProviding, PluginActionInput
     func permissionRequirementIDs(for actionKey: ActionKey) -> [String] { [ID.permission] }
     func exposurePolicy(for reference: ActionReference, on surface: ActionExposureSurface) -> ActionExposurePolicy { .excluded }
 
+    var shortcutDefinitions: [PluginShortcutDefinition] {
+        [
+            PluginShortcutDefinition(
+                id: ID.askShortcut,
+                title: text("询问 Siri — 新对话"),
+                description: metadata.defaultDescription,
+                actionID: ID.askShortcut,
+                scope: .global,
+                defaultBinding: nil,
+                isRequired: false,
+                settingsControlSystemImage: "sparkles"
+            ),
+        ]
+    }
+
+    func handleShortcutAction(id: String) {
+        guard id == ID.askShortcut, !controller.isBusy else { return }
+        requestActionInput?(ID.ask)
+    }
+
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        [
+            PluginSettingsSearchEntry(
+                id: ID.statusSection,
+                title: text("询问 Siri"),
+                description: text("在命令面板输入触发短语和消息，按 Return 发送。"),
+                keywords: [
+                    text("Siri"),
+                    text("询问 Siri — 新对话"),
+                    text("开始新的 Siri 对话"),
+                    "ask siri",
+                ],
+                systemImage: "sparkles"
+            ),
+        ]
+    }
+
     var actionDefinitions: [ActionDefinition] {
         [.init(key: ID.ask, title: text("询问 Siri — 新对话"), description: metadata.defaultDescription,
                keywords: ["Siri", "ask siri"], systemImage: "sparkles",
@@ -138,7 +177,7 @@ final class SiriPlugin: MacToolsPlugin, PluginActionProviding, PluginActionInput
     }
     var settingsPage: PluginSettingsPage? {
         .form(description: metadata.defaultDescription, sections: [
-            PluginSettingsSection(id: "status", title: text("Siri"), systemImage: "sparkles") { [self] _ in
+            PluginSettingsSection(id: ID.statusSection, title: text("Siri"), systemImage: "sparkles") { [self] _ in
                 VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
                     Text(status).font(PluginSettingsTheme.Typography.rowTitle)
                     Text(text("在命令面板输入触发短语和消息，按 Return 发送。"))
@@ -148,6 +187,7 @@ final class SiriPlugin: MacToolsPlugin, PluginActionProviding, PluginActionInput
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .pluginSettingsSearchAnchor(pluginID: metadata.id, entryID: ID.statusSection)
             },
         ])
     }

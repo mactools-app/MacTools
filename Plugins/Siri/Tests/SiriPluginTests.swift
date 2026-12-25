@@ -49,6 +49,63 @@ final class SiriPluginTests: XCTestCase {
         XCTAssertEqual(plugin.actionDefinitions[0].externalInvocationPolicy, .unavailable)
         XCTAssertEqual(plugin.permissionRequirementIDs(for: plugin.actionDefinitions[0].key), ["accessibility"])
     }
+
+    func testGlobalShortcutOpensComposerWhenIdleAndIgnoresUnknownOrBusyState() async throws {
+        let client = SiriPanelTestClient()
+        let plugin = SiriPlugin(client: client)
+        let shortcut = try XCTUnwrap(plugin.shortcutDefinitions.first)
+        XCTAssertEqual(plugin.shortcutDefinitions.count, 1)
+        XCTAssertEqual(shortcut.id, "ask-siri")
+        XCTAssertEqual(shortcut.actionID, "ask-siri")
+        XCTAssertEqual(shortcut.scope, .global)
+        XCTAssertNil(shortcut.defaultBinding)
+        XCTAssertFalse(shortcut.isRequired)
+        XCTAssertFalse(shortcut.title.isEmpty)
+        XCTAssertFalse(shortcut.description.isEmpty)
+
+        var requests: [ActionKey] = []
+        plugin.requestActionInput = { requests.append($0) }
+
+        plugin.handleShortcutAction(id: "unknown")
+        XCTAssertTrue(requests.isEmpty)
+
+        plugin.handleShortcutAction(id: shortcut.actionID)
+        XCTAssertEqual(requests, [plugin.actionDefinitions[0].key])
+        let callsAfterShortcut = await client.calls
+        XCTAssertTrue(callsAfterShortcut.isEmpty, "Triggering the shortcut must open the composer without launching Siri")
+
+        let handle = try XCTUnwrap(plugin.controller.start("test message"))
+        plugin.handleShortcutAction(id: shortcut.actionID)
+        XCTAssertEqual(requests.count, 1, "Triggering the shortcut while busy must not open another composer")
+        XCTAssertTrue(plugin.controller.isBusy, "Triggering the shortcut while busy must not cancel an active send")
+
+        plugin.controller.cancel()
+        _ = await handle.result()
+        plugin.handleShortcutAction(id: shortcut.actionID)
+        XCTAssertEqual(requests.count, 2)
+    }
+
+    func testSettingsSearchIndexesCustomStatusSectionAndPageValidates() throws {
+        let plugin = SiriPlugin()
+        let page = try XCTUnwrap(plugin.settingsPage)
+        XCTAssertNoThrow(try PluginSettingsValidator.validate(page))
+
+        guard case let .form(sections) = page.body else {
+            return XCTFail("Expected Siri settings page to use form layout")
+        }
+        XCTAssertEqual(sections.map(\.id), ["status"])
+        guard case .custom = sections[0].content else {
+            return XCTFail("Expected Siri status section to use custom content")
+        }
+
+        let entry = try XCTUnwrap(plugin.settingsSearchEntries.first)
+        XCTAssertEqual(plugin.settingsSearchEntries.count, 1)
+        XCTAssertEqual(entry.id, "status")
+        XCTAssertFalse(entry.title.isEmpty)
+        XCTAssertFalse(entry.description.isEmpty)
+        XCTAssertTrue(entry.keywords.contains("ask siri"))
+        XCTAssertEqual(entry.systemImage, "sparkles")
+    }
 }
 
 private actor SiriPanelTestClient: SiriClient {
