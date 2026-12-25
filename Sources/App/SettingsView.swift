@@ -140,6 +140,8 @@ struct SettingsView: View {
                 maxWidth: .infinity,
                 maxHeight: .infinity
             )
+            // Keep scrolling rows within the detail pane's layout bounds.
+            .clipped()
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 StarterPackProgressBanner(controller: pluginHost.starterPacks, navigation: navigationCoordinator)
             }
