@@ -18,7 +18,8 @@ private struct MirrorProvider: PluginProvider {
 
 @MainActor
 final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginActionPermissionProviding,
-    PluginActionShortcutSettingsProviding, PluginSettingsPresenting, DisplayTopologyRefreshing, AccessibilityPermissionRefreshing {
+    PluginActionShortcutSettingsProviding, PluginSettingsPresenting, PluginSettingsSearchProviding,
+    DisplayTopologyRefreshing, AccessibilityPermissionRefreshing {
     private enum ID {
         static let plugin = "menu-bar-mirror"
         static let toggle = "toggle-panel"
@@ -57,6 +58,10 @@ final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginAc
 
     private var toggleTitle: String { localization.string("toggle", defaultValue: "显示或隐藏菜单栏镜像") }
     private var openTitle: String { localization.string("open", defaultValue: "打开") }
+    private var shortcutsTitle: String { localization.string("shortcuts", defaultValue: "快捷键") }
+    private var searchKeywords: [String] {
+        [metadata.title, "Menu Bar Mirror", "menu bar", "status icons", "菜单栏镜像"]
+    }
     private var actionKey: ActionKey { ActionKey(providerID: ID.plugin, actionID: ID.toggle) }
 
     private var missingPermission: String? {
@@ -90,10 +95,27 @@ final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginAc
     var settingsPage: PluginSettingsPage? {
         .form(description: metadata.defaultDescription, sections: [
             PluginSettingsSection(id: "panel", rows: [
-                PluginSettingsRow(id: ID.toggle, title: toggleTitle, systemImage: metadata.iconName,
-                                  control: .action(title: openTitle, role: .normal))
+                PluginSettingsRow(
+                    id: ID.toggle,
+                    title: toggleTitle,
+                    systemImage: metadata.iconName,
+                    keywords: searchKeywords + [metadata.defaultDescription, openTitle, "floating panel"],
+                    control: .action(title: openTitle, role: .normal)
+                )
             ])
         ])
+    }
+
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        [
+            PluginSettingsSearchEntry(
+                id: PluginActionShortcutSettingsConfiguration.settingsSearchEntryID,
+                title: shortcutsTitle,
+                description: toggleTitle,
+                keywords: searchKeywords + ["shortcut", "hotkey"],
+                systemImage: actionShortcutSettingsConfiguration.systemImage
+            ),
+        ]
     }
 
     func handleSettingsAction(_ action: PluginSettingsAction) {
@@ -102,13 +124,13 @@ final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginAc
 
     var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
         PluginActionShortcutSettingsConfiguration(
-            title: localization.string("shortcuts", defaultValue: "快捷键"), actionIDs: [ID.toggle]
+            title: shortcutsTitle, actionIDs: [ID.toggle]
         )
     }
 
     var actionDefinitions: [ActionDefinition] {
         [ActionDefinition(key: actionKey, title: toggleTitle, description: metadata.defaultDescription,
-                          keywords: [metadata.title, "Menu Bar Mirror", "menu bar", "status icons", "菜单栏镜像"],
+                          keywords: searchKeywords,
                           systemImage: metadata.iconName, externalInvocationPolicy: .unavailable,
                           capabilities: [.foregroundInteractive, .opensInterface])]
     }
