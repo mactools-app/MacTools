@@ -190,17 +190,23 @@ private struct CalendarAgendaEventRow: View {
 enum CalendarAgendaPresentation {
     static func rangeText(dates: [Date]) -> String {
         guard let first = dates.first, let last = dates.last else { return "" }
-        let formatter = DateIntervalFormatter()
-        formatter.locale = PluginRuntimeLocalization.locale
-        formatter.dateTemplate = "MMMd"
-        return first == last ? shortDate(first) : formatter.string(from: first, to: last)
+        if first == last {
+            return shortDate(first)
+        }
+        return CalendarDateFormatterCache.shared.intervalString(
+            from: first,
+            to: last,
+            template: "MMMd",
+            locale: PluginRuntimeLocalization.locale
+        )
     }
 
     static func shortDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = PluginRuntimeLocalization.locale
-        formatter.setLocalizedDateFormatFromTemplate("MMMd")
-        return formatter.string(from: date)
+        CalendarDateFormatterCache.shared.string(
+            from: date,
+            template: "MMMd",
+            locale: PluginRuntimeLocalization.locale
+        )
     }
 
     static func dayTitle(_ date: Date, today: Date, localization: PluginLocalization) -> String {
@@ -210,10 +216,11 @@ enum CalendarAgendaPresentation {
         case 1: return localization.string("agenda.tomorrow", defaultValue: "明天")
         case -1: return localization.string("agenda.yesterday", defaultValue: "昨天")
         default:
-            let formatter = DateFormatter()
-            formatter.locale = PluginRuntimeLocalization.locale
-            formatter.setLocalizedDateFormatFromTemplate("EEEE")
-            return formatter.string(from: date)
+            return CalendarDateFormatterCache.shared.string(
+                from: date,
+                template: "EEEE",
+                locale: PluginRuntimeLocalization.locale
+            )
         }
     }
 }

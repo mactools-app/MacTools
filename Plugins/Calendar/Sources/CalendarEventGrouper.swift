@@ -9,6 +9,7 @@ enum CalendarEventGrouper {
         localization: PluginLocalization = PluginLocalization(bundle: .main)
     ) -> [Date: [CalendarEventSummary]] {
         let dayStarts = visibleDates.map { calendar.startOfDay(for: $0) }
+        let locale = PluginRuntimeLocalization.locale
         var grouped = Dictionary(uniqueKeysWithValues: dayStarts.map { ($0, [CalendarEventSummary]()) })
 
         for event in events {
@@ -18,7 +19,8 @@ enum CalendarEventGrouper {
                         for: event,
                         dayStart: dayStart,
                         calendar: calendar,
-                        localization: localization
+                        localization: localization,
+                        locale: locale
                     )
                 )
             }
@@ -56,7 +58,8 @@ enum CalendarEventGrouper {
         for event: CalendarEventInput,
         dayStart: Date,
         calendar: Calendar,
-        localization: PluginLocalization
+        localization: PluginLocalization,
+        locale: Locale
     ) -> CalendarEventSummary {
         CalendarEventSummary(
             id: "\(event.id)-\(CalendarComponentCalendars.dayID(for: dayStart, calendar: calendar))",
@@ -66,7 +69,7 @@ enum CalendarEventGrouper {
                     defaultValue: event.kind == .reminder ? "未命名提醒事项" : "未命名日程"
                 )
                 : event.title,
-            timeText: timeText(for: event, dayStart: dayStart, calendar: calendar, localization: localization),
+            timeText: timeText(for: event, dayStart: dayStart, calendar: calendar, localization: localization, locale: locale),
             startDate: event.startDate,
             endDate: normalizedEndDate(for: event, calendar: calendar),
             isAllDay: event.isAllDay,
@@ -89,7 +92,8 @@ enum CalendarEventGrouper {
         for event: CalendarEventInput,
         dayStart: Date,
         calendar: Calendar,
-        localization: PluginLocalization
+        localization: PluginLocalization,
+        locale: Locale
     ) -> String {
         guard !event.isAllDay else {
             return localization.string("event.allDay", defaultValue: "全天")
@@ -99,7 +103,7 @@ enum CalendarEventGrouper {
         // equals its start also represents a single point in time. Show the
         // start time alone in both cases instead of a synthetic one-minute range.
         if event.kind == .reminder || event.endDate <= event.startDate {
-            return formatTime(event.startDate)
+            return formatTime(event.startDate, locale: locale)
         }
 
         let endDate = normalizedEndDate(for: event, calendar: calendar)
@@ -108,17 +112,18 @@ enum CalendarEventGrouper {
         let visibleEnd = min(endDate, nextDayStart)
 
         if visibleStart >= visibleEnd {
-            return formatTime(event.startDate)
+            return formatTime(event.startDate, locale: locale)
         }
 
-        return "\(formatTime(visibleStart))–\(formatTime(visibleEnd))"
+        return "\(formatTime(visibleStart, locale: locale))–\(formatTime(visibleEnd, locale: locale))"
     }
 
-    private static func formatTime(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = PluginRuntimeLocalization.locale
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+    private static func formatTime(_ date: Date, locale: Locale) -> String {
+        CalendarDateFormatterCache.shared.string(
+            from: date,
+            dateStyle: .none,
+            timeStyle: .short,
+            locale: locale
+        )
     }
 }

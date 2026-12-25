@@ -294,12 +294,13 @@ struct CalendarMonthModelBuilder {
     }
 
     private func monthTitle(for date: Date, calendar: Calendar) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = displayLocale
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.setLocalizedDateFormatFromTemplate("yMMMM")
-        return formatter.string(from: date)
+        CalendarDateFormatterCache.shared.string(
+            from: date,
+            template: "yMMMM",
+            locale: displayLocale,
+            calendar: calendar,
+            timeZone: calendar.timeZone
+        )
     }
 
     private func lunarMonthName(_ month: Int) -> String {

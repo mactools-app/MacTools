@@ -349,30 +349,32 @@ final class CalendarEventService: CalendarEventServicing {
     }
 
     static func openingScript(for date: Date) -> String {
-        openingScript(for: date, dateFormatter: appleScriptDateFormatter())
+        let calendar = CalendarComponentCalendars.gregorian()
+        let dateText = CalendarDateFormatterCache.shared.string(
+            from: date,
+            dateStyle: .full,
+            timeStyle: .none,
+            locale: .autoupdatingCurrent,
+            calendar: calendar,
+            timeZone: calendar.timeZone
+        )
+        return openingScript(forDateText: dateText)
     }
 
     static func openingScript(for date: Date, dateFormatter: DateFormatter) -> String {
-        let dateText = appleScriptEscapedString(dateFormatter.string(from: date))
+        openingScript(forDateText: dateFormatter.string(from: date))
+    }
+
+    private static func openingScript(forDateText dateText: String) -> String {
+        let escapedDateText = appleScriptEscapedString(dateText)
 
         return """
         tell application "Calendar"
           activate
           switch view to day view
-          view calendar at date "\(dateText)"
+          view calendar at date "\(escapedDateText)"
         end tell
         """
-    }
-
-    private static func appleScriptDateFormatter() -> DateFormatter {
-        let calendar = CalendarComponentCalendars.gregorian()
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = .autoupdatingCurrent
-        formatter.timeZone = calendar.timeZone
-        formatter.dateStyle = .full
-        formatter.timeStyle = .none
-        return formatter
     }
 
     private static func appleScriptEscapedString(_ value: String) -> String {

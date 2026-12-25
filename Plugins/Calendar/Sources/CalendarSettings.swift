@@ -26,13 +26,9 @@ enum CalendarWeekStartDay: String, CaseIterable, Identifiable, Sendable {
     }
 
     func displayName(locale: Locale = PluginRuntimeLocalization.locale) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = locale
+        let symbols = CalendarDateFormatterCache.shared.weekdaySymbols(locale: locale)
         let index = calendarFirstWeekday - 1
-        return formatter.weekdaySymbols.indices.contains(index)
-            ? formatter.weekdaySymbols[index]
-            : rawValue
+        return symbols.indices.contains(index) ? symbols[index] : rawValue
     }
 }
 
