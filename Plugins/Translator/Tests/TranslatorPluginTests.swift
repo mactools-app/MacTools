@@ -1388,7 +1388,7 @@ final class TranslatorPluginTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(requests[0].url?.absoluteString, "\(endpointB)/chat/completions")
         XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer sk-typed-b")
-        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "api-key"), "sk-typed-b")
+        XCTAssertNil(requests[0].value(forHTTPHeaderField: "api-key"))
         let body = try XCTUnwrap(requests[0].httpBody)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertEqual(json["model"] as? String, "draft-model")
@@ -1674,7 +1674,23 @@ final class TranslatorPluginTests: XCTestCase {
             XCTAssertFalse(message.contains("SECRET_400_MODEL_BODY"))
         }
 
-        // 3. Empty reply (200 with blank content)
+        let structuredCases: [(Int, String, OpenAICompatibleClientError)] = [
+            (429, #"{"error":{"message":"SECRET_429_RATE_LIMIT"}}"#, .rateLimited),
+            (404, #"{"error":{"message":"SECRET_404_MODEL","code":"model_not_found"}}"#, .modelNotFound),
+            (400, #"{"error":{"message":"SECRET_RESPONSES only supported in v1/responses"}}"#, .unsupportedEndpoint),
+        ]
+        for (statusCode, body, expectedError) in structuredCases {
+            await httpClient.enqueueRawResponse(statusCode: statusCode, body: Data(body.utf8))
+            model.testSelectedProfile()
+            await model.waitForServiceTest()
+            let expected = expectedError.errorDescription(localization: model.localization)
+            XCTAssertEqual(model.testStatus, .failed(expected))
+            if case let .failed(message) = model.testStatus {
+                XCTAssertFalse(message.contains("SECRET_"))
+            }
+        }
+
+        // 4. Empty reply (200 with blank content)
         await httpClient.enqueueResponse(statusCode: 200, content: "   ")
         model.testSelectedProfile()
         await model.waitForServiceTest()
@@ -1682,7 +1698,50 @@ final class TranslatorPluginTests: XCTestCase {
         XCTAssertEqual(model.testStatus, .failed(emptyExpected))
 
         let requests = await httpClient.recordedRequests
-        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(requests.count, 6)
+    }
+
+    func testReasoningEffortRoundTripsThroughPortableBackupAndMarksDraftUnsaved() throws {
+        let sourceStorage = TranslatorInMemoryPluginStorage()
+        let sourceSecrets = InMemoryTranslatorSecretStore()
+        let source = makePlugin(storage: sourceStorage, secretStore: sourceSecrets)
+        var profile = makeOpenAIProfile(id: "openai", isEnabled: true)
+        profile.reasoningEffort = .low
+        XCTAssertNil(source.saveConfiguration(
+            profiles: [profile],
+            apiKeys: [profile.id: "sk-src"],
+            languagePair: .init(first: .english, second: .simplifiedChinese)
+        ))
+
+        let model = source.settingsModel
+        XCTAssertFalse(model.hasUnsavedDraftChanges(for: model.profiles[0]))
+        model.updateProfile(id: profile.id, keyPath: \.reasoningEffort, value: .high)
+        XCTAssertTrue(model.hasUnsavedDraftChanges(for: model.profiles[0]))
+        XCTAssertEqual(model.saveStatus, .unsavedChanges)
+        model.updateProfile(id: profile.id, keyPath: \.reasoningEffort, value: .low)
+        XCTAssertFalse(model.hasUnsavedDraftChanges(for: model.profiles[0]))
+
+        let backup = try XCTUnwrap(source.makePortablePreferencesBackup())
+        let destinationStorage = TranslatorInMemoryPluginStorage()
+        let destination = makePlugin(storage: destinationStorage, secretStore: InMemoryTranslatorSecretStore())
+        XCTAssertTrue(destination.restorePortablePreferencesReportingResult(from: backup))
+        XCTAssertEqual(
+            TranslatorProviderProfileStore(storage: destinationStorage).loadProfiles().first?.reasoningEffort,
+            .low
+        )
+
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: backup) as? [String: Any])
+        var profiles = try XCTUnwrap(object["profiles"] as? [[String: Any]])
+        profiles[0].removeValue(forKey: "reasoningEffort")
+        object["profiles"] = profiles
+        let legacyBackup = try JSONSerialization.data(withJSONObject: object)
+        let legacyDestStorage = TranslatorInMemoryPluginStorage()
+        let legacyDest = makePlugin(storage: legacyDestStorage, secretStore: InMemoryTranslatorSecretStore())
+        XCTAssertTrue(legacyDest.restorePortablePreferencesReportingResult(from: legacyBackup))
+        XCTAssertEqual(
+            TranslatorProviderProfileStore(storage: legacyDestStorage).loadProfiles().first?.reasoningEffort,
+            .automatic
+        )
     }
 
     private func makeOpenAIProfile(id: String, isEnabled: Bool) -> TranslatorProviderProfile {

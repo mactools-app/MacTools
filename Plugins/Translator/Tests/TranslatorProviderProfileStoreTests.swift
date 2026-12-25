@@ -69,30 +69,59 @@ final class TranslatorProviderProfileStoreTests: XCTestCase {
         XCTAssertEqual(openAI.name, "OpenAI")
         XCTAssertEqual(openAI.baseURL, "https://api.openai.com")
         XCTAssertEqual(openAI.model, "gpt-6-luna")
+        XCTAssertEqual(openAI.reasoningEffort, .none)
         XCTAssertFalse(openAI.isEnabled)
 
         let deepSeek = store.makeProfile(preset: .deepSeek, existingProfiles: [openAI])
         XCTAssertEqual(deepSeek.name, "DeepSeek")
         XCTAssertEqual(deepSeek.baseURL, "https://api.deepseek.com/chat/completions")
         XCTAssertEqual(deepSeek.model, "deepseek-flash")
+        XCTAssertEqual(deepSeek.reasoningEffort, .none)
         XCTAssertFalse(deepSeek.isEnabled)
 
         let gemini = store.makeProfile(preset: .gemini, existingProfiles: [openAI, deepSeek])
         XCTAssertEqual(gemini.name, "Gemini")
         XCTAssertEqual(gemini.baseURL, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
         XCTAssertEqual(gemini.model, "gemini-helium")
+        XCTAssertEqual(gemini.reasoningEffort, .automatic)
         XCTAssertFalse(gemini.isEnabled)
 
         let custom = store.makeProfile(preset: .custom, existingProfiles: [openAI, deepSeek, gemini])
         XCTAssertEqual(custom.name, "自定义服务")
         XCTAssertEqual(custom.baseURL, "")
         XCTAssertEqual(custom.model, "")
+        XCTAssertEqual(custom.reasoningEffort, .automatic)
         XCTAssertFalse(custom.isEnabled)
 
         let secondOpenAI = store.makeProfile(preset: .openAI, existingProfiles: [openAI])
         XCTAssertEqual(secondOpenAI.name, "OpenAI 2")
         let thirdOpenAI = store.makeProfile(preset: .openAI, existingProfiles: [openAI, secondOpenAI])
         XCTAssertEqual(thirdOpenAI.name, "OpenAI 3")
+    }
+
+    func testLegacyProfileJSONWithoutReasoningEffortDecodesAsAutomatic() {
+        let storage = TranslatorInMemoryPluginStorage()
+        let legacyJSON = Data(
+            """
+            [
+              {
+                "id": "legacy-openai",
+                "name": "OpenAI",
+                "isEnabled": true,
+                "baseURL": "https://api.openai.com",
+                "model": "gpt-4o",
+                "promptTemplate": "{{text}}"
+              }
+            ]
+            """.utf8
+        )
+        storage.set(legacyJSON, forKey: TranslatorConstants.StorageKey.providerProfiles)
+        let store = TranslatorProviderProfileStore(storage: storage)
+
+        let profiles = store.loadProfiles()
+        XCTAssertEqual(profiles.count, 1)
+        XCTAssertEqual(profiles[0].id, "legacy-openai")
+        XCTAssertEqual(profiles[0].reasoningEffort, .automatic)
     }
 
     func testProfileScopedSecretAccountNameIsStable() {

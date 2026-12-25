@@ -42,10 +42,10 @@ final class OpenAICompatibleClientTests: XCTestCase {
         XCTAssertEqual(request.url?.absoluteString, "http://10.0.0.10:8000/gateway/v1/chat/completions")
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
-        XCTAssertEqual(request.timeoutInterval, 30)
+        XCTAssertEqual(request.timeoutInterval, 60)
         XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-key")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "api-key"), "test-key")
+        XCTAssertNil(request.value(forHTTPHeaderField: "api-key"))
 
         let json = try Self.requestJSON(from: request)
         XCTAssertNil(json["temperature"])
@@ -63,42 +63,81 @@ final class OpenAICompatibleClientTests: XCTestCase {
         XCTAssertTrue(prompt.contains("Hello"))
     }
 
-    func testReasoningEffortIsSentOnlyForExactDeepSeekHostAndPresetURLsMatch() async throws {
-        let cases: [(label: String, baseURL: String, model: String, expectedURL: String, expectsReasoningEffort: Bool)] = [
+    func testAzureHostUsesAPIKeyHeaderOnlyAndPreservesQueryParameters() async throws {
+        let recorder = RequestRecorder()
+        let client = OpenAICompatibleClient(
+            httpClient: StubTranslatorHTTPClient(
+                recorder: recorder,
+                result: .success((
+                    Self.responsePayload(content: "你好"),
+                    Self.httpResponse(statusCode: 200)
+                ))
+            )
+        )
+        let configuration = OpenAICompatibleConfiguration(
+            baseURL: "https://my-resource.openai.azure.com/openai/deployments/gpt-4o?api-version=2024-10-21",
+            model: "gpt-4o"
+        )
+
+        let result = try await client.translate(
+            text: "Hello",
+            languageSelection: TranslatorLanguageSelection(source: .english, target: .simplifiedChinese),
+            configuration: configuration,
+            apiKey: "azure-key"
+        )
+
+        XCTAssertEqual(result.text, "你好")
+        let recordedRequests = await recorder.requests
+        let request = try XCTUnwrap(recordedRequests.first)
+        XCTAssertEqual(
+            request.url?.absoluteString,
+            "https://my-resource.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21"
+        )
+        XCTAssertEqual(request.value(forHTTPHeaderField: "api-key"), "azure-key")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testReasoningEffortFollowsConfigurationAcrossHostsAndPresets() async throws {
+        let cases: [(label: String, baseURL: String, model: String, effort: TranslatorReasoningEffort, expectedURL: String, expectedRequestValue: String?)] = [
             (
-                "OpenAI preset",
+                "OpenAI preset default",
                 TranslatorServicePreset.openAI.baseURL,
                 TranslatorServicePreset.openAI.model,
+                TranslatorServicePreset.openAI.reasoningEffort,
                 "https://api.openai.com/v1/chat/completions",
-                false
+                "none"
             ),
             (
-                "DeepSeek preset",
+                "DeepSeek preset default",
                 TranslatorServicePreset.deepSeek.baseURL,
                 TranslatorServicePreset.deepSeek.model,
+                TranslatorServicePreset.deepSeek.reasoningEffort,
                 "https://api.deepseek.com/chat/completions",
-                true
+                "none"
             ),
             (
-                "DeepSeek uppercase host",
-                "https://API.DEEPSEEK.COM/chat/completions",
-                "deepseek-flash",
-                "https://API.DEEPSEEK.COM/chat/completions",
-                true
+                "DeepSeek automatic omits field without host hardcoding",
+                TranslatorServicePreset.deepSeek.baseURL,
+                TranslatorServicePreset.deepSeek.model,
+                .automatic,
+                "https://api.deepseek.com/chat/completions",
+                nil
             ),
             (
-                "DeepSeek subdomain excluded",
-                "https://proxy.api.deepseek.com/chat/completions",
-                "deepseek-flash",
-                "https://proxy.api.deepseek.com/chat/completions",
-                false
-            ),
-            (
-                "Gemini preset",
+                "Gemini preset default",
                 TranslatorServicePreset.gemini.baseURL,
                 TranslatorServicePreset.gemini.model,
+                TranslatorServicePreset.gemini.reasoningEffort,
                 "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                false
+                nil
+            ),
+            (
+                "Explicit high on third-party gateway",
+                "https://ark.cn-beijing.volces.com/api/v3",
+                "doubao-seed",
+                .high,
+                "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+                "high"
             ),
         ]
 
@@ -115,7 +154,8 @@ final class OpenAICompatibleClientTests: XCTestCase {
             )
             let configuration = OpenAICompatibleConfiguration(
                 baseURL: entry.baseURL,
-                model: entry.model
+                model: entry.model,
+                reasoningEffort: entry.effort
             )
 
             _ = try await client.translate(
@@ -130,11 +170,119 @@ final class OpenAICompatibleClientTests: XCTestCase {
             XCTAssertEqual(request.url?.absoluteString, entry.expectedURL, entry.label)
             let json = try Self.requestJSON(from: request)
             XCTAssertNil(json["temperature"], entry.label)
-            if entry.expectsReasoningEffort {
-                XCTAssertEqual(json["reasoning_effort"] as? String, "none", entry.label)
-            } else {
-                XCTAssertNil(json["reasoning_effort"], entry.label)
+            XCTAssertEqual(json["reasoning_effort"] as? String, entry.expectedRequestValue, entry.label)
+        }
+    }
+
+    func testReasoningEffortUnsupportedErrorRetriesOnceWithoutFieldAndIgnoresUnrelated400s() async throws {
+        do {
+            let recorder = RequestRecorder()
+            let errorBody = Data(
+                #"{"error":{"message":"Unsupported parameter: 'reasoning_effort'","type":"invalid_request_error","param":"reasoning_effort","code":"unsupported_parameter"}}"#.utf8
+            )
+            let client = OpenAICompatibleClient(
+                httpClient: StubTranslatorHTTPClient(
+                    recorder: recorder,
+                    results: [
+                        .success((errorBody, Self.httpResponse(statusCode: 400))),
+                        .success((Self.responsePayload(content: "你好"), Self.httpResponse(statusCode: 200))),
+                    ]
+                )
+            )
+            let result = try await client.translate(
+                text: "Hello",
+                languageSelection: TranslatorLanguageSelection(source: .english, target: .simplifiedChinese),
+                configuration: OpenAICompatibleConfiguration(reasoningEffort: .none),
+                apiKey: "test-key"
+            )
+            XCTAssertEqual(result.text, "你好")
+            let requests = await recorder.requests
+            XCTAssertEqual(requests.count, 2)
+            XCTAssertEqual(try Self.requestJSON(from: requests[0])["reasoning_effort"] as? String, "none")
+            XCTAssertNil(try Self.requestJSON(from: requests[1])["reasoning_effort"])
+        }
+
+        do {
+            let recorder = RequestRecorder()
+            let errorBody = Data(
+                #"{"error":{"message":"Invalid value for reasoning_effort","code":"unsupported_value"}}"#.utf8
+            )
+            let client = OpenAICompatibleClient(
+                httpClient: StubTranslatorHTTPClient(
+                    recorder: recorder,
+                    results: [
+                        .success((errorBody, Self.httpResponse(statusCode: 422))),
+                        .success((Self.responsePayload(content: "Bonjour"), Self.httpResponse(statusCode: 200))),
+                    ]
+                )
+            )
+            let result = try await client.translate(
+                text: "Hello",
+                languageSelection: TranslatorLanguageSelection(source: .english, target: .french),
+                configuration: OpenAICompatibleConfiguration(reasoningEffort: .low),
+                apiKey: "test-key"
+            )
+            XCTAssertEqual(result.text, "Bonjour")
+            let requests = await recorder.requests
+            XCTAssertEqual(requests.count, 2)
+            XCTAssertNil(try Self.requestJSON(from: requests[1])["reasoning_effort"])
+        }
+
+        do {
+            let recorder = RequestRecorder()
+            let errorBody = Data(
+                #"{"error":{"message":"Unsupported parameter: 'reasoning_effort'","param":"reasoning_effort","code":"unsupported_parameter"}}"#.utf8
+            )
+            let client = OpenAICompatibleClient(
+                httpClient: StubTranslatorHTTPClient(
+                    recorder: recorder,
+                    results: [
+                        .success((errorBody, Self.httpResponse(statusCode: 400))),
+                        .success((errorBody, Self.httpResponse(statusCode: 400))),
+                    ]
+                )
+            )
+            do {
+                _ = try await client.translate(
+                    text: "Hello",
+                    languageSelection: TranslatorLanguageSelection(source: .english, target: .simplifiedChinese),
+                    configuration: OpenAICompatibleConfiguration(reasoningEffort: .none),
+                    apiKey: "test-key"
+                )
+                XCTFail("Expected second failure to throw")
+            } catch {
+                XCTAssertEqual(error as? OpenAICompatibleClientError, .unsupportedParameter)
             }
+            let requests = await recorder.requests
+            XCTAssertEqual(requests.count, 2)
+        }
+
+        do {
+            let recorder = RequestRecorder()
+            let errorBody = Data(
+                #"{"error":{"message":"Unsupported parameter: 'top_k'","param":"top_k","code":"unsupported_parameter"}}"#.utf8
+            )
+            let client = OpenAICompatibleClient(
+                httpClient: StubTranslatorHTTPClient(
+                    recorder: recorder,
+                    results: [
+                        .success((errorBody, Self.httpResponse(statusCode: 400))),
+                    ]
+                )
+            )
+            do {
+                _ = try await client.translate(
+                    text: "Hello",
+                    languageSelection: TranslatorLanguageSelection(source: .english, target: .simplifiedChinese),
+                    configuration: OpenAICompatibleConfiguration(reasoningEffort: .none),
+                    apiKey: "test-key"
+                )
+                XCTFail("Expected unrelated 400 to throw without retry")
+            } catch {
+                XCTAssertEqual(error as? OpenAICompatibleClientError, .unsupportedParameter)
+            }
+            let requests = await recorder.requests
+            XCTAssertEqual(requests.count, 1)
         }
     }
 
@@ -163,34 +311,136 @@ final class OpenAICompatibleClientTests: XCTestCase {
         XCTAssertEqual(body.model, "gpt-trimmed")
     }
 
-    func testSuccessResponseDoesNotRequireAssistantRole() async throws {
-        let client = OpenAICompatibleClient(
-            httpClient: StubTranslatorHTTPClient(
-                recorder: RequestRecorder(),
-                result: .success((
-                    Self.responsePayload(content: "Hola"),
-                    Self.httpResponse(statusCode: 200)
-                ))
+    func testPolymorphicResponsesHandleContentPartsRefusalAndTruncation() async throws {
+        do {
+            let payload = Data(
+                """
+                {
+                  "choices": [
+                    {
+                      "message": {
+                        "content": [
+                          {"type": "text", "text": "你"},
+                          {"type": "other"},
+                          {"type": "text", "text": "好"}
+                        ]
+                      },
+                      "finish_reason": "stop"
+                    }
+                  ]
+                }
+                """.utf8
             )
+            let client = OpenAICompatibleClient(
+                httpClient: StubTranslatorHTTPClient(
+                    recorder: RequestRecorder(),
+                    result: .success((payload, Self.httpResponse(statusCode: 200)))
+                )
+            )
+            let result = try await client.translate(
+                text: "Hello",
+                languageSelection: TranslatorLanguageSelection(source: .english, target: .simplifiedChinese),
+                configuration: OpenAICompatibleConfiguration(),
+                apiKey: "test-key"
+            )
+            XCTAssertEqual(result.text, "你好")
+        }
+
+        await assertTranslateError(
+            result: .success((
+                Data(#"{"choices":[{"message":{"content":null,"refusal":"Cannot translate."},"finish_reason":"stop"}]}"#.utf8),
+                Self.httpResponse(statusCode: 200)
+            )),
+            expectedError: .refused,
+            label: "Refusal response"
         )
 
-        let result = try await client.translate(
-            text: "Hello",
-            languageSelection: TranslatorLanguageSelection(source: .english, target: .spanish),
-            configuration: OpenAICompatibleConfiguration(),
-            apiKey: "test-key"
+        await assertTranslateError(
+            result: .success((
+                Data(#"{"choices":[{"message":{"content":null},"finish_reason":"length"}]}"#.utf8),
+                Self.httpResponse(statusCode: 200)
+            )),
+            expectedError: .truncated,
+            label: "Truncated null content"
         )
 
-        XCTAssertEqual(result.text, "Hola")
+        await assertTranslateError(
+            result: .success((
+                Data(#"{"choices":[{"message":{"content":"   "},"finish_reason":"length"}]}"#.utf8),
+                Self.httpResponse(statusCode: 200)
+            )),
+            expectedError: .truncated,
+            label: "Truncated blank content"
+        )
+
+        await assertTranslateError(
+            result: .success((
+                Data(#"{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}"#.utf8),
+                Self.httpResponse(statusCode: 200)
+            )),
+            expectedError: .emptyResponse,
+            label: "Empty null content"
+        )
     }
 
-    func testErrorMappingsDistinguishTimeoutUnauthorizedAndFailures() async {
+    func testErrorMappingsDistinguishStatusCodesAndStructuredPayloads() async {
         let cases: [(String, Result<(Data, HTTPURLResponse), Error>, OpenAICompatibleClientError)] = [
             ("HTTP 500", .success((Data("{}".utf8), Self.httpResponse(statusCode: 500))), .requestFailed),
             ("HTTP 401", .success((Data("{}".utf8), Self.httpResponse(statusCode: 401))), .unauthorized),
             ("HTTP 403", .success((Data("{}".utf8), Self.httpResponse(statusCode: 403))), .unauthorized),
             ("HTTP 408", .success((Data("{}".utf8), Self.httpResponse(statusCode: 408))), .timedOut),
             ("HTTP 504", .success((Data("{}".utf8), Self.httpResponse(statusCode: 504))), .timedOut),
+            ("HTTP 429", .success((Data("{}".utf8), Self.httpResponse(statusCode: 429))), .rateLimited),
+            (
+                "HTTP 404 model_not_found",
+                .success((
+                    Data(#"{"error":{"message":"The model `gpt-missing` does not exist","code":"model_not_found"}}"#.utf8),
+                    Self.httpResponse(statusCode: 404)
+                )),
+                .modelNotFound
+            ),
+            (
+                "HTTP 400 model param",
+                .success((
+                    Data(#"{"error":{"message":"Invalid model","param":"model"}}"#.utf8),
+                    Self.httpResponse(statusCode: 400)
+                )),
+                .modelNotFound
+            ),
+            (
+                "HTTP 404 v1/responses only",
+                .success((
+                    Data(#"{"error":{"message":"This model is only supported in v1/responses and not in v1/chat/completions."}}"#.utf8),
+                    Self.httpResponse(statusCode: 404)
+                )),
+                .unsupportedEndpoint
+            ),
+            (
+                "HTTP 400 v1/responses only",
+                .success((
+                    Data(#"{"detail":"Model only supported in v1/responses"}"#.utf8),
+                    Self.httpResponse(statusCode: 400)
+                )),
+                .unsupportedEndpoint
+            ),
+            (
+                "HTTP 404 generic endpoint missing",
+                .success((Data("Not Found".utf8), Self.httpResponse(statusCode: 404))),
+                .endpointNotFound
+            ),
+            (
+                "HTTP 400 unsupported parameter",
+                .success((
+                    Data(#"{"error":{"message":"Unrecognized request argument supplied: foo","code":"unsupported_parameter"}}"#.utf8),
+                    Self.httpResponse(statusCode: 400)
+                )),
+                .unsupportedParameter
+            ),
+            (
+                "HTTP 400 opaque body",
+                .success((Data("SECRET_OPAQUE_BODY".utf8), Self.httpResponse(statusCode: 400))),
+                .requestFailed
+            ),
             ("Empty content", .success((Self.responsePayload(content: " \n\t "), Self.httpResponse(statusCode: 200))), .emptyResponse),
             ("Malformed payload", .success((Data(#"{"choices":[]}"#.utf8), Self.httpResponse(statusCode: 200))), .parseFailed),
             ("Transport timeout", .failure(URLError(.timedOut)), .timedOut),
@@ -282,13 +532,32 @@ private actor RequestRecorder {
     }
 }
 
-private struct StubTranslatorHTTPClient: TranslatorHTTPClient {
+private actor StubTranslatorHTTPClient: TranslatorHTTPClient {
     let recorder: RequestRecorder
-    let result: Result<(Data, HTTPURLResponse), Error>
+    private var queuedResults: [Result<(Data, HTTPURLResponse), Error>]
+
+    init(
+        recorder: RequestRecorder,
+        result: Result<(Data, HTTPURLResponse), Error>
+    ) {
+        self.recorder = recorder
+        self.queuedResults = [result]
+    }
+
+    init(
+        recorder: RequestRecorder,
+        results: [Result<(Data, HTTPURLResponse), Error>]
+    ) {
+        self.recorder = recorder
+        self.queuedResults = results
+    }
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         await recorder.record(request)
-        return try result.get()
+        guard !queuedResults.isEmpty else {
+            throw OpenAICompatibleClientError.invalidResponse
+        }
+        return try queuedResults.removeFirst().get()
     }
 }
 

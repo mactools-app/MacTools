@@ -12,6 +12,13 @@ final class OpenAICompatibleConfigurationTests: XCTestCase {
             ("https://gateway.example.com/v1/", "https://gateway.example.com/v1/chat/completions"),
             ("https://gateway.example.com/openai/v1/chat/completions", "https://gateway.example.com/openai/v1/chat/completions"),
             ("https://provider.example.com/api/v4/chat/completions", "https://provider.example.com/api/v4/chat/completions"),
+            ("https://generativelanguage.googleapis.com/v1beta/openai", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+            ("https://ark.cn-beijing.volces.com/api/v3", "https://ark.cn-beijing.volces.com/api/v3/chat/completions"),
+            ("https://open.bigmodel.cn/api/paas/v4/", "https://open.bigmodel.cn/api/paas/v4/chat/completions"),
+            (
+                "https://my-resource.openai.azure.com/openai/deployments/gpt-4o?api-version=2024-10-21",
+                "https://my-resource.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21"
+            ),
             ("http://10.0.0.10:8000/gateway/v1/chat/completions", "http://10.0.0.10:8000/gateway/v1/chat/completions"),
             ("http://[fd12:3456::1]:8000/gateway/v1/", "http://[fd12:3456::1]:8000/gateway/v1/chat/completions"),
         ]
@@ -67,6 +74,32 @@ final class OpenAICompatibleConfigurationTests: XCTestCase {
             let configuration = OpenAICompatibleConfiguration(baseURL: "http://\(host):8000")
             XCTAssertEqual(configuration.validationError, .invalidBaseURL, host)
             XCTAssertThrowsError(try configuration.endpointURL(), host)
+        }
+    }
+
+    func testAuthenticationHeaderModeResolvesAzureAndStandardHosts() {
+        let azureHosts = [
+            "my-resource.openai.azure.com",
+            "MY-RESOURCE.OPENAI.AZURE.COM",
+            "openai.azure.com",
+            "my-resource.cognitiveservices.azure.com",
+            "my-resource.services.ai.azure.com",
+        ]
+        for host in azureHosts {
+            XCTAssertEqual(OpenAIAuthenticationHeaderMode.resolve(forHost: host), .azureAPIKey, host)
+        }
+
+        let bearerHosts: [String?] = [
+            "api.openai.com",
+            "api.deepseek.com",
+            "generativelanguage.googleapis.com",
+            "evilopenai.azure.com",
+            "openai.azure.com.example.com",
+            "",
+            nil,
+        ]
+        for host in bearerHosts {
+            XCTAssertEqual(OpenAIAuthenticationHeaderMode.resolve(forHost: host), .bearer, host ?? "nil")
         }
     }
 }

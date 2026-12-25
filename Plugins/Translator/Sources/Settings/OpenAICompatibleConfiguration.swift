@@ -2,6 +2,63 @@ import Darwin
 import Foundation
 import MacToolsPluginKit
 
+enum TranslatorReasoningEffort: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
+    case automatic
+    case none
+    case low
+    case medium
+    case high
+
+    var id: String { rawValue }
+
+    var requestValue: String? {
+        switch self {
+        case .automatic:
+            return nil
+        case .none, .low, .medium, .high:
+            return rawValue
+        }
+    }
+
+    func displayName(localization: PluginLocalization = PluginLocalization(bundle: .main)) -> String {
+        switch self {
+        case .automatic:
+            return localization.string("settings.provider.reasoningEffort.automatic", defaultValue: "跟随模型")
+        case .none:
+            return localization.string("settings.provider.reasoningEffort.none", defaultValue: "关闭")
+        case .low:
+            return localization.string("settings.provider.reasoningEffort.low", defaultValue: "低")
+        case .medium:
+            return localization.string("settings.provider.reasoningEffort.medium", defaultValue: "中")
+        case .high:
+            return localization.string("settings.provider.reasoningEffort.high", defaultValue: "高")
+        }
+    }
+}
+
+enum OpenAIAuthenticationHeaderMode: Equatable, Sendable {
+    case bearer
+    case azureAPIKey
+
+    static func resolve(forHost host: String?) -> OpenAIAuthenticationHeaderMode {
+        guard let normalizedHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalizedHost.isEmpty
+        else {
+            return .bearer
+        }
+
+        let azureDomains = [
+            "openai.azure.com",
+            "cognitiveservices.azure.com",
+            "services.ai.azure.com",
+        ]
+        if azureDomains.contains(where: { normalizedHost == $0 || normalizedHost.hasSuffix(".\($0)") }) {
+            return .azureAPIKey
+        }
+        return .bearer
+    }
+}
+
 struct OpenAICompatibleConfiguration: Equatable, Sendable {
     static var defaultPromptTemplate: String {
         defaultPromptTemplate()
@@ -19,6 +76,7 @@ struct OpenAICompatibleConfiguration: Equatable, Sendable {
     var baseURL: String
     var model: String
     var promptTemplate: String
+    var reasoningEffort: TranslatorReasoningEffort
 
     var normalizedBaseURL: String {
         baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -31,11 +89,13 @@ struct OpenAICompatibleConfiguration: Equatable, Sendable {
     init(
         baseURL: String = TranslatorServicePreset.openAI.baseURL,
         model: String = TranslatorServicePreset.openAI.model,
-        promptTemplate: String = Self.defaultPromptTemplate
+        promptTemplate: String = Self.defaultPromptTemplate,
+        reasoningEffort: TranslatorReasoningEffort = .automatic
     ) {
         self.baseURL = baseURL
         self.model = model
         self.promptTemplate = promptTemplate
+        self.reasoningEffort = reasoningEffort
     }
 
     var validationError: OpenAICompatibleConfigurationError? {
@@ -82,10 +142,10 @@ struct OpenAICompatibleConfiguration: Equatable, Sendable {
 
         if Array(lowercasedPathComponents.suffix(2)) == ["chat", "completions"] {
             completionPathComponents = pathComponents
-        } else if lowercasedPathComponents.last == "v1" {
-            completionPathComponents = pathComponents + ["chat", "completions"]
+        } else if pathComponents.isEmpty {
+            completionPathComponents = ["v1", "chat", "completions"]
         } else {
-            completionPathComponents = pathComponents + ["v1", "chat", "completions"]
+            completionPathComponents = pathComponents + ["chat", "completions"]
         }
 
         components.path = "/" + completionPathComponents.joined(separator: "/")

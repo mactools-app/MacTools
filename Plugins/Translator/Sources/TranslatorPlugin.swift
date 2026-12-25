@@ -1096,7 +1096,8 @@ final class TranslatorPlugin:
                     name: preset.displayName(),
                     isEnabled: false,
                     baseURL: preset.baseURL,
-                    model: preset.model
+                    model: preset.model,
+                    reasoningEffort: preset.reasoningEffort
                 )
             },
             onStructureChange: { [weak self] in
@@ -1272,7 +1273,9 @@ final class TranslatorPlugin:
             return .cancelled
         } catch let error as OpenAICompatibleClientError {
             switch error {
-            case .unauthorized, .timedOut, .emptyResponse, .parseFailed:
+            case .unauthorized, .timedOut, .emptyResponse, .parseFailed,
+                 .rateLimited, .modelNotFound, .unsupportedEndpoint,
+                 .endpointNotFound, .unsupportedParameter, .refused, .truncated:
                 return .failed(error.errorDescription(localization: localization))
             case .requestFailed, .invalidResponse:
                 return .failed(testRequestFailedMessage)
@@ -1368,6 +1371,7 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
         let baseURL: String
         let model: String
         let promptTemplate: String?
+        let reasoningEffort: TranslatorReasoningEffort?
     }
     private struct PortablePreferences: Codable {
         let formatVersion: Int
@@ -1394,7 +1398,12 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
               (0...64).contains(payload.profiles.count), Set(payload.profiles.map(\.id)).count == payload.profiles.count,
               payload.profiles.allSatisfy({ profile in
                   let template = profile.promptTemplate ?? OpenAICompatibleConfiguration.defaultPromptTemplate(localization: localization)
-                  let configuration = OpenAICompatibleConfiguration(baseURL: profile.baseURL, model: profile.model, promptTemplate: template)
+                  let configuration = OpenAICompatibleConfiguration(
+                      baseURL: profile.baseURL,
+                      model: profile.model,
+                      promptTemplate: template,
+                      reasoningEffort: profile.reasoningEffort ?? .automatic
+                  )
                   return PortablePreferencesValidation.identifier(profile.id)
                       && PortablePreferencesValidation.text(profile.name, maximumBytes: 256, allowsEmpty: !profile.isEnabled)
                       && PortablePreferencesValidation.endpoint(profile.baseURL, allowsIncomplete: !profile.isEnabled)
@@ -1410,7 +1419,8 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
             TranslatorConstants.StorageKey.secondPreferredLanguage]) != nil else { return nil }
         let payload = PortablePreferences(formatVersion: 1, profiles: providerProfiles.map {
             PortableProfile(id: $0.id, name: $0.name, isEnabled: $0.isEnabled, baseURL: $0.baseURL,
-                model: $0.model, promptTemplate: includesPromptText ? $0.promptTemplate : nil)
+                model: $0.model, promptTemplate: includesPromptText ? $0.promptTemplate : nil,
+                reasoningEffort: $0.reasoningEffort)
         }, languagePair: languagePair, shortcutEnabled: isShortcutEnabled)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -1432,7 +1442,8 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
         }) else { return false }
         let restored = payload.profiles.map { incoming in
             TranslatorProviderProfile(id: incoming.id, name: incoming.name, isEnabled: incoming.isEnabled, baseURL: incoming.baseURL,
-                model: incoming.model, promptTemplate: incoming.promptTemplate ?? providerProfiles.first { $0.id == incoming.id }?.promptTemplate ?? defaultTemplate)
+                model: incoming.model, promptTemplate: incoming.promptTemplate ?? providerProfiles.first { $0.id == incoming.id }?.promptTemplate ?? defaultTemplate,
+                reasoningEffort: incoming.reasoningEffort ?? .automatic)
         } + retained.filter { local in !payload.profiles.contains { $0.id == local.id } }
         guard restored.count <= 64, restored.allSatisfy({ !$0.isEnabled || $0.validationError == nil }),
               let profileData = try? JSONEncoder().encode(restored), portableStore.commit([

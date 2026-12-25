@@ -35,6 +35,15 @@ enum TranslatorServicePreset: String, CaseIterable, Identifiable, Equatable, Sen
         }
     }
 
+    var reasoningEffort: TranslatorReasoningEffort {
+        switch self {
+        case .openAI, .deepSeek:
+            return .none
+        case .gemini, .custom:
+            return .automatic
+        }
+    }
+
     func displayName(localization: PluginLocalization = PluginLocalization(bundle: .main)) -> String {
         switch self {
         case .openAI:
@@ -56,6 +65,17 @@ struct TranslatorProviderProfile: Codable, Equatable, Identifiable, Sendable {
     var baseURL: String
     var model: String
     var promptTemplate: String
+    var reasoningEffort: TranslatorReasoningEffort
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case isEnabled
+        case baseURL
+        case model
+        case promptTemplate
+        case reasoningEffort
+    }
 
     init(
         id: String = UUID().uuidString,
@@ -63,7 +83,8 @@ struct TranslatorProviderProfile: Codable, Equatable, Identifiable, Sendable {
         isEnabled: Bool = true,
         baseURL: String = TranslatorServicePreset.openAI.baseURL,
         model: String = TranslatorServicePreset.openAI.model,
-        promptTemplate: String = OpenAICompatibleConfiguration.defaultPromptTemplate
+        promptTemplate: String = OpenAICompatibleConfiguration.defaultPromptTemplate,
+        reasoningEffort: TranslatorReasoningEffort = .automatic
     ) {
         self.id = id
         self.name = name
@@ -71,6 +92,19 @@ struct TranslatorProviderProfile: Codable, Equatable, Identifiable, Sendable {
         self.baseURL = baseURL
         self.model = model
         self.promptTemplate = promptTemplate
+        self.reasoningEffort = reasoningEffort
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        isEnabled = try container.decode(Bool.self, forKey: .isEnabled)
+        baseURL = try container.decode(String.self, forKey: .baseURL)
+        model = try container.decode(String.self, forKey: .model)
+        promptTemplate = try container.decode(String.self, forKey: .promptTemplate)
+        reasoningEffort = try container.decodeIfPresent(TranslatorReasoningEffort.self, forKey: .reasoningEffort)
+            ?? .automatic
     }
 
     var normalizedName: String {
@@ -81,7 +115,8 @@ struct TranslatorProviderProfile: Codable, Equatable, Identifiable, Sendable {
         OpenAICompatibleConfiguration(
             baseURL: baseURL,
             model: model,
-            promptTemplate: promptTemplate
+            promptTemplate: promptTemplate,
+            reasoningEffort: reasoningEffort
         )
     }
 
@@ -181,7 +216,8 @@ struct TranslatorProviderProfileStore {
             isEnabled: false,
             baseURL: preset.baseURL,
             model: preset.model,
-            promptTemplate: OpenAICompatibleConfiguration.defaultPromptTemplate(localization: localization)
+            promptTemplate: OpenAICompatibleConfiguration.defaultPromptTemplate(localization: localization),
+            reasoningEffort: preset.reasoningEffort
         )
     }
 }

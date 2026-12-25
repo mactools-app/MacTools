@@ -174,6 +174,7 @@ final class TranslatorSettingsModel: ObservableObject {
             || profile.configuration.normalizedBaseURL != saved.configuration.normalizedBaseURL
             || profile.configuration.normalizedModel != saved.configuration.normalizedModel
             || profile.promptTemplate != saved.promptTemplate
+            || profile.reasoningEffort != saved.reasoningEffort
     }
 
     var selectedProfileIndex: Int? {
@@ -1222,6 +1223,10 @@ struct TranslatorSettingsView: View {
         credentialStatus: TranslatorCredentialStatus
     ) -> some View {
         let baseURLTitle = localization.string("settings.provider.baseURL.title", defaultValue: "Base URL")
+        let reasoningEffortTitle = localization.string(
+            "settings.provider.reasoningEffort.title",
+            defaultValue: "推理强度"
+        )
         return VStack(spacing: 0) {
             Button {
                 if model.isAdvancedExpanded {
@@ -1287,6 +1292,27 @@ struct TranslatorSettingsView: View {
                         }
                     }
                     .frame(minWidth: 180, idealWidth: 240, maxWidth: 320)
+                }
+
+                PluginSettingsListDivider()
+
+                fieldRow(
+                    title: reasoningEffortTitle,
+                    description: localization.string(
+                        "settings.provider.reasoningEffort.description",
+                        defaultValue: "模型不支持时会自动降级重试。"
+                    )
+                ) {
+                    Picker("", selection: profileBinding(for: profileID, keyPath: \.reasoningEffort)) {
+                        ForEach(TranslatorReasoningEffort.allCases) { effort in
+                            Text(effort.displayName(localization: localization))
+                                .tag(effort)
+                        }
+                    }
+                    .id(profileID)
+                    .labelsHidden()
+                    .accessibilityLabel(reasoningEffortTitle)
+                    .frame(minWidth: 160, idealWidth: 200, maxWidth: 240, alignment: .trailing)
                 }
 
                 PluginSettingsListDivider()

@@ -2,15 +2,13 @@ import Foundation
 import MacToolsPluginKit
 
 struct OpenAICompatibleClient: Sendable {
-    private static let deepSeekHost = "api.deepseek.com"
-
     private let httpClient: any TranslatorHTTPClient
     private let timeout: TimeInterval
     private let localization: PluginLocalization
 
     init(
         httpClient: any TranslatorHTTPClient = URLSession.shared,
-        timeout: TimeInterval = 30,
+        timeout: TimeInterval = 60,
         localization: PluginLocalization = PluginLocalization(bundle: .main)
     ) {
         self.httpClient = httpClient
@@ -32,9 +30,55 @@ struct OpenAICompatibleClient: Sendable {
             targetLanguageName: targetLanguageName
         )
         let endpointURL = try configuration.endpointURL()
-        let reasoningEffort = endpointURL.host?.lowercased() == Self.deepSeekHost ? "none" : nil
+        var activeReasoningEffort = configuration.reasoningEffort.requestValue
+        var didRetryWithoutReasoningEffort = false
+
+        while true {
+            let request = try makeURLRequest(
+                endpointURL: endpointURL,
+                model: configuration.normalizedModel,
+                prompt: prompt,
+                reasoningEffort: activeReasoningEffort,
+                apiKey: apiKey
+            )
+            let (data, response) = try await performRequest(request)
+
+            if (200 ... 299).contains(response.statusCode) {
+                let content = try decodeContent(from: data)
+                return TranslationResult(
+                    providerTitle: localization.string("openAIClient.providerTitle", defaultValue: "OpenAI 翻译"),
+                    text: content,
+                    sourceText: text,
+                    languageSelection: languageSelection
+                )
+            }
+
+            let errorPayload = OpenAICompatibleAPIErrorPayload.parse(from: data)
+            if !didRetryWithoutReasoningEffort,
+               activeReasoningEffort != nil,
+               response.statusCode == 400 || response.statusCode == 422,
+               errorPayload?.indicatesUnsupportedReasoningEffort == true
+            {
+                didRetryWithoutReasoningEffort = true
+                activeReasoningEffort = nil
+                TranslatorLog.provider.info("retrying translation request without reasoning_effort")
+                continue
+            }
+
+            TranslatorLog.provider.error("translation request failed with status \(response.statusCode, privacy: .public)")
+            throw Self.mapHTTPError(statusCode: response.statusCode, payload: errorPayload)
+        }
+    }
+
+    private func makeURLRequest(
+        endpointURL: URL,
+        model: String,
+        prompt: String,
+        reasoningEffort: String?,
+        apiKey: String
+    ) throws -> URLRequest {
         let requestBody = OpenAIChatCompletionsRequest(
-            model: configuration.normalizedModel,
+            model: model,
             messages: [
                 OpenAIChatCompletionsRequest.Message(role: "user", content: prompt),
             ],
@@ -49,15 +93,21 @@ struct OpenAICompatibleClient: Sendable {
         )
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue(apiKey, forHTTPHeaderField: "api-key")
+
+        switch OpenAIAuthenticationHeaderMode.resolve(forHost: endpointURL.host) {
+        case .bearer:
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        case .azureAPIKey:
+            request.setValue(apiKey, forHTTPHeaderField: "api-key")
+        }
+
         request.httpBody = try JSONEncoder().encode(requestBody)
+        return request
+    }
 
-        let data: Data
-        let response: HTTPURLResponse
-
+    private func performRequest(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
-            (data, response) = try await httpClient.data(for: request)
+            return try await httpClient.data(for: request)
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
@@ -72,29 +122,36 @@ struct OpenAICompatibleClient: Sendable {
             TranslatorLog.provider.error("translation request transport error")
             throw OpenAICompatibleClientError.requestFailed
         }
+    }
 
-        guard (200 ... 299).contains(response.statusCode) else {
-            TranslatorLog.provider.error("translation request failed with status \(response.statusCode, privacy: .public)")
-
-            if response.statusCode == 401 || response.statusCode == 403 {
-                throw OpenAICompatibleClientError.unauthorized
+    private static func mapHTTPError(
+        statusCode: Int,
+        payload: OpenAICompatibleAPIErrorPayload?
+    ) -> OpenAICompatibleClientError {
+        switch statusCode {
+        case 401, 403:
+            return .unauthorized
+        case 408, 504:
+            return .timedOut
+        case 429:
+            return .rateLimited
+        case 400, 404, 422:
+            if (statusCode == 400 || statusCode == 404), payload?.indicatesUnsupportedEndpoint == true {
+                return .unsupportedEndpoint
             }
-
-            if response.statusCode == 408 || response.statusCode == 504 {
-                throw OpenAICompatibleClientError.timedOut
+            if (statusCode == 400 || statusCode == 404), payload?.indicatesModelNotFound == true {
+                return .modelNotFound
             }
-
-            throw OpenAICompatibleClientError.requestFailed
+            if (statusCode == 400 || statusCode == 422), payload?.indicatesUnsupportedParameter == true {
+                return .unsupportedParameter
+            }
+            if statusCode == 404 {
+                return .endpointNotFound
+            }
+            return .requestFailed
+        default:
+            return .requestFailed
         }
-
-        let content = try decodeContent(from: data)
-
-        return TranslationResult(
-            providerTitle: localization.string("openAIClient.providerTitle", defaultValue: "OpenAI 翻译"),
-            text: content,
-            sourceText: text,
-            languageSelection: languageSelection
-        )
     }
 
     private func decodeContent(from data: Data) throws -> String {
@@ -106,16 +163,27 @@ struct OpenAICompatibleClient: Sendable {
             throw OpenAICompatibleClientError.parseFailed
         }
 
-        guard let content = response.choices.first?.message.content else {
+        guard let choice = response.choices.first else {
             throw OpenAICompatibleClientError.parseFailed
         }
 
-        let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedContent.isEmpty else {
-            throw OpenAICompatibleClientError.emptyResponse
+        if let refusal = choice.message.refusal?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !refusal.isEmpty
+        {
+            throw OpenAICompatibleClientError.refused
         }
 
-        return trimmedContent
+        let trimmedContent = (choice.message.content?.combinedText ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedContent.isEmpty {
+            return trimmedContent
+        }
+
+        if choice.finishReason?.lowercased() == "length" {
+            throw OpenAICompatibleClientError.truncated
+        }
+
+        throw OpenAICompatibleClientError.emptyResponse
     }
 }
 
@@ -124,6 +192,13 @@ enum OpenAICompatibleClientError: Error, Equatable, Sendable {
     case requestFailed
     case timedOut
     case unauthorized
+    case rateLimited
+    case modelNotFound
+    case unsupportedEndpoint
+    case endpointNotFound
+    case unsupportedParameter
+    case refused
+    case truncated
     case emptyResponse
     case parseFailed
 }
@@ -141,10 +216,178 @@ extension OpenAICompatibleClientError: LocalizedError {
             return localization.string("openAIClient.error.timedOut", defaultValue: "请求超时，请稍后重试")
         case .unauthorized:
             return localization.string("openAIClient.error.unauthorized", defaultValue: "API Key 无效或无权限")
+        case .rateLimited:
+            return localization.string("openAIClient.error.rateLimited", defaultValue: "请求过于频繁，请稍后重试")
+        case .modelNotFound:
+            return localization.string("openAIClient.error.modelNotFound", defaultValue: "模型不存在或无权访问")
+        case .unsupportedEndpoint:
+            return localization.string(
+                "openAIClient.error.unsupportedEndpoint",
+                defaultValue: "该模型不支持 Chat Completions 接口"
+            )
+        case .endpointNotFound:
+            return localization.string("openAIClient.error.endpointNotFound", defaultValue: "接口地址不存在，请检查 Base URL")
+        case .unsupportedParameter:
+            return localization.string("openAIClient.error.unsupportedParameter", defaultValue: "当前模型不支持请求参数")
+        case .refused:
+            return localization.string("openAIClient.error.refused", defaultValue: "模型拒绝了本次翻译请求")
+        case .truncated:
+            return localization.string("openAIClient.error.truncated", defaultValue: "模型输出被截断，未返回译文")
         case .emptyResponse:
             return localization.string("openAIClient.error.emptyResponse", defaultValue: "响应为空")
         case .parseFailed:
             return localization.string("openAIClient.error.parseFailed", defaultValue: "无法解析翻译结果")
+        }
+    }
+}
+
+private struct OpenAICompatibleAPIErrorPayload: Sendable {
+    let message: String?
+    let type: String?
+    let param: String?
+    let code: String?
+
+    static func parse(from data: Data) -> OpenAICompatibleAPIErrorPayload? {
+        guard !data.isEmpty,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return nil
+        }
+
+        if let errorObject = root["error"] as? [String: Any] {
+            let message = stringValue(errorObject["message"])
+            let type = stringValue(errorObject["type"])
+            let param = stringValue(errorObject["param"])
+            let code = stringValue(errorObject["code"])
+            if message != nil || type != nil || param != nil || code != nil {
+                return OpenAICompatibleAPIErrorPayload(
+                    message: message,
+                    type: type,
+                    param: param,
+                    code: code
+                )
+            }
+        }
+
+        if let errorString = stringValue(root["error"]) {
+            return OpenAICompatibleAPIErrorPayload(
+                message: errorString,
+                type: nil,
+                param: nil,
+                code: stringValue(root["code"])
+            )
+        }
+
+        if let detailString = stringValue(root["detail"]) {
+            return OpenAICompatibleAPIErrorPayload(
+                message: detailString,
+                type: nil,
+                param: nil,
+                code: stringValue(root["code"])
+            )
+        }
+
+        return nil
+    }
+
+    var indicatesUnsupportedReasoningEffort: Bool {
+        if param?.lowercased() == "reasoning_effort" {
+            return true
+        }
+
+        let lowerMessage = message?.lowercased() ?? ""
+        guard lowerMessage.contains("reasoning_effort") else {
+            return false
+        }
+
+        let lowerCode = code?.lowercased()
+        if lowerCode == "unsupported_parameter" || lowerCode == "unsupported_value" {
+            return true
+        }
+
+        let rejectionTokens = [
+            "unsupported",
+            "unknown",
+            "unrecognized",
+            "invalid",
+            "not supported",
+            "not allowed",
+            "unexpected",
+        ]
+        return rejectionTokens.contains(where: { lowerMessage.contains($0) })
+    }
+
+    var indicatesUnsupportedEndpoint: Bool {
+        let lowerCode = code?.lowercased()
+        if lowerCode == "unsupported_endpoint" {
+            return true
+        }
+
+        let lowerMessage = message?.lowercased() ?? ""
+        if lowerMessage.contains("v1/responses") {
+            return true
+        }
+
+        return lowerMessage.contains("chat/completions") && (
+            lowerMessage.contains("not supported")
+                || lowerMessage.contains("only supported")
+                || lowerMessage.contains("not a chat model")
+        )
+    }
+
+    var indicatesModelNotFound: Bool {
+        let lowerCode = code?.lowercased()
+        if lowerCode == "model_not_found" || lowerCode == "deploymentnotfound" {
+            return true
+        }
+
+        if param?.lowercased() == "model" {
+            return true
+        }
+
+        let lowerMessage = message?.lowercased() ?? ""
+        guard lowerMessage.contains("model") else {
+            return false
+        }
+
+        let missingTokens = [
+            "does not exist",
+            "not found",
+            "no such model",
+            "unknown model",
+            "invalid model",
+        ]
+        return missingTokens.contains(where: { lowerMessage.contains($0) })
+    }
+
+    var indicatesUnsupportedParameter: Bool {
+        let lowerCode = code?.lowercased()
+        if lowerCode == "unsupported_parameter" || lowerCode == "unsupported_value" {
+            return true
+        }
+
+        let lowerMessage = message?.lowercased() ?? ""
+        let unsupportedTokens = [
+            "unsupported parameter",
+            "unsupported_parameter",
+            "unsupported value",
+            "unsupported_value",
+            "unrecognized request argument",
+            "unrecognized parameter",
+            "unknown parameter",
+        ]
+        return unsupportedTokens.contains(where: { lowerMessage.contains($0) })
+    }
+
+    private static func stringValue(_ raw: Any?) -> String? {
+        switch raw {
+        case let string as String:
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        case let number as NSNumber where CFGetTypeID(number) != CFBooleanGetTypeID():
+            return number.stringValue
+        default:
+            return nil
         }
     }
 }
@@ -169,12 +412,56 @@ private struct OpenAIChatCompletionsRequest: Encodable {
 }
 
 private struct OpenAIChatCompletionsResponse: Decodable {
+    struct ContentPart: Decodable {
+        let text: String?
+    }
+
+    enum MessageContent: Decodable {
+        case text(String)
+        case parts([ContentPart])
+
+        var combinedText: String {
+            switch self {
+            case let .text(string):
+                return string
+            case let .parts(parts):
+                return parts.compactMap(\.text).joined()
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let string = try? container.decode(String.self) {
+                self = .text(string)
+                return
+            }
+            if let parts = try? container.decode([ContentPart].self) {
+                self = .parts(parts)
+                return
+            }
+            throw DecodingError.typeMismatch(
+                MessageContent.self,
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Expected String or [ContentPart] for message content"
+                )
+            )
+        }
+    }
+
     struct Message: Decodable {
-        let content: String
+        let content: MessageContent?
+        let refusal: String?
     }
 
     struct Choice: Decodable {
         let message: Message
+        let finishReason: String?
+
+        enum CodingKeys: String, CodingKey {
+            case message
+            case finishReason = "finish_reason"
+        }
     }
 
     let choices: [Choice]
