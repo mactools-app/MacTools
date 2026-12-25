@@ -237,6 +237,71 @@ final class FanControlPluginTests: XCTestCase {
         plugin.deactivate(reason: .hostShutdown)
     }
 
+    func testActivateAndRefreshSkipSMCReadsWhileHiddenAndPollWhenVisible() async throws {
+        let reader = MockSMCReader(
+            snapshot: FanSnapshot(
+                fanCount: 1,
+                fanSpeeds: [2100],
+                fanMinSpeeds: [1200],
+                fanMaxSpeeds: [5500],
+                cpuTemperature: 52.0
+            )
+        )
+        let plugin = makePlugin(
+            reader: reader,
+            monitoringActiveInterval: .milliseconds(25),
+            monitoringIdleInterval: .milliseconds(25)
+        )
+
+        plugin.activate(context: PluginRuntimeContext(pluginID: "fan-control"))
+        plugin.refresh()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(reader.readCount, 0)
+
+        plugin.panelItemDidBecomeVisible("control")
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline && reader.readCount == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(reader.readCount, 1)
+        XCTAssertTrue(plugin.rowState.subtitle.contains("2100"))
+
+        plugin.handleAction(.setDisclosureExpanded(true))
+        plugin.panelItemDidBecomeHidden("control")
+        let countAfterHide = reader.readCount
+        plugin.refresh()
+        try await Task.sleep(for: .milliseconds(70))
+        XCTAssertEqual(reader.readCount, countAfterHide)
+
+        plugin.deactivate(reason: .hostShutdown)
+        plugin.refresh()
+        XCTAssertEqual(reader.readCount, countAfterHide)
+    }
+
+    func testOpeningSettingsDirectlyReadsHardwareFanLimits() throws {
+        let reader = MockSMCReader(
+            snapshot: FanSnapshot(
+                fanCount: 1,
+                fanSpeeds: [2400],
+                fanMinSpeeds: [1200],
+                fanMaxSpeeds: [6400],
+                cpuTemperature: 55.0
+            )
+        )
+        let plugin = makePlugin(reader: reader)
+        plugin.activate(context: PluginRuntimeContext(pluginID: "fan-control"))
+        XCTAssertEqual(reader.readCount, 0)
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        page.visibilityHandler?(true)
+        XCTAssertEqual(reader.readCount, 1)
+
+        page.visibilityHandler?(false)
+        plugin.refresh()
+        XCTAssertEqual(reader.readCount, 1)
+        plugin.deactivate(reason: .hostShutdown)
+    }
+
     private func makeLocalizationBundle() throws -> (bundle: Bundle, directory: URL) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
