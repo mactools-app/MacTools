@@ -441,9 +441,17 @@ final class ActivityBarController: ObservableObject {
         return error.localizedDescription
     }
 
-    private static func installTimestamp() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter.string(from: Date())
+    nonisolated static func installTimestamp(
+        _ date: Date = Date(),
+        locale: Locale = .current,
+        calendar: Calendar = .current,
+        timeZone: TimeZone = .current
+    ) -> String {
+        ActivityBarFormatting.installTimestamp(
+            date,
+            locale: locale,
+            calendar: calendar,
+            timeZone: timeZone
+        )
     }
 }

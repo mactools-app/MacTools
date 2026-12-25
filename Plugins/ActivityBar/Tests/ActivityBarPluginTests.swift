@@ -232,6 +232,213 @@ final class ActivityBarPluginTests: XCTestCase {
         XCTAssertEqual(reloaded.today.durationSeconds, 10, accuracy: 0.1)
     }
 
+    func testFormattingCacheRespectsLocaleCalendarAndTimeZone() throws {
+        let date = activityBarTestDate(year: 2026, month: 5, day: 18, hour: 23, minute: 30)
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let losAngeles = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let enUS = Locale(identifier: "en_US")
+        let arSA = Locale(identifier: "ar_SA")
+        let zhHans = Locale(identifier: "zh_Hans")
+
+        func referenceMonthDay(_ d: Date, locale: Locale, timeZone: TimeZone) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.calendar = locale.calendar
+            formatter.timeZone = timeZone
+            formatter.setLocalizedDateFormatFromTemplate("MMM d")
+            return formatter.string(from: d)
+        }
+
+        func referenceTimestamp(_ d: Date, locale: Locale, calendar: Calendar, timeZone: TimeZone) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.calendar = calendar
+            formatter.timeZone = timeZone
+            formatter.dateFormat = "yyyy-MM-dd HH:mm"
+            return formatter.string(from: d)
+        }
+
+        XCTAssertEqual(
+            ActivityBarFormatting.monthDay(date, locale: enUS, timeZone: losAngeles),
+            referenceMonthDay(date, locale: enUS, timeZone: losAngeles)
+        )
+        XCTAssertEqual(
+            ActivityBarFormatting.monthDay(date, locale: enUS, timeZone: tokyo),
+            referenceMonthDay(date, locale: enUS, timeZone: tokyo)
+        )
+        XCTAssertNotEqual(
+            ActivityBarFormatting.monthDay(date, locale: enUS, timeZone: losAngeles),
+            ActivityBarFormatting.monthDay(date, locale: enUS, timeZone: tokyo)
+        )
+        XCTAssertEqual(
+            ActivityBarFormatting.monthDay(date, locale: arSA, timeZone: utc),
+            referenceMonthDay(date, locale: arSA, timeZone: utc)
+        )
+        XCTAssertEqual(
+            ActivityBarFormatting.monthDay(date, locale: zhHans, timeZone: tokyo),
+            referenceMonthDay(date, locale: zhHans, timeZone: tokyo)
+        )
+
+        let gregorian = Calendar(identifier: .gregorian)
+        let buddhist = Calendar(identifier: .buddhist)
+        XCTAssertEqual(
+            ActivityBarController.installTimestamp(date, locale: enUS, calendar: gregorian, timeZone: utc),
+            referenceTimestamp(date, locale: enUS, calendar: gregorian, timeZone: utc)
+        )
+        XCTAssertEqual(
+            ActivityBarController.installTimestamp(date, locale: enUS, calendar: buddhist, timeZone: utc),
+            referenceTimestamp(date, locale: enUS, calendar: buddhist, timeZone: utc)
+        )
+        XCTAssertEqual(
+            ActivityBarController.installTimestamp(date, locale: enUS, calendar: gregorian, timeZone: tokyo),
+            referenceTimestamp(date, locale: enUS, calendar: gregorian, timeZone: tokyo)
+        )
+        XCTAssertNotEqual(
+            ActivityBarController.installTimestamp(date, locale: enUS, calendar: gregorian, timeZone: utc),
+            ActivityBarController.installTimestamp(date, locale: enUS, calendar: buddhist, timeZone: utc)
+        )
+
+        XCTAssertEqual(ActivityBarFormatting.decimal(12_345, locale: enUS), "12,345")
+        XCTAssertEqual(ActivityBarFormatting.decimal(12_345, locale: Locale(identifier: "de_DE")), "12.345")
+
+        let currentDecimalReference = NumberFormatter()
+        currentDecimalReference.numberStyle = .decimal
+        currentDecimalReference.locale = .current
+        XCTAssertEqual(
+            ActivityBarFormatting.decimal(1_234_567, locale: .current),
+            currentDecimalReference.string(from: NSNumber(value: 1_234_567))
+        )
+    }
+
+    func testAutoupdatingTimeZoneDoesNotPoisonExplicitTimeZoneCacheEntry() throws {
+        let previousTZ = getenv("TZ").map { String(cString: $0) }
+        defer {
+            if let previousTZ {
+                setenv("TZ", previousTZ, 1)
+            } else {
+                unsetenv("TZ")
+            }
+            NSTimeZone.resetSystemTimeZone()
+        }
+
+        let date = activityBarTestDate(year: 2026, month: 5, day: 18, hour: 23, minute: 30)
+        let enUS = Locale(identifier: "en_US")
+        let gregorian = Calendar(identifier: .gregorian)
+        let newYork = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+
+        setenv("TZ", "America/New_York", 1)
+        NSTimeZone.resetSystemTimeZone()
+        _ = ActivityBarFormatting.monthDay(date, locale: enUS, timeZone: .autoupdatingCurrent)
+        _ = ActivityBarController.installTimestamp(
+            date,
+            locale: enUS,
+            calendar: gregorian,
+            timeZone: .autoupdatingCurrent
+        )
+
+        setenv("TZ", "Asia/Tokyo", 1)
+        NSTimeZone.resetSystemTimeZone()
+        XCTAssertEqual(
+            ActivityBarFormatting.monthDay(date, locale: enUS, timeZone: newYork),
+            "May 18"
+        )
+        XCTAssertEqual(
+            ActivityBarController.installTimestamp(
+                date,
+                locale: enUS,
+                calendar: gregorian,
+                timeZone: newYork
+            ),
+            "2026-05-18 19:30"
+        )
+        XCTAssertEqual(
+            ActivityBarFormatting.monthDay(date, locale: enUS, timeZone: .autoupdatingCurrent),
+            "May 19"
+        )
+        XCTAssertEqual(
+            ActivityBarController.installTimestamp(
+                date,
+                locale: enUS,
+                calendar: gregorian,
+                timeZone: .autoupdatingCurrent
+            ),
+            "2026-05-19 08:30"
+        )
+    }
+
+    func testFormattingCacheIsThreadSafeUnderConcurrentAccess() async throws {
+        let date = activityBarTestDate(year: 2026, month: 5, day: 18, hour: 14, minute: 45)
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let enUS = Locale(identifier: "en_US")
+        let zhHans = Locale(identifier: "zh_Hans")
+        let gregorian = Calendar(identifier: .gregorian)
+        let buddhist = Calendar(identifier: .buddhist)
+
+        let expectedMonthDayEN = ActivityBarFormatting.monthDay(date, locale: enUS, timeZone: utc)
+        let expectedMonthDayZH = ActivityBarFormatting.monthDay(date, locale: zhHans, timeZone: tokyo)
+        let expectedTimestampGreg = ActivityBarController.installTimestamp(
+            date,
+            locale: enUS,
+            calendar: gregorian,
+            timeZone: utc
+        )
+        let expectedTimestampBuddhist = ActivityBarController.installTimestamp(
+            date,
+            locale: enUS,
+            calendar: buddhist,
+            timeZone: tokyo
+        )
+
+        let mismatches = await withTaskGroup(of: Int.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    var localMismatches = 0
+                    for iteration in 0..<200 {
+                        if (worker + iteration).isMultiple(of: 2) {
+                            if ActivityBarFormatting.monthDay(date, locale: enUS, timeZone: utc) != expectedMonthDayEN {
+                                localMismatches += 1
+                            }
+                            if ActivityBarController.installTimestamp(
+                                date,
+                                locale: enUS,
+                                calendar: gregorian,
+                                timeZone: utc
+                            ) != expectedTimestampGreg {
+                                localMismatches += 1
+                            }
+                        } else {
+                            if ActivityBarFormatting.monthDay(date, locale: zhHans, timeZone: tokyo) != expectedMonthDayZH {
+                                localMismatches += 1
+                            }
+                            if ActivityBarController.installTimestamp(
+                                date,
+                                locale: enUS,
+                                calendar: buddhist,
+                                timeZone: tokyo
+                            ) != expectedTimestampBuddhist {
+                                localMismatches += 1
+                            }
+                        }
+                        if ActivityBarFormatting.decimal(98_765, locale: enUS) != "98,765" {
+                            localMismatches += 1
+                        }
+                    }
+                    return localMismatches
+                }
+            }
+
+            var total = 0
+            for await count in group {
+                total += count
+            }
+            return total
+        }
+
+        XCTAssertEqual(mismatches, 0)
+    }
+
     private func makeHarness(
         storage providedStorage: ActivityBarMemoryStorage? = nil,
         codingStats: ActivityBarCodingSessionStore? = nil,
