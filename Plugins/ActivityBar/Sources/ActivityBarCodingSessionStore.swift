@@ -17,12 +17,132 @@ final class ActivityBarCodingSessionStore: ObservableObject {
     /// must not be charged as continuous coding time.
     private static let maximumEventGap: TimeInterval = 6 * 60 * 60
 
-    fileprivate struct ActiveSession: Equatable {
+    fileprivate struct ActiveSession {
         var project: String
         var tool: String
         var status: ActivityBarHookStatus
         var lastEventAt: Date
         var accountedThrough: Date
+    }
+
+    fileprivate struct ActiveSessionTable {
+        fileprivate struct Entry {
+            let sessionID: String
+            var session: ActiveSession
+        }
+
+        private var heap: [Entry] = []
+        private var indexBySessionID: [String: Int] = [:]
+
+        var count: Int { heap.count }
+        var isEmpty: Bool { heap.isEmpty }
+        var indices: Range<Int> { heap.indices }
+
+        func session(for sessionID: String) -> ActiveSession? {
+            guard let index = indexBySessionID[sessionID] else {
+                return nil
+            }
+            return heap[index].session
+        }
+
+        func session(at index: Int) -> ActiveSession {
+            heap[index].session
+        }
+
+        mutating func setAccountedThrough(_ date: Date, at index: Int) {
+            heap[index].session.accountedThrough = date
+        }
+
+        mutating func upsert(_ session: ActiveSession, for sessionID: String) {
+            if let existingIndex = indexBySessionID[sessionID] {
+                let previousLastEventAt = heap[existingIndex].session.lastEventAt
+                heap[existingIndex].session = session
+                if session.lastEventAt < previousLastEventAt {
+                    siftUp(from: existingIndex)
+                } else if session.lastEventAt > previousLastEventAt {
+                    siftDown(from: existingIndex)
+                }
+            } else {
+                let newIndex = heap.count
+                heap.append(Entry(sessionID: sessionID, session: session))
+                indexBySessionID[sessionID] = newIndex
+                siftUp(from: newIndex)
+            }
+        }
+
+        @discardableResult
+        mutating func remove(sessionID: String) -> ActiveSession? {
+            guard let index = indexBySessionID.removeValue(forKey: sessionID) else {
+                return nil
+            }
+            let removed = heap[index].session
+            let lastIndex = heap.count - 1
+            if index == lastIndex {
+                heap.removeLast()
+            } else {
+                let moved = heap.removeLast()
+                heap[index] = moved
+                indexBySessionID[moved.sessionID] = index
+                if moved.session.lastEventAt < removed.lastEventAt {
+                    siftUp(from: index)
+                } else if moved.session.lastEventAt > removed.lastEventAt {
+                    siftDown(from: index)
+                }
+            }
+            return removed
+        }
+
+        mutating func popStale(now: Date, maximumEventGap: TimeInterval) -> ActiveSession? {
+            guard let earliest = heap.first,
+                  now.timeIntervalSince(earliest.session.lastEventAt) > maximumEventGap else {
+                return nil
+            }
+            return remove(sessionID: earliest.sessionID)
+        }
+
+        private mutating func siftUp(from startIndex: Int) {
+            var child = startIndex
+            let entry = heap[child]
+            while child > 0 {
+                let parent = (child - 1) / 2
+                if heap[parent].session.lastEventAt <= entry.session.lastEventAt {
+                    break
+                }
+                heap[child] = heap[parent]
+                indexBySessionID[heap[child].sessionID] = child
+                child = parent
+            }
+            if child != startIndex {
+                heap[child] = entry
+                indexBySessionID[entry.sessionID] = child
+            }
+        }
+
+        private mutating func siftDown(from startIndex: Int) {
+            var parent = startIndex
+            let count = heap.count
+            let entry = heap[parent]
+            while true {
+                let left = parent * 2 + 1
+                guard left < count else {
+                    break
+                }
+                let right = left + 1
+                let smallest = (right < count && heap[right].session.lastEventAt < heap[left].session.lastEventAt)
+                    ? right
+                    : left
+                if entry.session.lastEventAt <= heap[smallest].session.lastEventAt {
+                    break
+                }
+                heap[parent] = heap[smallest]
+                indexBySessionID[heap[parent].sessionID] = parent
+                parent = smallest
+            }
+            if parent != startIndex {
+                heap[parent] = entry
+                indexBySessionID[entry.sessionID] = parent
+            }
+        }
     }
 
     fileprivate struct IntervalCoverage {
@@ -38,32 +158,173 @@ final class ActivityBarCodingSessionStore: ObservableObject {
                 return 0
             }
 
-            let previousDuration = intervals.reduce(0) { result, interval in
-                result + interval.end.timeIntervalSince(interval.start)
-            }
-            let candidates = (intervals + [Interval(start: start, end: end)])
-                .sorted { $0.start < $1.start }
-            var merged: [Interval] = []
-
-            for candidate in candidates {
-                guard var last = merged.last else {
-                    merged.append(candidate)
-                    continue
+            if let last = intervals.last {
+                if start > last.end {
+                    intervals.append(Interval(start: start, end: end))
+                    return end.timeIntervalSince(start)
                 }
+                if start >= last.start {
+                    if end <= last.end {
+                        return 0
+                    }
+                    let delta = end.timeIntervalSince(last.end)
+                    intervals[intervals.count - 1].end = end
+                    return delta
+                }
+            } else {
+                intervals.append(Interval(start: start, end: end))
+                return end.timeIntervalSince(start)
+            }
 
-                if candidate.start <= last.end {
-                    last.end = max(last.end, candidate.end)
-                    merged[merged.count - 1] = last
+            let firstOverlap = firstIntervalEnding(atOrAfter: start)
+            if intervals[firstOverlap].start > end {
+                intervals.insert(Interval(start: start, end: end), at: firstOverlap)
+                return end.timeIntervalSince(start)
+            }
+
+            var lastOverlap = firstOverlap
+            var existingCovered = intervals[firstOverlap].end.timeIntervalSince(intervals[firstOverlap].start)
+            while lastOverlap + 1 < intervals.count && intervals[lastOverlap + 1].start <= end {
+                lastOverlap += 1
+                existingCovered += intervals[lastOverlap].end.timeIntervalSince(intervals[lastOverlap].start)
+            }
+
+            let mergedStart = min(start, intervals[firstOverlap].start)
+            let mergedEnd = max(end, intervals[lastOverlap].end)
+            if firstOverlap == lastOverlap,
+               mergedStart == intervals[firstOverlap].start,
+               mergedEnd == intervals[firstOverlap].end {
+                return 0
+            }
+
+            let mergedDuration = mergedEnd.timeIntervalSince(mergedStart)
+            intervals[firstOverlap] = Interval(start: mergedStart, end: mergedEnd)
+            if lastOverlap > firstOverlap {
+                intervals.removeSubrange((firstOverlap + 1)...lastOverlap)
+            }
+
+            return max(mergedDuration - existingCovered, 0)
+        }
+
+        private func firstIntervalEnding(atOrAfter target: Date) -> Int {
+            var low = 0
+            var high = intervals.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if intervals[mid].end < target {
+                    low = mid + 1
                 } else {
-                    merged.append(candidate)
+                    high = mid
                 }
             }
+            return low
+        }
+    }
 
-            intervals = merged
-            let currentDuration = intervals.reduce(0) { result, interval in
-                result + interval.end.timeIntervalSince(interval.start)
+    fileprivate struct CoverageState {
+        var daily: [String: IntervalCoverage] = [:]
+        var project: [String: [String: IntervalCoverage]] = [:]
+        var tool: [String: [String: IntervalCoverage]] = [:]
+
+        mutating func insert(
+            key: String,
+            project projectName: String,
+            tool toolName: String,
+            from start: Date,
+            to end: Date
+        ) -> (daily: TimeInterval, project: TimeInterval, tool: TimeInterval) {
+            let dailyDelta = daily[key, default: IntervalCoverage()].insert(from: start, to: end)
+            let projectDelta = project[key, default: [:]][projectName, default: IntervalCoverage()]
+                .insert(from: start, to: end)
+            let toolDelta = tool[key, default: [:]][toolName, default: IntervalCoverage()]
+                .insert(from: start, to: end)
+            return (dailyDelta, projectDelta, toolDelta)
+        }
+
+        mutating func removeAll(forKey key: String) {
+            daily.removeValue(forKey: key)
+            project.removeValue(forKey: key)
+            tool.removeValue(forKey: key)
+        }
+    }
+
+    private struct DayBucket {
+        let start: Date
+        let nextDay: Date
+        let key: String
+        let durationLimit: TimeInterval
+    }
+
+    private struct DayBucketCache {
+        let calendar: Calendar
+        let canCache: Bool
+        private var cached: DayBucket?
+
+        init(calendar: Calendar) {
+            self.calendar = calendar
+            self.canCache = calendar != .autoupdatingCurrent
+        }
+
+        mutating func bucket(for date: Date) -> DayBucket? {
+            if canCache, let cached, date >= cached.start && date < cached.nextDay {
+                return cached
             }
-            return max(currentDuration - previousDuration, 0)
+
+            guard let interval = calendar.dateInterval(of: .day, for: date), interval.duration > 0 else {
+                return nil
+            }
+
+            let bucket = DayBucket(
+                start: interval.start,
+                nextDay: interval.end,
+                key: computeDateKey(for: date),
+                durationLimit: interval.duration
+            )
+            if canCache {
+                cached = bucket
+            }
+            return bucket
+        }
+
+        mutating func dateKey(for date: Date) -> String {
+            bucket(for: date)?.key ?? computeDateKey(for: date)
+        }
+
+        func dateKeyWithoutClobberingCache(for date: Date) -> String {
+            if canCache, let cached, date >= cached.start && date < cached.nextDay {
+                return cached.key
+            }
+            return computeDateKey(for: date)
+        }
+
+        func computeDateKey(for date: Date) -> String {
+            let components = calendar.dateComponents([.year, .month, .day], from: date)
+            return Self.formatDateKey(
+                year: components.year ?? 0,
+                month: components.month ?? 0,
+                day: components.day ?? 0
+            )
+        }
+
+        private static func formatDateKey(year: Int, month: Int, day: Int) -> String {
+            guard (0...9999).contains(year), (0...99).contains(month), (0...99).contains(day) else {
+                return String(format: "%04d-%02d-%02d", year, month, day)
+            }
+            return String(unsafeUninitializedCapacity: 10) { buffer in
+                let zero = UInt8(ascii: "0")
+                let dash = UInt8(ascii: "-")
+                buffer[0] = zero &+ UInt8(year / 1000)
+                buffer[1] = zero &+ UInt8((year / 100) % 10)
+                buffer[2] = zero &+ UInt8((year / 10) % 10)
+                buffer[3] = zero &+ UInt8(year % 10)
+                buffer[4] = dash
+                buffer[5] = zero &+ UInt8(month / 10)
+                buffer[6] = zero &+ UInt8(month % 10)
+                buffer[7] = dash
+                buffer[8] = zero &+ UInt8(day / 10)
+                buffer[9] = zero &+ UInt8(day % 10)
+                return 10
+            }
         }
     }
 
@@ -71,15 +332,18 @@ final class ActivityBarCodingSessionStore: ObservableObject {
     @Published private(set) var activeSessionCount = 0
     private(set) var loadError: String?
 
-    private var activeSessions: [String: ActiveSession] = [:]
+    private var activeSessions = ActiveSessionTable()
     private let storage: PluginStorage
-    private let calendar: Calendar
     private let dateProvider: () -> Date
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
-    private var dailyIntervalCoverage: [String: IntervalCoverage] = [:]
-    private var projectIntervalCoverage: [String: [String: IntervalCoverage]] = [:]
-    private var toolIntervalCoverage: [String: [String: IntervalCoverage]] = [:]
+    private var coverage = CoverageState()
+    private var dayBucketCache: DayBucketCache
+    private var cachedSortedDateKeys: [String]?
+    private var encodedDayEntries: [String: Data] = [:]
+    private var dirtyEncodedKeys: Set<String> = []
+    private var cachedEncodedPayloadBytes = 0
+    private var hasEncodedAllDays = false
 
     init(
         storage: PluginStorage,
@@ -87,7 +351,7 @@ final class ActivityBarCodingSessionStore: ObservableObject {
         dateProvider: @escaping () -> Date = Date.init
     ) {
         self.storage = storage
-        self.calendar = calendar
+        self.dayBucketCache = DayBucketCache(calendar: calendar)
         self.dateProvider = dateProvider
         let loaded = Self.loadDays(storage: storage, decoder: decoder)
         self.days = loaded.days
@@ -98,11 +362,17 @@ final class ActivityBarCodingSessionStore: ObservableObject {
     }
 
     var today: ActivityBarCodingDailyStats {
-        days[dateKey(for: dateProvider())] ?? ActivityBarCodingDailyStats(date: dateKey(for: dateProvider()))
+        let key = dayBucketCache.dateKey(for: dateProvider())
+        return days[key] ?? ActivityBarCodingDailyStats(date: key)
     }
 
     var sortedDateKeys: [String] {
-        days.keys.sorted()
+        if let cachedSortedDateKeys {
+            return cachedSortedDateKeys
+        }
+        let sorted = days.keys.sorted()
+        cachedSortedDateKeys = sorted
+        return sorted
     }
 
     func stats(for date: String) -> ActivityBarCodingDailyStats {
@@ -112,12 +382,15 @@ final class ActivityBarCodingSessionStore: ObservableObject {
     func recentDays(count: Int, endingAt endDate: Date? = nil) -> [ActivityBarCodingDailyStats] {
         let end = endDate ?? dateProvider()
         let boundedCount = max(count, 1)
+        var result: [ActivityBarCodingDailyStats] = []
+        result.reserveCapacity(boundedCount)
 
-        return (0..<boundedCount).reversed().map { offset in
-            let date = calendar.date(byAdding: .day, value: -offset, to: end) ?? end
-            let key = dateKey(for: date)
-            return stats(for: key)
+        for offset in stride(from: boundedCount - 1, through: 0, by: -1) {
+            let date = dayBucketCache.calendar.date(byAdding: .day, value: -offset, to: end) ?? end
+            let key = dayBucketCache.dateKeyWithoutClobberingCache(for: date)
+            result.append(stats(for: key))
         }
+        return result
     }
 
     func handleEvent(_ event: ActivityBarHookEvent) {
@@ -126,58 +399,83 @@ final class ActivityBarCodingSessionStore: ObservableObject {
         let project = projectName(from: event.cwd)
         let sessionID = event.sessionID.isEmpty ? "unknown" : event.sessionID
         let tool = ActivityBarCodingTool.displayName(forSessionID: sessionID)
+        var didMutateDays = false
 
-        closeElapsedTime(for: sessionID, now: now, isConfirmed: true)
+        if let existing = activeSessions.session(for: sessionID) {
+            let outcome = closeElapsedTime(for: existing, now: now, isConfirmed: true)
+            if outcome.didMutateDays {
+                didMutateDays = true
+            }
+        }
 
-        if let prompt = event.userPrompt, event.event == .userPromptSubmit {
-            addWords(countWords(prompt), project: project, tool: tool)
+        if event.event == .userPromptSubmit, let prompt = event.userPrompt {
+            let words = countWords(prompt)
+            if words > 0 {
+                addWords(words, project: project, tool: tool, at: now)
+                didMutateDays = true
+            }
         }
 
         if event.event == .preToolUse {
-            addToolCall(project: project, tool: tool)
+            addToolCall(project: project, tool: tool, at: now)
+            didMutateDays = true
         }
 
         switch event.event {
         case .sessionEnd:
-            activeSessions.removeValue(forKey: sessionID)
+            activeSessions.remove(sessionID: sessionID)
         default:
-            activeSessions[sessionID] = ActiveSession(
-                project: project,
-                tool: tool,
-                status: event.status,
-                lastEventAt: now,
-                accountedThrough: now
+            activeSessions.upsert(
+                ActiveSession(
+                    project: project,
+                    tool: tool,
+                    status: event.status,
+                    lastEventAt: now,
+                    accountedThrough: now
+                ),
+                for: sessionID
             )
         }
 
-        closeAndRemoveStaleSessions(excluding: sessionID, now: now)
-        activeSessionCount = activeSessions.count
-        persist()
+        if closeAndRemoveStaleSessions(now: now) {
+            didMutateDays = true
+        }
+        syncActiveSessionCount()
+        if didMutateDays {
+            persist()
+        }
     }
 
     func flushActiveDurations() {
         guard loadError == nil else { return }
+        guard !activeSessions.isEmpty else { return }
         let now = dateProvider()
-        for sessionID in Array(activeSessions.keys) {
-            closeElapsedTime(for: sessionID, now: now, isConfirmed: false)
+        var didMutateDays = false
+
+        for index in activeSessions.indices {
+            let session = activeSessions.session(at: index)
+            let outcome = closeElapsedTime(for: session, now: now, isConfirmed: false)
+            activeSessions.setAccountedThrough(outcome.accountedThrough, at: index)
+            if outcome.didMutateDays {
+                didMutateDays = true
+            }
         }
+
         removeStaleSessions(now: now)
-        activeSessionCount = activeSessions.count
-        persist()
+        syncActiveSessionCount()
+        if didMutateDays {
+            persist()
+        }
     }
 
     struct PreparedTodayReset {
         fileprivate let previousDays: [String: ActivityBarCodingDailyStats]
         fileprivate let previousRawValue: Any?
-        fileprivate let previousActiveSessions: [String: ActiveSession]
-        fileprivate let previousDailyIntervalCoverage: [String: IntervalCoverage]
-        fileprivate let previousProjectIntervalCoverage: [String: [String: IntervalCoverage]]
-        fileprivate let previousToolIntervalCoverage: [String: [String: IntervalCoverage]]
+        fileprivate let previousActiveSessions: ActiveSessionTable
+        fileprivate let previousCoverage: CoverageState
         fileprivate let candidateDays: [String: ActivityBarCodingDailyStats]
-        fileprivate let candidateActiveSessions: [String: ActiveSession]
-        fileprivate let candidateDailyIntervalCoverage: [String: IntervalCoverage]
-        fileprivate let candidateProjectIntervalCoverage: [String: [String: IntervalCoverage]]
-        fileprivate let candidateToolIntervalCoverage: [String: [String: IntervalCoverage]]
+        fileprivate let candidateActiveSessions: ActiveSessionTable
+        fileprivate let candidateCoverage: CoverageState
         fileprivate let candidateData: Data
     }
 
@@ -185,36 +483,28 @@ final class ActivityBarCodingSessionStore: ObservableObject {
         guard loadError == nil else { return nil }
         let previousDays = days
         let previousActiveSessions = activeSessions
-        let previousDailyIntervalCoverage = dailyIntervalCoverage
-        let previousProjectIntervalCoverage = projectIntervalCoverage
-        let previousToolIntervalCoverage = toolIntervalCoverage
+        let previousCoverage = coverage
 
-        applyTodayResetInMemory(at: dateProvider())
-        let candidateDays = days
-        let candidateActiveSessions = activeSessions
-        let candidateDailyIntervalCoverage = dailyIntervalCoverage
-        let candidateProjectIntervalCoverage = projectIntervalCoverage
-        let candidateToolIntervalCoverage = toolIntervalCoverage
+        var candidateDays = previousDays
+        var candidateActiveSessions = previousActiveSessions
+        var candidateCoverage = previousCoverage
 
-        days = previousDays
-        activeSessions = previousActiveSessions
-        dailyIntervalCoverage = previousDailyIntervalCoverage
-        projectIntervalCoverage = previousProjectIntervalCoverage
-        toolIntervalCoverage = previousToolIntervalCoverage
+        applyTodayReset(
+            at: dateProvider(),
+            days: &candidateDays,
+            activeSessions: &candidateActiveSessions,
+            coverage: &candidateCoverage
+        )
 
         guard let candidateData = try? encoder.encode(candidateDays) else { return nil }
         return PreparedTodayReset(
             previousDays: previousDays,
             previousRawValue: storage.object(forKey: StorageKey.days),
             previousActiveSessions: previousActiveSessions,
-            previousDailyIntervalCoverage: previousDailyIntervalCoverage,
-            previousProjectIntervalCoverage: previousProjectIntervalCoverage,
-            previousToolIntervalCoverage: previousToolIntervalCoverage,
+            previousCoverage: previousCoverage,
             candidateDays: candidateDays,
             candidateActiveSessions: candidateActiveSessions,
-            candidateDailyIntervalCoverage: candidateDailyIntervalCoverage,
-            candidateProjectIntervalCoverage: candidateProjectIntervalCoverage,
-            candidateToolIntervalCoverage: candidateToolIntervalCoverage,
+            candidateCoverage: candidateCoverage,
             candidateData: candidateData
         )
     }
@@ -236,9 +526,10 @@ final class ActivityBarCodingSessionStore: ObservableObject {
 
         days = prepared.candidateDays
         activeSessions = prepared.candidateActiveSessions
-        dailyIntervalCoverage = prepared.candidateDailyIntervalCoverage
-        projectIntervalCoverage = prepared.candidateProjectIntervalCoverage
-        toolIntervalCoverage = prepared.candidateToolIntervalCoverage
+        coverage = prepared.candidateCoverage
+        syncActiveSessionCount()
+        cachedSortedDateKeys = nil
+        invalidateEncodedDaysCache()
         loadError = nil
         return .committed
     }
@@ -256,9 +547,10 @@ final class ActivityBarCodingSessionStore: ObservableObject {
         }
         days = prepared.previousDays
         activeSessions = prepared.previousActiveSessions
-        dailyIntervalCoverage = prepared.previousDailyIntervalCoverage
-        projectIntervalCoverage = prepared.previousProjectIntervalCoverage
-        toolIntervalCoverage = prepared.previousToolIntervalCoverage
+        coverage = prepared.previousCoverage
+        syncActiveSessionCount()
+        cachedSortedDateKeys = nil
+        invalidateEncodedDaysCache()
         loadError = nil
         return true
     }
@@ -269,209 +561,262 @@ final class ActivityBarCodingSessionStore: ObservableObject {
         return commitTodayReset(prepared)
     }
 
-    private func applyTodayResetInMemory(at now: Date) {
-        let key = dateKey(for: now)
+    private func applyTodayReset(
+        at now: Date,
+        days targetDays: inout [String: ActivityBarCodingDailyStats],
+        activeSessions targetActiveSessions: inout ActiveSessionTable,
+        coverage targetCoverage: inout CoverageState
+    ) {
+        let key = dayBucketCache.dateKey(for: now)
 
         // Preserve any portion belonging to an earlier calendar day, then cut
         // every active interval at the reset boundary. A later Stop event must
         // only restore activity that happened after the user cleared today.
-        for sessionID in Array(activeSessions.keys) {
-            closeElapsedTime(for: sessionID, now: now, isConfirmed: false)
-            guard var session = activeSessions[sessionID] else {
-                continue
+        for index in targetActiveSessions.indices {
+            let session = targetActiveSessions.session(at: index)
+            _ = Self.closeElapsedTime(
+                for: session,
+                now: now,
+                isConfirmed: false,
+                dayBucketCache: &dayBucketCache,
+                coverage: &targetCoverage
+            ) { segmentKey, project, tool, deltas, durationLimit in
+                Self.applyDurationDelta(
+                    to: &targetDays[segmentKey, default: ActivityBarCodingDailyStats(date: segmentKey)],
+                    project: project,
+                    tool: tool,
+                    dailyDelta: deltas.daily,
+                    projectDelta: deltas.project,
+                    toolDelta: deltas.tool,
+                    durationLimit: durationLimit
+                )
             }
-            session.accountedThrough = max(session.accountedThrough, now)
-            activeSessions[sessionID] = session
+            targetActiveSessions.setAccountedThrough(max(session.accountedThrough, now), at: index)
         }
 
-        days[key] = ActivityBarCodingDailyStats(date: key)
-        dailyIntervalCoverage.removeValue(forKey: key)
-        projectIntervalCoverage.removeValue(forKey: key)
-        toolIntervalCoverage.removeValue(forKey: key)
+        targetDays[key] = ActivityBarCodingDailyStats(date: key)
+        targetCoverage.removeAll(forKey: key)
     }
 
-    private func closeElapsedTime(for sessionID: String, now: Date, isConfirmed: Bool) {
-        guard var session = activeSessions[sessionID] else {
-            return
+    private func closeElapsedTime(
+        for session: ActiveSession,
+        now: Date,
+        isConfirmed: Bool
+    ) -> (accountedThrough: Date, didMutateDays: Bool) {
+        Self.closeElapsedTime(
+            for: session,
+            now: now,
+            isConfirmed: isConfirmed,
+            dayBucketCache: &dayBucketCache,
+            coverage: &coverage
+        ) { segmentKey, project, tool, deltas, durationLimit in
+            let previousCount = days.count
+            Self.applyDurationDelta(
+                to: &days[segmentKey, default: ActivityBarCodingDailyStats(date: segmentKey)],
+                project: project,
+                tool: tool,
+                dailyDelta: deltas.daily,
+                projectDelta: deltas.project,
+                toolDelta: deltas.tool,
+                durationLimit: durationLimit
+            )
+            if days.count != previousCount {
+                cachedSortedDateKeys = nil
+            }
+            markDayDirtyForEncoding(segmentKey)
         }
+    }
 
-        let limit = isConfirmed ? Self.maximumEventGap : Self.unconfirmedActivityLimit
+    private static func closeElapsedTime(
+        for session: ActiveSession,
+        now: Date,
+        isConfirmed: Bool,
+        dayBucketCache: inout DayBucketCache,
+        coverage: inout CoverageState,
+        applyDelta: (
+            _ key: String,
+            _ project: String,
+            _ tool: String,
+            _ deltas: (daily: TimeInterval, project: TimeInterval, tool: TimeInterval),
+            _ durationLimit: TimeInterval
+        ) -> Void
+    ) -> (accountedThrough: Date, didMutateDays: Bool) {
+        let limit = isConfirmed ? maximumEventGap : unconfirmedActivityLimit
         let boundedEnd = min(now, session.lastEventAt.addingTimeInterval(limit))
+        var didMutateDays = false
         if boundedEnd.timeIntervalSince(session.accountedThrough) > 0.5,
            session.status != .waitingForInput,
            session.status != .ended {
-            recordActiveInterval(
+            didMutateDays = recordActiveInterval(
                 from: session.accountedThrough,
                 to: boundedEnd,
                 project: session.project,
-                tool: session.tool
+                tool: session.tool,
+                dayBucketCache: &dayBucketCache,
+                coverage: &coverage,
+                applyDelta: applyDelta
             )
         }
 
-        session.accountedThrough = max(session.accountedThrough, boundedEnd)
-        activeSessions[sessionID] = session
+        return (max(session.accountedThrough, boundedEnd), didMutateDays)
     }
 
-    private func closeAndRemoveStaleSessions(excluding sessionID: String, now: Date) {
-        for candidateID in Array(activeSessions.keys) where candidateID != sessionID {
-            guard let session = activeSessions[candidateID],
-                  now.timeIntervalSince(session.lastEventAt) > Self.maximumEventGap else {
-                continue
+    private func closeAndRemoveStaleSessions(now: Date) -> Bool {
+        var didMutateDays = false
+        while let stale = activeSessions.popStale(now: now, maximumEventGap: Self.maximumEventGap) {
+            let outcome = closeElapsedTime(for: stale, now: now, isConfirmed: false)
+            if outcome.didMutateDays {
+                didMutateDays = true
             }
-
-            closeElapsedTime(for: candidateID, now: now, isConfirmed: false)
-            activeSessions.removeValue(forKey: candidateID)
         }
+        return didMutateDays
     }
 
     private func removeStaleSessions(now: Date) {
-        for sessionID in Array(activeSessions.keys) {
-            guard let session = activeSessions[sessionID],
-                  now.timeIntervalSince(session.lastEventAt) > Self.maximumEventGap else {
-                continue
-            }
-            activeSessions.removeValue(forKey: sessionID)
+        while activeSessions.popStale(now: now, maximumEventGap: Self.maximumEventGap) != nil {}
+    }
+
+    private func syncActiveSessionCount() {
+        let currentCount = activeSessions.count
+        if activeSessionCount != currentCount {
+            activeSessionCount = currentCount
         }
     }
 
-    private func addWords(_ count: Int, project: String, tool: String) {
-        guard count > 0 else {
-            return
-        }
-
-        mutateToday(project: project, tool: tool) { day, projectStats, toolStats in
+    private func addWords(_ count: Int, project rawProject: String, tool rawTool: String, at now: Date) {
+        let project = Self.normalizedProject(rawProject)
+        let tool = Self.normalizedTool(rawTool)
+        mutateDay(at: now) { day in
             day.wordCount += count
-            projectStats.wordCount += count
-            toolStats.wordCount += count
+            day.perProject[project, default: ActivityBarProjectStats()].wordCount += count
+            day.perTool[tool, default: ActivityBarProjectStats()].wordCount += count
         }
     }
 
-    private func addToolCall(project: String, tool: String) {
-        mutateToday(project: project, tool: tool) { day, projectStats, toolStats in
+    private func addToolCall(project rawProject: String, tool rawTool: String, at now: Date) {
+        let project = Self.normalizedProject(rawProject)
+        let tool = Self.normalizedTool(rawTool)
+        mutateDay(at: now) { day in
             day.toolCallCount += 1
-            projectStats.toolCallCount += 1
-            toolStats.toolCallCount += 1
+            day.perProject[project, default: ActivityBarProjectStats()].toolCallCount += 1
+            day.perTool[tool, default: ActivityBarProjectStats()].toolCallCount += 1
         }
     }
 
-    private func recordActiveInterval(from start: Date, to end: Date, project rawProject: String, tool rawTool: String) {
+    private static func recordActiveInterval(
+        from start: Date,
+        to end: Date,
+        project rawProject: String,
+        tool rawTool: String,
+        dayBucketCache: inout DayBucketCache,
+        coverage: inout CoverageState,
+        applyDelta: (
+            _ key: String,
+            _ project: String,
+            _ tool: String,
+            _ deltas: (daily: TimeInterval, project: TimeInterval, tool: TimeInterval),
+            _ durationLimit: TimeInterval
+        ) -> Void
+    ) -> Bool {
         guard end > start else {
-            return
+            return false
         }
 
         let project = normalizedProject(rawProject)
         let tool = normalizedTool(rawTool)
         var segmentStart = start
+        var didMutate = false
 
         while segmentStart < end {
-            let dayStart = calendar.startOfDay(for: segmentStart)
-            guard let nextDay = calendar.date(byAdding: .day, value: 1, to: dayStart), nextDay > segmentStart else {
-                return
+            guard let bucket = dayBucketCache.bucket(for: segmentStart), bucket.nextDay > segmentStart else {
+                return didMutate
             }
 
-            let segmentEnd = min(end, nextDay)
-            let key = dateKey(for: segmentStart)
-            let dailyDelta = Self.insertCoverage(
-                in: &dailyIntervalCoverage,
-                date: key,
+            let segmentEnd = min(end, bucket.nextDay)
+            let deltas = coverage.insert(
+                key: bucket.key,
+                project: project,
+                tool: tool,
                 from: segmentStart,
                 to: segmentEnd
-            )
-            let projectDelta = Self.insertCoverage(
-                in: &projectIntervalCoverage,
-                date: key,
-                name: project,
-                from: segmentStart,
-                to: segmentEnd
-            )
-            let toolDelta = Self.insertCoverage(
-                in: &toolIntervalCoverage,
-                date: key,
-                name: tool,
-                from: segmentStart,
-                to: segmentEnd
-            )
-            let durationLimit = maximumDuration(forDateKey: key)
-            var day = days[key] ?? ActivityBarCodingDailyStats(date: key)
-            var projectStats = day.perProject[project] ?? ActivityBarProjectStats()
-            var toolStats = day.perTool[tool] ?? ActivityBarProjectStats()
-
-            day.durationSeconds = clampedDuration(day.durationSeconds + dailyDelta, limit: durationLimit)
-            projectStats.durationSeconds = clampedDuration(
-                projectStats.durationSeconds + projectDelta,
-                limit: durationLimit
-            )
-            toolStats.durationSeconds = clampedDuration(
-                toolStats.durationSeconds + toolDelta,
-                limit: durationLimit
             )
 
-            day.perProject[project] = projectStats
-            day.perTool[tool] = toolStats
-            days[key] = day
+            if deltas.daily > 0 || deltas.project > 0 || deltas.tool > 0 {
+                applyDelta(bucket.key, project, tool, deltas, bucket.durationLimit)
+                didMutate = true
+            }
+
             segmentStart = segmentEnd
         }
+
+        return didMutate
     }
 
-    private static func insertCoverage(
-        in coverage: inout [String: IntervalCoverage],
-        date: String,
-        from start: Date,
-        to end: Date
-    ) -> TimeInterval {
-        var dayCoverage = coverage[date] ?? IntervalCoverage()
-        let delta = dayCoverage.insert(from: start, to: end)
-        coverage[date] = dayCoverage
-        return delta
-    }
-
-    private static func insertCoverage(
-        in coverage: inout [String: [String: IntervalCoverage]],
-        date: String,
-        name: String,
-        from start: Date,
-        to end: Date
-    ) -> TimeInterval {
-        var namedCoverage = coverage[date] ?? [:]
-        var intervals = namedCoverage[name] ?? IntervalCoverage()
-        let delta = intervals.insert(from: start, to: end)
-        namedCoverage[name] = intervals
-        coverage[date] = namedCoverage
-        return delta
-    }
-
-    private func mutateToday(
-        project rawProject: String,
-        tool rawTool: String,
-        update: (inout ActivityBarCodingDailyStats, inout ActivityBarProjectStats, inout ActivityBarProjectStats) -> Void
+    private static func applyDurationDelta(
+        to day: inout ActivityBarCodingDailyStats,
+        project: String,
+        tool: String,
+        dailyDelta: TimeInterval,
+        projectDelta: TimeInterval,
+        toolDelta: TimeInterval,
+        durationLimit: TimeInterval
     ) {
-        guard loadError == nil else { return }
-        let project = normalizedProject(rawProject)
-        let tool = normalizedTool(rawTool)
-        let key = dateKey(for: dateProvider())
-        var day = days[key] ?? ActivityBarCodingDailyStats(date: key)
-        var projectStats = day.perProject[project] ?? ActivityBarProjectStats()
-        var toolStats = day.perTool[tool] ?? ActivityBarProjectStats()
-
-        update(&day, &projectStats, &toolStats)
-
-        day.perProject[project] = projectStats
-        day.perTool[tool] = toolStats
-        days[key] = day
+        day.durationSeconds = clampedDuration(day.durationSeconds + dailyDelta, limit: durationLimit)
+        clampAndAddDuration(
+            &day.perProject[project, default: ActivityBarProjectStats()],
+            delta: projectDelta,
+            limit: durationLimit
+        )
+        clampAndAddDuration(
+            &day.perTool[tool, default: ActivityBarProjectStats()],
+            delta: toolDelta,
+            limit: durationLimit
+        )
     }
 
-    private func normalizedProject(_ project: String) -> String {
+    private static func clampAndAddDuration(
+        _ stats: inout ActivityBarProjectStats,
+        delta: TimeInterval,
+        limit: TimeInterval
+    ) {
+        stats.durationSeconds = clampedDuration(stats.durationSeconds + delta, limit: limit)
+    }
+
+    private func mutateDay(
+        at date: Date,
+        update: (inout ActivityBarCodingDailyStats) -> Void
+    ) {
+        let key = dayBucketCache.dateKey(for: date)
+        let previousCount = days.count
+
+        update(&days[key, default: ActivityBarCodingDailyStats(date: key)])
+
+        if days.count != previousCount {
+            cachedSortedDateKeys = nil
+        }
+        markDayDirtyForEncoding(key)
+    }
+
+    private static func normalizedProject(_ project: String) -> String {
         project.isEmpty ? "Unknown" : project
     }
 
-    private func normalizedTool(_ tool: String) -> String {
+    private static func normalizedTool(_ tool: String) -> String {
         tool.isEmpty ? ActivityBarCodingTool.claudeCode.rawValue : tool
     }
 
     private func countWords(_ prompt: String) -> Int {
-        prompt
-            .split { $0.isWhitespace || $0.isNewline }
-            .count
+        var count = 0
+        var inWord = false
+        for character in prompt {
+            if character.isWhitespace || character.isNewline {
+                inWord = false
+            } else if !inWord {
+                inWord = true
+                count += 1
+            }
+        }
+        return count
     }
 
     private func projectName(from cwd: String?) -> String {
@@ -479,52 +824,91 @@ final class ActivityBarCodingSessionStore: ObservableObject {
             return "Unknown"
         }
 
-        return URL(fileURLWithPath: cwd).lastPathComponent
-    }
+        let slash = UInt8(ascii: "/")
+        let utf8 = cwd.utf8
+        var end = utf8.endIndex
+        while end > utf8.startIndex {
+            let prev = utf8.index(before: end)
+            if utf8[prev] == slash {
+                end = prev
+            } else {
+                break
+            }
+        }
 
-    private func dateKey(for date: Date) -> String {
-        let components = calendar.dateComponents([.year, .month, .day], from: date)
-        let year = components.year ?? 0
-        let month = components.month ?? 0
-        let day = components.day ?? 0
-        return String(format: "%04d-%02d-%02d", year, month, day)
+        guard end > utf8.startIndex else {
+            return "/"
+        }
+
+        var start = end
+        while start > utf8.startIndex {
+            let prev = utf8.index(before: start)
+            if utf8[prev] == slash {
+                break
+            }
+            start = prev
+        }
+
+        let component = cwd[start..<end]
+        if component == "." || component == ".." {
+            return URL(fileURLWithPath: cwd).lastPathComponent
+        }
+        return String(component)
     }
 
     private func sanitizeStoredDurations() {
-        var changed = false
+        var changedKeys: [(key: String, limit: TimeInterval)] = []
 
-        for key in Array(days.keys) {
+        for (key, day) in days {
+            let durationLimit = maximumDuration(forDateKey: key)
+            var dayChanged = Self.clampedDuration(day.durationSeconds, limit: durationLimit) != day.durationSeconds
+            if !dayChanged {
+                for stats in day.perProject.values {
+                    if Self.clampedDuration(stats.durationSeconds, limit: durationLimit) != stats.durationSeconds {
+                        dayChanged = true
+                        break
+                    }
+                }
+            }
+            if !dayChanged {
+                for stats in day.perTool.values {
+                    if Self.clampedDuration(stats.durationSeconds, limit: durationLimit) != stats.durationSeconds {
+                        dayChanged = true
+                        break
+                    }
+                }
+            }
+
+            if dayChanged {
+                changedKeys.append((key, durationLimit))
+            }
+        }
+
+        guard !changedKeys.isEmpty else {
+            return
+        }
+
+        for (key, durationLimit) in changedKeys {
             guard var day = days[key] else {
                 continue
             }
-
-            let original = day
-            let durationLimit = maximumDuration(forDateKey: key)
-            day.durationSeconds = clampedDuration(day.durationSeconds, limit: durationLimit)
-
-            for name in Array(day.perProject.keys) {
-                guard var stats = day.perProject[name] else {
-                    continue
-                }
-                stats.durationSeconds = clampedDuration(stats.durationSeconds, limit: durationLimit)
-                day.perProject[name] = stats
+            day.durationSeconds = Self.clampedDuration(day.durationSeconds, limit: durationLimit)
+            for index in day.perProject.indices {
+                day.perProject.values[index].durationSeconds = Self.clampedDuration(
+                    day.perProject.values[index].durationSeconds,
+                    limit: durationLimit
+                )
             }
-
-            for name in Array(day.perTool.keys) {
-                guard var stats = day.perTool[name] else {
-                    continue
-                }
-                stats.durationSeconds = clampedDuration(stats.durationSeconds, limit: durationLimit)
-                day.perTool[name] = stats
+            for index in day.perTool.indices {
+                day.perTool.values[index].durationSeconds = Self.clampedDuration(
+                    day.perTool.values[index].durationSeconds,
+                    limit: durationLimit
+                )
             }
-
             days[key] = day
-            changed = changed || day != original
         }
 
-        if changed {
-            persist()
-        }
+        persist()
     }
 
     private func maximumDuration(forDateKey key: String) -> TimeInterval {
@@ -533,6 +917,7 @@ final class ActivityBarCodingSessionStore: ObservableObject {
             return 24 * 60 * 60
         }
 
+        let calendar = dayBucketCache.calendar
         let components = DateComponents(
             calendar: calendar,
             timeZone: calendar.timeZone,
@@ -540,28 +925,120 @@ final class ActivityBarCodingSessionStore: ObservableObject {
             month: values[1],
             day: values[2]
         )
-        guard let date = calendar.date(from: components) else {
+        guard let date = calendar.date(from: components),
+              let interval = calendar.dateInterval(of: .day, for: date),
+              interval.duration > 0 else {
             return 24 * 60 * 60
         }
-
-        let start = calendar.startOfDay(for: date)
-        guard let end = calendar.date(byAdding: .day, value: 1, to: start) else {
-            return 24 * 60 * 60
-        }
-        return end.timeIntervalSince(start)
+        return interval.duration
     }
 
-    private func clampedDuration(_ duration: TimeInterval, limit: TimeInterval) -> TimeInterval {
+    private static func clampedDuration(_ duration: TimeInterval, limit: TimeInterval) -> TimeInterval {
         guard duration.isFinite else {
             return 0
         }
         return min(max(duration, 0), limit)
     }
 
+    private func markDayDirtyForEncoding(_ key: String) {
+        if hasEncodedAllDays {
+            dirtyEncodedKeys.insert(key)
+        }
+    }
+
+    private func invalidateEncodedDaysCache() {
+        encodedDayEntries.removeAll(keepingCapacity: true)
+        dirtyEncodedKeys.removeAll(keepingCapacity: true)
+        cachedEncodedPayloadBytes = 0
+        hasEncodedAllDays = false
+    }
+
+    private static func encodeDayEntry(
+        key: String,
+        value: ActivityBarCodingDailyStats,
+        encoder: JSONEncoder
+    ) throws -> Data {
+        let encodedKey = try encodeJSONKey(key, encoder: encoder)
+        let encodedValue = try encoder.encode(value)
+        var entry = Data()
+        entry.reserveCapacity(encodedKey.count + 1 + encodedValue.count)
+        entry.append(encodedKey)
+        entry.append(UInt8(ascii: ":"))
+        entry.append(encodedValue)
+        return entry
+    }
+
+    private static func encodeJSONKey(_ key: String, encoder: JSONEncoder) throws -> Data {
+        let utf8 = key.utf8
+        let space = UInt8(ascii: " ")
+        let quote = UInt8(ascii: "\"")
+        let slash = UInt8(ascii: "/")
+        let backslash = UInt8(ascii: "\\")
+        var isSafeASCII = true
+        for byte in utf8 {
+            if byte < space || byte == quote || byte == slash || byte == backslash || byte >= 0x7F {
+                isSafeASCII = false
+                break
+            }
+        }
+        if isSafeASCII {
+            var data = Data()
+            data.reserveCapacity(utf8.count + 2)
+            data.append(quote)
+            data.append(contentsOf: utf8)
+            data.append(quote)
+            return data
+        }
+        return try encoder.encode(key)
+    }
+
+    private func encodeDays() throws -> Data {
+        if !hasEncodedAllDays {
+            var entries: [String: Data] = Dictionary(minimumCapacity: days.count)
+            var payloadBytes = 0
+            for (key, value) in days {
+                let entryData = try Self.encodeDayEntry(key: key, value: value, encoder: encoder)
+                entries[key] = entryData
+                payloadBytes += entryData.count
+            }
+            encodedDayEntries = entries
+            cachedEncodedPayloadBytes = payloadBytes
+            dirtyEncodedKeys.removeAll(keepingCapacity: true)
+            hasEncodedAllDays = true
+        } else {
+            while let key = dirtyEncodedKeys.first {
+                if let value = days[key] {
+                    let entryData = try Self.encodeDayEntry(key: key, value: value, encoder: encoder)
+                    if let previous = encodedDayEntries.updateValue(entryData, forKey: key) {
+                        cachedEncodedPayloadBytes -= previous.count
+                    }
+                    cachedEncodedPayloadBytes += entryData.count
+                }
+                dirtyEncodedKeys.remove(key)
+            }
+        }
+
+        var result = Data()
+        let entryCount = encodedDayEntries.count
+        result.reserveCapacity(cachedEncodedPayloadBytes + max(entryCount - 1, 0) + 2)
+        result.append(UInt8(ascii: "{"))
+        var isFirst = true
+        let comma = UInt8(ascii: ",")
+        for entryData in encodedDayEntries.values {
+            if !isFirst {
+                result.append(comma)
+            }
+            isFirst = false
+            result.append(entryData)
+        }
+        result.append(UInt8(ascii: "}"))
+        return result
+    }
+
     private func persist() {
         guard loadError == nil else { return }
         do {
-            let data = try encoder.encode(days)
+            let data = try encodeDays()
             storage.set(data, forKey: StorageKey.days)
         } catch {
             ActivityBarLog.hooks.error("Failed to persist coding stats: \(error.localizedDescription, privacy: .public)")
@@ -572,6 +1049,8 @@ final class ActivityBarCodingSessionStore: ObservableObject {
         let loaded = Self.loadDays(storage: storage, decoder: decoder)
         days = loaded.days
         loadError = loaded.error
+        cachedSortedDateKeys = nil
+        invalidateEncodedDaysCache()
     }
 
     private static func loadDays(
