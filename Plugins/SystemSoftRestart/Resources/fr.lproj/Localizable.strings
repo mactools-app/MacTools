@@ -28,12 +28,17 @@
 "settings.behavior.title" = "Comportement de récupération";
 "settings.reopenApps.title" = "Rouvrir les apps";
 "settings.reopenApps.description" = "Rouvre les apps qui étaient en cours d’exécution avant le redémarrage logiciel.";
+"settings.reopenApps.keywords" = "restaurer les apps, relancer les applications, récupération";
 "settings.preserveDock.title" = "Conserver la disposition du Dock";
 "settings.preserveDock.description" = "Sauvegarde les réglages du Dock avant le redémarrage des services, puis les restaure ensuite.";
+"settings.preserveDock.keywords" = "sauvegarde du Dock, restaurer le Dock, disposition du Dock";
+"settings.shortcuts.title" = "Raccourcis";
+"settings.shortcuts.description" = "Attribuez un raccourci global pour Redémarrage logiciel du système. Une confirmation reste requise avant l’exécution.";
 "settings.safety.title" = "Sécurité";
 "settings.safety.footer" = "Cette opération ne recharge pas le noyau et ne corrige pas les problèmes matériels. Enregistrez tout votre travail avant de l’exécuter.";
 "settings.confirmation.title" = "Toujours confirmer avant l’exécution";
 "settings.confirmation.description" = "La confirmation ne peut pas être désactivée et l’action ne s’exécute jamais silencieusement dans une automatisation.";
+"settings.confirmation.keywords" = "invite de confirmation, sécurité, automatisation, launchd";
 "settings.confirmation.status" = "Activé";
 "status.running" = "Redémarrage logiciel du système en cours";
 "status.unavailable" = "Composant de redémarrage logiciel indisponible";

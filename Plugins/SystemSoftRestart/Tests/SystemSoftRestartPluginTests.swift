@@ -159,6 +159,73 @@ final class SystemSoftRestartPluginTests: XCTestCase {
         XCTAssertFalse(plugin.actionAvailability(for: ActionReference(key: definition.key)).isAvailable)
     }
 
+    func testActionShortcutSettingsExposeCanonicalRestartActionAfterBehaviorSection() throws {
+        let plugin = makePlugin()
+        let configuration = plugin.actionShortcutSettingsConfiguration
+        let canonicalActionIDs = Set(plugin.actionDefinitions.map(\.key.actionID))
+        let sections = try settingsSections(for: plugin)
+
+        XCTAssertEqual(configuration.actionIDs, canonicalActionIDs)
+        XCTAssertEqual(configuration.actionIDs, ["restart-user-services"])
+        XCTAssertEqual(configuration.systemImage, "command")
+        XCTAssertFalse(configuration.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse(
+            (configuration.description ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
+        )
+        XCTAssertEqual(configuration.placementAfterSectionID, "behavior")
+        XCTAssertTrue(sections.contains { $0.id == configuration.placementAfterSectionID })
+    }
+
+    func testDeclarativeSettingsRowsResolveLocalizedKeywordsAndShortcutCopy() throws {
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+
+        let bundle = try makeLocalizedTestBundle(
+            in: temporaryDirectory,
+            strings: [
+                "metadata.title": "System Soft Restart",
+                "confirm.action": "Restart User Services",
+                "settings.shortcuts.title": "Shortcuts",
+                "settings.shortcuts.description": "Assign a global shortcut for System Soft Restart.",
+                "settings.reopenApps.keywords": "restore apps, relaunch applications, recovery",
+                "settings.preserveDock.keywords": "Dock backup, restore Dock, Dock layout",
+                "settings.confirmation.keywords": "confirmation prompt, safety, automation, launchd",
+            ]
+        )
+        let plugin = makePlugin(localization: PluginLocalization(bundle: bundle))
+        let rowsByID = try settingsRowsByID(for: plugin)
+
+        let shortcutConfig = plugin.actionShortcutSettingsConfiguration
+        XCTAssertEqual(shortcutConfig.title, "Shortcuts")
+        XCTAssertEqual(shortcutConfig.description, "Assign a global shortcut for System Soft Restart.")
+
+        let reopenRow = try XCTUnwrap(rowsByID["reopens-applications"])
+        XCTAssertTrue(reopenRow.keywords.contains("restore apps"))
+        XCTAssertTrue(reopenRow.keywords.contains("relaunch applications"))
+        XCTAssertTrue(reopenRow.keywords.contains("Restart User Services"))
+        XCTAssertTrue(reopenRow.keywords.contains("soft restart"))
+        XCTAssertEqual(Set(reopenRow.keywords.map { $0.lowercased() }).count, reopenRow.keywords.count)
+
+        let dockRow = try XCTUnwrap(rowsByID["preserves-dock-layout"])
+        XCTAssertTrue(dockRow.keywords.contains("Dock backup"))
+        XCTAssertTrue(dockRow.keywords.contains("restore Dock"))
+        XCTAssertTrue(dockRow.keywords.contains("Dock"))
+        XCTAssertEqual(Set(dockRow.keywords.map { $0.lowercased() }).count, dockRow.keywords.count)
+
+        let confirmationRow = try XCTUnwrap(rowsByID["confirmation-policy"])
+        XCTAssertTrue(confirmationRow.keywords.contains("confirmation prompt"))
+        XCTAssertTrue(confirmationRow.keywords.contains("safety"))
+        XCTAssertTrue(confirmationRow.keywords.contains("automation"))
+        XCTAssertTrue(confirmationRow.keywords.contains("launchd"))
+        XCTAssertEqual(
+            Set(confirmationRow.keywords.map { $0.lowercased() }).count,
+            confirmationRow.keywords.count
+        )
+    }
+
     func testApplicationScannerReopensRegularAndStandaloneMenuBarApps() throws {
         let temporaryDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -253,14 +320,72 @@ final class SystemSoftRestartPluginTests: XCTestCase {
         storage: PluginStorage? = nil,
         runner: FakeSystemSoftRestartRunner? = nil,
         presenter: FakeSystemSoftRestartPresenter? = nil,
+        localization: PluginLocalization = PluginLocalization(bundle: .main),
         applicationURLs: [URL] = []
     ) -> SystemSoftRestartPlugin {
         SystemSoftRestartPlugin(
             storage: storage ?? SystemSoftRestartMemoryStorage(),
             runner: runner ?? FakeSystemSoftRestartRunner(),
             presenter: presenter ?? FakeSystemSoftRestartPresenter(),
+            localization: localization,
             applicationURLProvider: { applicationURLs }
         )
+    }
+
+    private func settingsSections(for plugin: SystemSoftRestartPlugin) throws -> [PluginSettingsSection] {
+        let page = try XCTUnwrap(plugin.settingsPage)
+        guard case let .form(sections) = page.body else {
+            XCTFail("Expected declarative form settings page")
+            return []
+        }
+        return sections
+    }
+
+    private func settingsRowsByID(for plugin: SystemSoftRestartPlugin) throws -> [String: PluginSettingsRow] {
+        let sections = try settingsSections(for: plugin)
+        let rows = sections.flatMap { section -> [PluginSettingsRow] in
+            guard case let .rows(rows) = section.content else { return [] }
+            return rows
+        }
+        return Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+    }
+
+    private func makeLocalizedTestBundle(
+        in directory: URL,
+        strings: [String: String]
+    ) throws -> Bundle {
+        let bundleURL = directory.appendingPathComponent("LocalizedTest.bundle", isDirectory: true)
+        let lprojURL = bundleURL
+            .appendingPathComponent("Contents/Resources/en.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: lprojURL, withIntermediateDirectories: true)
+
+        let infoPlist: [String: Any] = [
+            "CFBundleIdentifier": "cc.ggbond.tests.localized.\(UUID().uuidString)",
+            "CFBundlePackageType": "BNDL",
+            "CFBundleDevelopmentRegion": "en",
+        ]
+        let infoData = try PropertyListSerialization.data(
+            fromPropertyList: infoPlist,
+            format: .xml,
+            options: 0
+        )
+        try infoData.write(
+            to: bundleURL.appendingPathComponent("Contents/Info.plist", isDirectory: false)
+        )
+
+        let lines = strings
+            .sorted { $0.key < $1.key }
+            .map { key, value in
+                "\"\(key)\" = \"\(value)\";"
+            }
+            .joined(separator: "\n")
+        try lines.write(
+            to: lprojURL.appendingPathComponent("Localizable.strings", isDirectory: false),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        return try XCTUnwrap(Bundle(url: bundleURL))
     }
 
     private func makeApplicationBundle(
