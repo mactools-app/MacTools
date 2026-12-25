@@ -166,6 +166,7 @@ enum XcodeCleanFileSystemError: LocalizedError {
 }
 
 struct XcodeCleanScanner: XcodeCleanScanning {
+    private static let maxConcurrentSizing = 4
     let ruleCatalog: XcodeCleanRuleCatalog
     let fileSystem: XcodeCleanFileSystemProviding
     let allowedRoots: [String]
@@ -224,17 +225,16 @@ struct XcodeCleanScanner: XcodeCleanScanning {
                         )
                     )
 
-                    for path in matches {
-                        try Task.checkCancellation()
-                        let safety = safetyStatus(for: path)
-                        let size = safety.isCleanable ? ((try? fileSystem.sizeOfItem(at: path)) ?? 0) : 0
-                        try Task.checkCancellation()
+                    let statuses = matches.map { safetyStatus(for: $0) }
+                    let sizes = try await computeSizes(for: matches, statuses: statuses)
+                    try Task.checkCancellation()
+                    for index in matches.indices {
                         let candidate = XcodeCleanCandidate(
-                            id: "\(rule.id)::\(path)",
+                            id: "\(rule.id)::\(matches[index])",
                             category: category,
-                            path: path,
-                            sizeBytes: size,
-                            safety: safety
+                            path: matches[index],
+                            sizeBytes: sizes[index],
+                            safety: statuses[index]
                         )
                         candidates.append(candidate)
                         await progress(logMessage(for: candidate))
@@ -261,6 +261,54 @@ struct XcodeCleanScanner: XcodeCleanScanning {
             candidates: candidates,
             scannedAt: now()
         )
+    }
+
+    private func computeSizes(
+        for paths: [String],
+        statuses: [XcodeCleanSafetyStatus]
+    ) async throws -> [Int64] {
+        var sizes = Array(repeating: Int64(0), count: paths.count)
+        let cleanableIndices = paths.indices.filter { statuses[$0].isCleanable }
+        guard !cleanableIndices.isEmpty else { return sizes }
+        try Task.checkCancellation()
+        let fs = fileSystem
+        try await withThrowingTaskGroup(of: (Int, Int64).self) { group in
+            var nextCursor = 0
+            let initialCount = min(Self.maxConcurrentSizing, cleanableIndices.count)
+            while nextCursor < initialCount {
+                try Task.checkCancellation()
+                let idx = cleanableIndices[nextCursor]
+                let path = paths[idx]
+                nextCursor += 1
+                group.addTask {
+                    do {
+                        return (idx, try fs.sizeOfItem(at: path))
+                    } catch {
+                        if Task.isCancelled { throw CancellationError() }
+                        return (idx, 0)
+                    }
+                }
+            }
+            while let (idx, size) = try await group.next() {
+                sizes[idx] = size
+                if nextCursor < cleanableIndices.count {
+                    try Task.checkCancellation()
+                    let nextIdx = cleanableIndices[nextCursor]
+                    let path = paths[nextIdx]
+                    nextCursor += 1
+                    group.addTask {
+                        do {
+                            return (nextIdx, try fs.sizeOfItem(at: path))
+                        } catch {
+                            if Task.isCancelled { throw CancellationError() }
+                            return (nextIdx, 0)
+                        }
+                    }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        return sizes
     }
 
     private func safetyStatus(for path: String) -> XcodeCleanSafetyStatus {
