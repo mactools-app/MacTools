@@ -161,6 +161,46 @@ final class CloudflareR2PluginTests: XCTestCase {
         XCTAssertEqual(h.plugin.status, .idle)
     }
 
+    func testSettingsSearchEntriesAndFocusMetadataCoverSettingsSections() {
+        let h = makeHarness()
+        let entries = h.plugin.settingsSearchEntries
+        XCTAssertEqual(
+            entries.map(\.id),
+            [
+                R2SettingsSearchEntryID.guide,
+                R2SettingsSearchEntryID.credentials,
+                R2SettingsSearchEntryID.uploadOptions,
+            ]
+        )
+        for entry in entries {
+            XCTAssertFalse(entry.title.isEmpty, entry.id)
+            XCTAssertFalse(entry.description.isEmpty, entry.id)
+            XCTAssertFalse(entry.keywords.isEmpty, entry.id)
+            XCTAssertFalse(entry.systemImage.isEmpty, entry.id)
+        }
+
+        XCTAssertTrue(h.plugin.isSettingsSearchAvailable)
+        let focusTarget = h.plugin.settingsSearchFocusTarget
+        XCTAssertEqual(
+            focusTarget,
+            PluginSettingsSearchTarget(
+                pluginID: h.plugin.metadata.id,
+                entryID: R2SettingsSearchEntryID.credentials
+            )
+        )
+        XCTAssertTrue(entries.contains { $0.id == focusTarget?.entryID })
+
+        let controller = h.plugin.settingsSearchFocusController
+        XCTAssertFalse(controller.consumePendingFocusRequest())
+        h.plugin.focusSettingsSearch()
+        XCTAssertEqual(controller.requestID, 1)
+        XCTAssertTrue(controller.consumePendingFocusRequest())
+        XCTAssertFalse(controller.consumePendingFocusRequest())
+        h.plugin.focusSettingsSearch()
+        XCTAssertEqual(controller.requestID, 2)
+        XCTAssertTrue(controller.consumePendingFocusRequest())
+    }
+
     private func makeHarness(
         configured: Bool = true, fileURL: URL? = nil,
         uploader: R2UploaderMock = R2UploaderMock(

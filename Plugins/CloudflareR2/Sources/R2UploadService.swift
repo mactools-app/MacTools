@@ -280,6 +280,8 @@ enum R2PublicURLValidator {
 }
 
 enum R2RequestSigner {
+    private static let dateFormatter = R2SigV4DateFormatter()
+
     static func sign(
         request: inout URLRequest,
         canonicalURI: String,
@@ -292,8 +294,7 @@ enum R2RequestSigner {
             throw R2UploadError.invalidConfiguration
         }
 
-        let timestamp = formatted(date, pattern: "yyyyMMdd'T'HHmmss'Z'")
-        let day = formatted(date, pattern: "yyyyMMdd")
+        let (timestamp, day) = dateFormatter.timestampAndDay(for: date)
         request.setValue(host, forHTTPHeaderField: "Host")
         request.setValue(timestamp, forHTTPHeaderField: "X-Amz-Date")
         request.setValue(payloadHash, forHTTPHeaderField: "X-Amz-Content-Sha256")
@@ -331,13 +332,27 @@ enum R2RequestSigner {
             using: SymmetricKey(data: key)
         ))
     }
+}
 
-    private static func formatted(_ date: Date, pattern: String) -> String {
+private final class R2SigV4DateFormatter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let timestampFormatter: DateFormatter
+
+    init() {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = pattern
-        return formatter.string(from: date)
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        timestampFormatter = formatter
+    }
+
+    func timestampAndDay(for date: Date) -> (timestamp: String, day: String) {
+        let timestamp = lock.withLock {
+            timestampFormatter.string(from: date)
+        }
+        let day = String(timestamp.prefix(while: { $0 != "T" }))
+        return (timestamp, day)
     }
 }
 
