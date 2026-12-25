@@ -1,5 +1,6 @@
 import XCTest
 import Darwin
+import MacToolsPluginKit
 @testable import SystemStatusPlugin
 
 final class SystemStatusMemoryPressureTests: XCTestCase {
@@ -122,5 +123,85 @@ final class SystemStatusMemoryPressureTests: XCTestCase {
             XCTAssertEqual(decoded.chartMetric(for: .memory), .usage)
             XCTAssertEqual(decoded.menuBarItems, SystemStatusConfiguration.default.menuBarItems)
         }
+    }
+
+    func testEstimatedPercentageHandlesOverflowZeroBoundsAndExactPercentages() throws {
+        XCTAssertNil(SystemStatusMemoryPressure.estimatedPercentage(wiredPages: 0, compressorPages: 0, pageSize: 0, totalBytes: 0))
+        XCTAssertNil(SystemStatusMemoryPressure.estimatedPercentage(wiredPages: 0, compressorPages: 0, pageSize: 4096, totalBytes: 0))
+        XCTAssertNil(SystemStatusMemoryPressure.estimatedPercentage(wiredPages: 10, compressorPages: 15, pageSize: 0, totalBytes: 409600))
+
+        let zero = try XCTUnwrap(SystemStatusMemoryPressure.estimatedPercentage(
+            wiredPages: 0, compressorPages: 0, pageSize: 16384, totalBytes: 16384
+        ))
+        XCTAssertEqual(zero, 0)
+        XCTAssertEqual(zero.sign, .plus)
+
+        XCTAssertEqual(SystemStatusMemoryPressure.estimatedPercentage(
+            wiredPages: .max, compressorPages: 1, pageSize: 1, totalBytes: (UInt64(UInt32.max) + 1) * 2
+        ), 50)
+        XCTAssertEqual(SystemStatusMemoryPressure.estimatedPercentage(
+            wiredPages: .max, compressorPages: .max, pageSize: 1, totalBytes: UInt64(UInt32.max) * 2
+        ), 100)
+        XCTAssertEqual(SystemStatusMemoryPressure.estimatedPercentage(
+            wiredPages: .max, compressorPages: .max, pageSize: .max, totalBytes: .max
+        ), 100)
+        XCTAssertEqual(SystemStatusMemoryPressure.estimatedPercentage(
+            wiredPages: .max, compressorPages: .max, pageSize: .max, totalBytes: 1
+        ), 100)
+
+        let pageSize: UInt64 = 16384
+        let localization = PluginLocalization(bundle: .main)
+        for exact in UInt32(0)...100 {
+            XCTAssertEqual(
+                SystemStatusMemoryPressure.estimatedPercentage(
+                    wiredPages: exact, compressorPages: 0, pageSize: pageSize, totalBytes: 100 * pageSize
+                ),
+                Double(exact)
+            )
+        }
+        let halfDown = try XCTUnwrap(SystemStatusMemoryPressure.estimatedPercentage(
+            wiredPages: 109, compressorPages: 0, pageSize: pageSize, totalBytes: 200 * pageSize
+        ))
+        let halfUp = try XCTUnwrap(SystemStatusMemoryPressure.estimatedPercentage(
+            wiredPages: 115, compressorPages: 0, pageSize: pageSize, totalBytes: 200 * pageSize
+        ))
+        XCTAssertEqual(halfDown, 54.5)
+        XCTAssertEqual(halfUp, 57.5)
+        XCTAssertEqual(SystemStatusChartMetric.pressure.format(halfDown, localization: localization), "54%")
+        XCTAssertEqual(SystemStatusChartMetric.pressure.format(halfUp, localization: localization), "58%")
+    }
+
+    func testBoundaryValuesNegativeZeroAndHistoryLimits() throws {
+        let localization = PluginLocalization(bundle: .main)
+        let negativeZero = try XCTUnwrap(
+            SystemStatusHistoryPoint(timestamp: 100, memoryPressurePercent: -0.0).validMemoryPressurePercent
+        )
+        XCTAssertEqual(negativeZero, 0)
+        XCTAssertEqual(negativeZero.sign, .plus)
+        XCTAssertEqual(SystemStatusChartMetric.pressure.format(negativeZero, localization: localization), "0%")
+
+        XCTAssertEqual(SystemStatusHistoryPoint(timestamp: 100, memoryPressurePercent: 0).validMemoryPressurePercent, 0)
+        XCTAssertEqual(SystemStatusHistoryPoint(timestamp: 100, memoryPressurePercent: 100).validMemoryPressurePercent, 100)
+        for outOfBounds in [Double(0).nextDown, Double(100).nextUp, -Double.infinity, Double.infinity, Double.nan] {
+            XCTAssertNil(SystemStatusHistoryPoint(timestamp: 100, memoryPressurePercent: outOfBounds).validMemoryPressurePercent)
+        }
+
+        let points: [SystemStatusHistoryPoint] = (0..<300).map { index in
+            let pressure: SystemStatusMemoryPressure = index == 150 ? .critical : .normal
+            let percent: Double? = index == 100 ? nil : Double(index % 100)
+            return SystemStatusHistoryPoint(
+                timestamp: Double(index),
+                memoryPressure: pressure,
+                memoryPressurePercent: percent
+            )
+        }
+        XCTAssertTrue(SystemStatusMemoryPressureHistory.samples(points, limit: 0).isEmpty)
+        XCTAssertTrue(SystemStatusMemoryPressureHistory.samples(points, limit: -5).isEmpty)
+        XCTAssertTrue(SystemStatusMemoryPressureHistory.samples([]).isEmpty)
+
+        let downsampled = SystemStatusMemoryPressureHistory.samples(points, limit: 120)
+        XCTAssertTrue(downsampled.contains { $0.timestamp == 150 && $0.pressure == .critical })
+        XCTAssertTrue(downsampled.contains { $0.timestamp == 151 && $0.pressure == .normal })
+        XCTAssertTrue(downsampled.contains { $0.timestamp == 100 && !$0.isAvailable })
     }
 }

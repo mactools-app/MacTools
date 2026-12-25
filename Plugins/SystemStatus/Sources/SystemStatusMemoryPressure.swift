@@ -15,8 +15,14 @@ enum SystemStatusMemoryPressure: Int, Codable, CaseIterable, Sendable {
         wiredPages: UInt32, compressorPages: UInt32, pageSize: UInt64, totalBytes: UInt64
     ) -> Double? {
         guard pageSize > 0, totalBytes > 0 else { return nil }
-        let constrainedBytes = (Double(wiredPages) + Double(compressorPages)) * Double(pageSize)
-        return min(max(constrainedBytes / Double(totalBytes) * 100, 0), 100)
+        let constrainedPages = UInt64(wiredPages) + UInt64(compressorPages)
+        guard constrainedPages > 0 else { return 0 }
+        let (constrainedBytes, overflow) = constrainedPages.multipliedReportingOverflow(by: pageSize)
+        if overflow || constrainedBytes >= totalBytes {
+            return 100
+        }
+        let percentage = (Double(constrainedBytes) * 100) / Double(totalBytes)
+        return min(percentage, 100)
     }
 
     static func estimateDescription(localization: PluginLocalization) -> String {
@@ -44,7 +50,7 @@ enum SystemStatusMemoryPressure: Int, Codable, CaseIterable, Sendable {
 extension SystemStatusHistoryPoint {
     var validMemoryPressurePercent: Double? {
         guard let value = memoryPressurePercent, value.isFinite, (0...100).contains(value) else { return nil }
-        return value
+        return value == 0 ? 0 : value
     }
 }
 
@@ -56,13 +62,16 @@ enum SystemStatusMemoryPressureHistory {
     ) -> [SystemStatusHUDChartSample] {
         guard limit > 0, !history.isEmpty else { return [] }
         let raw = history.enumerated().map { index, point in
-            SystemStatusHUDChartSample(timestamp: point.timestamp, value: point.validMemoryPressurePercent ?? 0,
-                isAvailable: point.validMemoryPressurePercent != nil,
+            let validPercent = point.validMemoryPressurePercent
+            return SystemStatusHUDChartSample(timestamp: point.timestamp, value: validPercent ?? 0,
+                isAvailable: validPercent != nil,
                 startsNewSegment: index > 0 && point.collectionID != history[index - 1].collectionID,
                 pressure: point.memoryPressure)
         }
         guard raw.count > limit else { return raw }
-        let bucketSize = max(1, Int(ceil(Double(raw.count) / Double(max(1, limit / 6)))))
+        let bucketCount = max(1, limit / 6)
+        let (quotient, remainder) = raw.count.quotientAndRemainder(dividingBy: bucketCount)
+        let bucketSize = quotient + (remainder > 0 ? 1 : 0)
         var indices: [Int] = []
         for start in stride(from: 0, to: raw.count, by: bucketSize) {
             let end = min(start + bucketSize, raw.count)
