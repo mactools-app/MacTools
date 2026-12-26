@@ -23,6 +23,172 @@ final class KeepAwakeStopScheduleFormattingTests: XCTestCase {
         components.minute = minute
         return calendar.date(from: components)!
     }
+
+    private func uncachedTimeString(from date: Date, locale: Locale, timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        if let format = DateFormatter.dateFormat(fromTemplate: "jm", options: 0, locale: locale) {
+            formatter.dateFormat = format
+        } else {
+            formatter.timeStyle = .short
+            formatter.dateStyle = .none
+        }
+        return formatter.string(from: date)
+    }
+
+    private func uncachedDateString(from date: Date, sameYear: Bool, locale: Locale, timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.setLocalizedDateFormatFromTemplate(sameYear ? "MMMd" : "yMMMd")
+        return formatter.string(from: date)
+    }
+
+    func testAbsoluteStopLabelMatchesFreshFormattersAcrossLocaleTimezoneAndDayBoundaries() {
+        let reference = date(year: 2026, month: 6, day: 15, hour: 10, minute: 0)
+        let sameDay = date(year: 2026, month: 6, day: 15, hour: 14, minute: 30)
+        let tomorrow = date(year: 2026, month: 6, day: 16, hour: 9, minute: 15)
+        let laterSameYear = date(year: 2026, month: 8, day: 20, hour: 18, minute: 45)
+        let nextYear = date(year: 2027, month: 1, day: 5, hour: 8, minute: 5)
+
+        let cases: [(Locale, String)] = [
+            (Locale(identifier: "en_US_POSIX"), "GMT"),
+            (Locale(identifier: "zh_Hans_CN"), "Asia/Shanghai"),
+            (Locale(identifier: "en_US"), "America/New_York"),
+            (Locale(identifier: "ja_JP"), "Asia/Tokyo"),
+            (Locale(identifier: "ar_SA"), "Asia/Riyadh"),
+            (Locale(identifier: "en_US@hours=h23"), "UTC"),
+            (Locale(identifier: "en_US@hours=h12"), "UTC"),
+        ]
+
+        for _ in 0..<2 {
+            for (testLocale, timeZoneID) in cases {
+                var testCalendar = Calendar(identifier: .gregorian)
+                let timeZone = TimeZone(identifier: timeZoneID)!
+                testCalendar.timeZone = timeZone
+
+                let sameDayOutput = KeepAwakeStopScheduleFormatting.absoluteStopLabel(
+                    until: sameDay,
+                    referenceDate: reference,
+                    calendar: testCalendar,
+                    localization: localization,
+                    locale: testLocale
+                )
+                XCTAssertEqual(sameDayOutput, uncachedTimeString(from: sameDay, locale: testLocale, timeZone: timeZone))
+
+                let tomorrowOutput = KeepAwakeStopScheduleFormatting.absoluteStopLabel(
+                    until: tomorrow,
+                    referenceDate: reference,
+                    calendar: testCalendar,
+                    localization: localization,
+                    locale: testLocale
+                )
+                XCTAssertEqual(
+                    tomorrowOutput,
+                    localization.format(
+                        "panel.subtitle.stopTomorrowAtTimeFormat",
+                        defaultValue: "明天 %@",
+                        uncachedTimeString(from: tomorrow, locale: testLocale, timeZone: timeZone)
+                    )
+                )
+
+                let sameYearOutput = KeepAwakeStopScheduleFormatting.absoluteStopLabel(
+                    until: laterSameYear,
+                    referenceDate: reference,
+                    calendar: testCalendar,
+                    localization: localization,
+                    locale: testLocale
+                )
+                XCTAssertEqual(
+                    sameYearOutput,
+                    localization.format(
+                        "panel.subtitle.stopAtDateTimeFormat",
+                        defaultValue: "%@ %@",
+                        uncachedDateString(from: laterSameYear, sameYear: true, locale: testLocale, timeZone: timeZone),
+                        uncachedTimeString(from: laterSameYear, locale: testLocale, timeZone: timeZone)
+                    )
+                )
+
+                let nextYearOutput = KeepAwakeStopScheduleFormatting.absoluteStopLabel(
+                    until: nextYear,
+                    referenceDate: reference,
+                    calendar: testCalendar,
+                    localization: localization,
+                    locale: testLocale
+                )
+                XCTAssertEqual(
+                    nextYearOutput,
+                    localization.format(
+                        "panel.subtitle.stopAtDateTimeFormat",
+                        defaultValue: "%@ %@",
+                        uncachedDateString(from: nextYear, sameYear: false, locale: testLocale, timeZone: timeZone),
+                        uncachedTimeString(from: nextYear, locale: testLocale, timeZone: timeZone)
+                    )
+                )
+            }
+        }
+    }
+
+    func testAbsoluteStopLabelIsThreadSafeAcrossConcurrentLocaleAndTimezoneSwitches() {
+        let reference = date(year: 2026, month: 6, day: 15, hour: 10, minute: 0)
+        let target = date(year: 2027, month: 2, day: 10, hour: 16, minute: 25)
+        let configs: [(Locale, TimeZone)] = [
+            (Locale(identifier: "en_US_POSIX"), TimeZone(identifier: "GMT")!),
+            (Locale(identifier: "zh_Hans_CN"), TimeZone(identifier: "Asia/Shanghai")!),
+            (Locale(identifier: "en_US"), TimeZone(identifier: "America/New_York")!),
+            (Locale(identifier: "ja_JP"), TimeZone(identifier: "Asia/Tokyo")!),
+        ]
+        let expected = configs.map { testLocale, timeZone in
+            localization.format(
+                "panel.subtitle.stopAtDateTimeFormat",
+                defaultValue: "%@ %@",
+                uncachedDateString(from: target, sameYear: false, locale: testLocale, timeZone: timeZone),
+                uncachedTimeString(from: target, locale: testLocale, timeZone: timeZone)
+            )
+        }
+
+        final class LockedMismatches: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [String] = []
+
+            func append(_ message: String) {
+                lock.lock()
+                items.append(message)
+                lock.unlock()
+            }
+
+            func snapshot() -> [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                return items
+            }
+        }
+
+        let iterations = 400
+        let mismatches = LockedMismatches()
+        let sharedLocalization = localization
+
+        DispatchQueue.concurrentPerform(iterations: iterations) { index in
+            let slot = index % configs.count
+            let (testLocale, timeZone) = configs[slot]
+            var testCalendar = Calendar(identifier: .gregorian)
+            testCalendar.timeZone = timeZone
+            let actual = KeepAwakeStopScheduleFormatting.absoluteStopLabel(
+                until: target,
+                referenceDate: reference,
+                calendar: testCalendar,
+                localization: sharedLocalization,
+                locale: testLocale
+            )
+            if actual != expected[slot] {
+                mismatches.append("slot \(slot): got \(actual), expected \(expected[slot])")
+            }
+        }
+
+        let recorded = mismatches.snapshot()
+        XCTAssertTrue(recorded.isEmpty, recorded.prefix(5).joined(separator: "\n"))
+    }
 }
 
 @MainActor
@@ -518,5 +684,39 @@ final class KeepAwakeVoiceTests: XCTestCase {
         plugin.handleAction(.setSwitch(false))
         let stopped = try await state()
         XCTAssertEqual(stopped["enabled"] as? Bool, false)
+    }
+}
+
+@MainActor
+final class KeepAwakeShortcutSettingsTests: XCTestCase {
+    func testActionShortcutSettingsExposeCanonicalKeepAwakeActions() {
+        let factory = KeepAwakeSessionFactory()
+        let plugin = factory.makePlugin(storage: KeepAwakeMemoryStorage())
+
+        let provider: any PluginActionShortcutSettingsProviding = plugin
+        let configuration = provider.actionShortcutSettingsConfiguration
+
+        XCTAssertFalse(configuration.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertEqual(configuration.systemImage, "command")
+        XCTAssertEqual(configuration.placementAfterSectionID, "behavior")
+        XCTAssertEqual(
+            configuration.actionIDs,
+            Set(plugin.actionDefinitions.map(\.key.actionID))
+        )
+        XCTAssertEqual(
+            configuration.actionIDs,
+            ["toggle", "set-enabled", "start-for-duration"]
+        )
+        XCTAssertTrue(
+            plugin.actionCatalogEntries.allSatisfy {
+                configuration.actionIDs.contains($0.reference.key.actionID)
+            }
+        )
+
+        if case let .form(sections)? = plugin.settingsPage?.body {
+            XCTAssertTrue(sections.contains { $0.id == configuration.placementAfterSectionID })
+        } else {
+            XCTFail("Expected KeepAwake settingsPage to be a declarative form")
+        }
     }
 }
