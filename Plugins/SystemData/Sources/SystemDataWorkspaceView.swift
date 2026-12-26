@@ -32,6 +32,9 @@ struct SystemDataWorkspaceView: View {
             scopeNote
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            controller.scanIfIdle()
+        }
     }
 
     // MARK: - Show-all toggle

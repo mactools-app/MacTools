@@ -24,6 +24,11 @@ public final class SystemDataController: ObservableObject {
         self.definitions = definitions
     }
 
+    public func scanIfIdle() {
+        guard case .idle = state else { return }
+        scan()
+    }
+
     /// Starts a fresh scan. Any earlier scan is cancelled and its late progress
     /// is dropped by the generation guard.
     public func scan() {
@@ -63,6 +68,15 @@ public final class SystemDataController: ObservableObject {
         scanTask = nil
         guard state.isScanning else { return }
         state = .cancelled
+        notify()
+    }
+
+    public func cancelForDeactivation() {
+        generation = UUID()
+        scanTask?.cancel()
+        scanTask = nil
+        guard state.isScanning else { return }
+        state = summary == nil ? .idle : .completed
         notify()
     }
 

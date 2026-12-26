@@ -63,6 +63,8 @@ final class IPOverviewPlugin:
 
     private let viewModel: IPOverviewViewModel
     private let localization: PluginLocalization
+    private var isActivated = false
+    private var isControlVisible = false
 
     var onStateChange: (() -> Void)?
     var requestPermissionGuidance: ((String) -> Void)?
@@ -87,14 +89,23 @@ final class IPOverviewPlugin:
     }
 
     func activate(context: PluginRuntimeContext) {
-        viewModel.refreshIfNeeded()
+        isActivated = true
+        if isControlVisible {
+            viewModel.refreshIfNeeded()
+        }
     }
 
     func deactivate(reason: PluginDeactivationReason) {
+        isActivated = false
+        isControlVisible = false
         viewModel.cancel()
     }
 
     func refresh() {
+        guard isActivated, isControlVisible else {
+            return
+        }
+
         viewModel.refreshAddresses()
     }
 
@@ -103,10 +114,21 @@ final class IPOverviewPlugin:
             return
         }
 
+        isControlVisible = true
+        guard isActivated else {
+            return
+        }
+
         viewModel.refreshAddresses()
     }
 
-    func panelItemDidBecomeHidden(_ surface: String) {}
+    func panelItemDidBecomeHidden(_ surface: String) {
+        guard surface == "control" else {
+            return
+        }
+
+        isControlVisible = false
+    }
 
     private var addressControls: [PluginPanelControl] {
         let snapshot = viewModel.snapshot

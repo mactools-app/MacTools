@@ -93,6 +93,7 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
 
     private var isExpanded = false
     private var isPrimaryPanelVisible = false
+    private var isSettingsVisible = false
     private var fanSnapshot = FanSnapshot.empty
     private enum RetainedError {
         case applyFailed(FanWriteError?, rollbackFailed: Bool)
@@ -168,7 +169,10 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
 
     func activate(context: PluginRuntimeContext) {
         isActivated = true
-        startMonitoring()
+        reconcileMonitoring()
+        if isSettingsVisible, fanSnapshot.fanCount == 0 {
+            _ = updateFanSnapshotIfNeeded(smcReader.readSnapshot())
+        }
         registerSleepWakeObservers()
         // Re-apply the persisted active preset so fan state is consistent
         // even after the app restarts. Skip if already "auto" to avoid
@@ -182,6 +186,8 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
         unregisterSleepWakeObservers()
         stopMonitoring()
         isPrimaryPanelVisible = false
+        isSettingsVisible = false
+        isExpanded = false
         if reason.requiresStateCleanup {
             restoreAutomaticControlIfNeeded(reason: String(describing: reason))
         }
@@ -189,6 +195,7 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
     }
 
     func refresh() {
+        guard isActivated, isPrimaryPanelVisible || isSettingsVisible else { return }
         fanSnapshot = smcReader.readSnapshot()
         onStateChange?()
     }
@@ -317,6 +324,9 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
                 .controlSize(.small)
             }
         ])
+        .onVisibilityChange { [weak self] visible in
+            self?.setSettingsVisible(visible)
+        }
     }
 
     func handleAction(_ action: PluginPanelAction) {
@@ -424,7 +434,7 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
         }
 
         isPrimaryPanelVisible = true
-        restartMonitoringIfRunning()
+        reconcileMonitoring()
     }
 
     func panelItemDidBecomeHidden(_ surface: String) {
@@ -433,7 +443,17 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
         }
 
         isPrimaryPanelVisible = false
-        restartMonitoringIfRunning()
+        reconcileMonitoring()
+    }
+
+    private func setSettingsVisible(_ visible: Bool) {
+        guard isSettingsVisible != visible else { return }
+        isSettingsVisible = visible
+        guard visible, isActivated, fanSnapshot.fanCount == 0 else { return }
+        let snapshot = smcReader.readSnapshot()
+        if updateFanSnapshotIfNeeded(snapshot) {
+            onStateChange?()
+        }
     }
 
     // MARK: - Actions
@@ -577,6 +597,15 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
 
         fanSnapshot = snapshot
         return true
+    }
+
+    private func reconcileMonitoring() {
+        if isActivated && isPrimaryPanelVisible {
+            stopMonitoring()
+            startMonitoring()
+        } else {
+            stopMonitoring()
+        }
     }
 
     private func restartMonitoringIfRunning() {
