@@ -15,11 +15,13 @@ final class SavedScriptsStore: ObservableObject {
     private static let storageKey = "library.v1"
 
     @Published private(set) var scripts: [SavedScript] = []
+    private(set) var scriptsByID: [UUID: SavedScript] = [:]
     @Published private(set) var loadError: String?
     private(set) var revision: UInt64 = 0
 
     var onMutation: (() -> Void)?
 
+    private var indicesByID: [UUID: Int] = [:]
     private let storage: any PluginStorage
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -30,7 +32,65 @@ final class SavedScriptsStore: ObservableObject {
     }
 
     func script(id: UUID) -> SavedScript? {
-        scripts.first { $0.id == id }
+        scriptsByID[id]
+    }
+
+    func filteredScripts(
+        query: String,
+        kind: SavedScriptKind? = nil,
+        kindTitle: (SavedScriptKind) -> String
+    ) -> [SavedScript] {
+        let candidates = kind.map { targetKind in
+            scripts.filter { $0.kind == targetKind }
+        } ?? scripts
+
+        let tokens = query
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+        guard !tokens.isEmpty else { return candidates }
+
+        var metadataMatches: [SavedScript] = []
+        var sourceMatches: [SavedScript] = []
+        metadataMatches.reserveCapacity(candidates.count)
+
+        for script in candidates {
+            let localizedKind = kindTitle(script.kind)
+            let abbreviatedDirectory = script.workingDirectory.isEmpty
+                ? ""
+                : (script.workingDirectory as NSString).abbreviatingWithTildeInPath
+
+            var matchedAll = true
+            var usedSourceFallback = false
+
+            for token in tokens {
+                let matchesMetadata =
+                    script.name.localizedStandardContains(token)
+                    || localizedKind.localizedStandardContains(token)
+                    || script.kind.rawValue.localizedStandardContains(token)
+                    || (!script.workingDirectory.isEmpty && (
+                        script.workingDirectory.localizedStandardContains(token)
+                        || abbreviatedDirectory.localizedStandardContains(token)
+                    ))
+                if matchesMetadata {
+                    continue
+                }
+                if script.source.localizedStandardContains(token) {
+                    usedSourceFallback = true
+                    continue
+                }
+                matchedAll = false
+                break
+            }
+
+            guard matchedAll else { continue }
+            if usedSourceFallback {
+                sourceMatches.append(script)
+            } else {
+                metadataMatches.append(script)
+            }
+        }
+
+        return metadataMatches + sourceMatches
     }
 
     @discardableResult
@@ -43,23 +103,29 @@ final class SavedScriptsStore: ObservableObject {
             }
             let normalized = try candidate.normalized()
             var updated = scripts
-            if let index = updated.firstIndex(where: { $0.id == normalized.id }) {
+            if let index = indicesByID[normalized.id] {
+                let existing = updated[index]
                 var candidateAtStoredRevision = normalized
-                candidateAtStoredRevision.updatedAt = updated[index].updatedAt
-                if candidateAtStoredRevision == updated[index] {
-                    return .success(updated[index])
+                candidateAtStoredRevision.updatedAt = existing.updatedAt
+                if candidateAtStoredRevision == existing {
+                    return .success(existing)
                 }
-                updated[index] = normalized
+                if existing.name == normalized.name {
+                    updated[index] = normalized
+                } else {
+                    updated.remove(at: index)
+                    let targetIndex = Self.insertionIndex(for: normalized, in: updated)
+                    updated.insert(normalized, at: targetIndex)
+                }
             } else {
                 guard updated.count < Self.maximumScriptCount else {
                     throw SavedScriptValidationError.tooManyScripts
                 }
-                updated.append(normalized)
+                let targetIndex = Self.insertionIndex(for: normalized, in: updated)
+                updated.insert(normalized, at: targetIndex)
             }
-            updated.sort(by: Self.scriptOrder)
             try persist(updated)
-            scripts = updated
-            loadError = nil
+            apply(scripts: updated, loadError: nil)
             recordMutation()
             return .success(normalized)
         } catch {
@@ -73,16 +139,14 @@ final class SavedScriptsStore: ObservableObject {
 
     @discardableResult
     func remove(id: UUID) -> Bool {
-        guard loadError == nil else { return false }
+        guard loadError == nil, let index = indicesByID[id] else { return false }
         let previousScripts = scripts
         let previousLoadError = loadError
         var updated = scripts
-        guard let index = updated.firstIndex(where: { $0.id == id }) else { return false }
         updated.remove(at: index)
         do {
             try persist(updated)
-            scripts = updated
-            loadError = nil
+            apply(scripts: updated, loadError: nil)
             recordMutation()
             return true
         } catch {
@@ -150,8 +214,7 @@ final class SavedScriptsStore: ObservableObject {
         let previousLoadError = loadError
         do {
             try persist(updated)
-            scripts = updated
-            loadError = nil
+            apply(scripts: updated, loadError: nil)
             recordMutation()
             return true
         } catch {
@@ -161,6 +224,21 @@ final class SavedScriptsStore: ObservableObject {
             )
             return false
         }
+    }
+
+    private func apply(scripts updatedScripts: [SavedScript], loadError updatedLoadError: String?) {
+        scripts = updatedScripts
+        var byID: [UUID: SavedScript] = [:]
+        var indexMap: [UUID: Int] = [:]
+        byID.reserveCapacity(updatedScripts.count)
+        indexMap.reserveCapacity(updatedScripts.count)
+        for (index, script) in updatedScripts.enumerated() {
+            byID[script.id] = script
+            indexMap[script.id] = index
+        }
+        scriptsByID = byID
+        indicesByID = indexMap
+        loadError = updatedLoadError
     }
 
     private func recordMutation() {
@@ -178,25 +256,21 @@ final class SavedScriptsStore: ObservableObject {
 
     private func reload() {
         guard let rawValue = storage.object(forKey: Self.storageKey) else {
-            scripts = []
-            loadError = nil
+            apply(scripts: [], loadError: nil)
             return
         }
         guard let data = rawValue as? Data else {
-            scripts = []
-            loadError = "invalid-saved-scripts-library"
+            apply(scripts: [], loadError: "invalid-saved-scripts-library")
             return
         }
         guard data.count <= Self.maximumPayloadByteCount,
               let envelope = try? decoder.decode(Envelope.self, from: data),
               envelope.formatVersion == Self.currentFormatVersion,
               let loaded = try? validated(envelope.scripts) else {
-            scripts = []
-            loadError = "invalid-saved-scripts-library"
+            apply(scripts: [], loadError: "invalid-saved-scripts-library")
             return
         }
-        scripts = loaded.sorted(by: Self.scriptOrder)
-        loadError = nil
+        apply(scripts: loaded.sorted(by: Self.scriptOrder), loadError: nil)
     }
 
     private func persist(_ scripts: [SavedScript]) throws {
@@ -252,6 +326,23 @@ final class SavedScriptsStore: ObservableObject {
             }
             return try script.normalized(now: script.updatedAt)
         }
+    }
+
+    private static func insertionIndex(
+        for candidate: SavedScript,
+        in sortedScripts: [SavedScript]
+    ) -> Int {
+        var low = 0
+        var high = sortedScripts.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if scriptOrder(sortedScripts[mid], candidate) {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
     }
 
     private static func scriptOrder(_ lhs: SavedScript, _ rhs: SavedScript) -> Bool {

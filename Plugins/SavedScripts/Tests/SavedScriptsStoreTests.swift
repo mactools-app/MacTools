@@ -310,4 +310,122 @@ final class SavedScriptsStoreTests: XCTestCase {
         XCTAssertEqual(copy.source, original.source)
         XCTAssertNotEqual(copy.actionID, original.actionID)
     }
+
+    func testFilteredScriptsMatchesKindMultiTermAndSourceWithMetadataFirst() throws {
+        let store = SavedScriptsStore(storage: SavedScriptsTestStorage())
+        let deploy = try store.save(SavedScript(
+            name: "Deploy App",
+            kind: .zsh,
+            source: "echo release",
+            workingDirectory: "~/Projects/MacTools"
+        )).get()
+        let backup = try store.save(SavedScript(
+            name: "Backup Notes",
+            kind: .bash,
+            source: "echo deploy-backup"
+        )).get()
+        let finder = try store.save(SavedScript(
+            name: "Finder Window",
+            kind: .appleScript,
+            source: "tell application \"Finder\" to activate"
+        )).get()
+
+        let kindTitle: (SavedScriptKind) -> String = { kind in
+            switch kind {
+            case .appleScript: "AppleScript"
+            case .zsh: "zsh"
+            case .bash: "Bash"
+            case .sh: "Shell"
+            }
+        }
+
+        XCTAssertEqual(
+            store.filteredScripts(query: "", kind: nil, kindTitle: kindTitle).map(\.id),
+            [backup.id, deploy.id, finder.id]
+        )
+        XCTAssertEqual(
+            store.filteredScripts(query: "", kind: .appleScript, kindTitle: kindTitle).map(\.id),
+            [finder.id]
+        )
+        XCTAssertEqual(
+            store.filteredScripts(query: "zsh mactools", kind: nil, kindTitle: kindTitle).map(\.id),
+            [deploy.id]
+        )
+        XCTAssertEqual(
+            store.filteredScripts(query: "deploy", kind: nil, kindTitle: kindTitle).map(\.id),
+            [deploy.id, backup.id]
+        )
+        XCTAssertEqual(
+            store.filteredScripts(query: "deploy", kind: .bash, kindTitle: kindTitle).map(\.id),
+            [backup.id]
+        )
+        XCTAssertEqual(
+            store.filteredScripts(query: "applescript finder", kind: nil, kindTitle: kindTitle).map(\.id),
+            [finder.id]
+        )
+    }
+
+    func testSavePreservesOrderOnRenameAndKeepsIDLookupConsistent() throws {
+        let store = SavedScriptsStore(storage: SavedScriptsTestStorage())
+        let alpha = try store.save(SavedScript(
+            name: "Alpha",
+            kind: .zsh,
+            source: "echo alpha"
+        )).get()
+        var middle = try store.save(SavedScript(
+            name: "Middle",
+            kind: .zsh,
+            source: "echo middle"
+        )).get()
+        let zulu = try store.save(SavedScript(
+            name: "Zulu",
+            kind: .zsh,
+            source: "echo zulu"
+        )).get()
+
+        middle.source = "echo middle-v2"
+        middle = try store.save(middle).get()
+        XCTAssertEqual(store.scripts.map(\.id), [alpha.id, middle.id, zulu.id])
+        XCTAssertEqual(store.script(id: middle.id)?.source, "echo middle-v2")
+
+        middle.name = "Aardvark"
+        middle = try store.save(middle).get()
+        XCTAssertEqual(store.scripts.map(\.id), [middle.id, alpha.id, zulu.id])
+        XCTAssertEqual(store.script(id: middle.id)?.name, "Aardvark")
+
+        XCTAssertTrue(store.remove(id: alpha.id))
+        XCTAssertNil(store.script(id: alpha.id))
+        XCTAssertEqual(store.scripts.map(\.id), [middle.id, zulu.id])
+    }
+
+    func testExecutionStorePrunesOldCompletedRecordsWhilePreservingRunningAndSelected() {
+        let executionStore = SavedScriptsExecutionStore(maximumRetainedCompletedRecords: 2)
+        let first = SavedScript(name: "First", kind: .zsh, source: "echo 1")
+        let second = SavedScript(name: "Second", kind: .zsh, source: "echo 2")
+        let third = SavedScript(name: "Third", kind: .zsh, source: "echo 3")
+        let running = SavedScript(name: "Running", kind: .zsh, source: "sleep 10")
+        let base = Date(timeIntervalSince1970: 1_000)
+
+        let firstRun = executionStore.begin(first, now: base)
+        executionStore.finish(scriptID: first.id, runID: firstRun, status: .succeeded, now: base.addingTimeInterval(1))
+
+        let secondRun = executionStore.begin(second, now: base.addingTimeInterval(2))
+        executionStore.finish(scriptID: second.id, runID: secondRun, status: .succeeded, now: base.addingTimeInterval(3))
+
+        _ = executionStore.begin(running, now: base.addingTimeInterval(4))
+
+        let thirdRun = executionStore.begin(third, now: base.addingTimeInterval(5))
+        executionStore.finish(scriptID: third.id, runID: thirdRun, status: .succeeded, now: base.addingTimeInterval(6))
+
+        XCTAssertNil(executionStore.record(for: first.id))
+        XCTAssertNotNil(executionStore.record(for: second.id))
+        XCTAssertNotNil(executionStore.record(for: third.id))
+        XCTAssertEqual(executionStore.record(for: running.id)?.status, .running)
+
+        XCTAssertTrue(executionStore.pruneRecords(keeping: [second.id]))
+        XCTAssertNotNil(executionStore.record(for: second.id))
+        XCTAssertNil(executionStore.record(for: third.id))
+        XCTAssertNil(executionStore.record(for: running.id))
+        XCTAssertNil(executionStore.selectedScriptID)
+    }
 }

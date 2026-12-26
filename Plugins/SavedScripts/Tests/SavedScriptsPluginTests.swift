@@ -282,6 +282,143 @@ final class SavedScriptsPluginTests: XCTestCase {
         let result = await resultTask.value
         XCTAssertEqual(result, .cancelled)
     }
+
+    func testSettingsSearchEntriesTrackRenderedSectionsAndOutputAvailability() async throws {
+        let runner = SavedScriptRunnerStub(result: SavedScriptProcessResult(
+            exitCode: 0,
+            standardOutput: "ok\n",
+            standardError: "",
+            outputWasTruncated: false
+        ))
+        let plugin = SavedScriptsPlugin(
+            context: PluginRuntimeContext(
+                pluginID: "saved-scripts",
+                storage: SavedScriptsTestStorage()
+            ),
+            runner: runner
+        )
+
+        XCTAssertFalse(plugin.isSettingsSearchAvailable)
+        XCTAssertEqual(
+            plugin.settingsSearchFocusTarget,
+            PluginSettingsSearchTarget(
+                pluginID: plugin.metadata.id,
+                entryID: SavedScriptsSettingsSearchEntryID.library
+            )
+        )
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.map(\.id),
+            [SavedScriptsSettingsSearchEntryID.library, SavedScriptsSettingsSearchEntryID.safety]
+        )
+
+        let script = try plugin.store.save(SavedScript(
+            name: "Check Disk",
+            kind: .zsh,
+            source: "df -h"
+        )).get()
+        XCTAssertTrue(plugin.isSettingsSearchAvailable)
+
+        let focusController = SavedScriptsSettingsSearchFocusController()
+        focusController.requestFocus()
+        XCTAssertTrue(focusController.consumePendingFocusRequest())
+        XCTAssertFalse(focusController.consumePendingFocusRequest())
+        let handle = try plugin.beginAction(ActionInvocation(
+            reference: ActionReference(
+                key: ActionKey(providerID: plugin.metadata.id, actionID: script.actionID)
+            ),
+            source: .workflow,
+            mode: .background
+        ))
+        _ = await handle.result()
+
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.map(\.id),
+            [
+                SavedScriptsSettingsSearchEntryID.library,
+                SavedScriptsSettingsSearchEntryID.output,
+                SavedScriptsSettingsSearchEntryID.safety,
+            ]
+        )
+        XCTAssertTrue(
+            plugin.settingsSearchEntries
+                .first { $0.id == SavedScriptsSettingsSearchEntryID.output }?
+                .keywords.contains("Check Disk") == true
+        )
+
+        XCTAssertTrue(plugin.deleteScript(id: script.id))
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.map(\.id),
+            [SavedScriptsSettingsSearchEntryID.library, SavedScriptsSettingsSearchEntryID.safety]
+        )
+    }
+
+    func testPortableRestoreReconcilesRemovedChangedAndRenamedExecutionRecords() async throws {
+        let runner = SavedScriptRunnerStub(result: SavedScriptProcessResult(
+            exitCode: 0,
+            standardOutput: "hello\n",
+            standardError: "",
+            outputWasTruncated: false
+        ))
+        let plugin = SavedScriptsPlugin(
+            context: PluginRuntimeContext(
+                pluginID: "saved-scripts",
+                storage: SavedScriptsTestStorage()
+            ),
+            runner: runner
+        )
+        var renamedOnly = try plugin.store.save(SavedScript(
+            name: "Backup Name",
+            kind: .zsh,
+            source: "echo same",
+            includeSourceInBackup: true
+        )).get()
+        var sourceChanged = try plugin.store.save(SavedScript(
+            name: "Deploy v1",
+            kind: .zsh,
+            source: "echo v1",
+            includeSourceInBackup: true
+        )).get()
+        let backupData = try XCTUnwrap(plugin.makePortablePreferencesBackup())
+
+        renamedOnly.name = "Local Renamed"
+        renamedOnly = try plugin.saveScript(renamedOnly).get()
+        sourceChanged.name = "Deploy v2"
+        sourceChanged.source = "echo v2"
+        sourceChanged = try plugin.saveScript(sourceChanged).get()
+
+        let localOnly = try plugin.store.save(SavedScript(
+            name: "Local Script",
+            kind: .zsh,
+            source: "echo local",
+            includeSourceInBackup: false
+        )).get()
+
+        for script in [localOnly, sourceChanged, renamedOnly] {
+            let handle = try plugin.beginAction(ActionInvocation(
+                reference: ActionReference(
+                    key: ActionKey(providerID: plugin.metadata.id, actionID: script.actionID)
+                ),
+                source: .workflow,
+                mode: .background
+            ))
+            _ = await handle.result()
+        }
+
+        XCTAssertTrue(plugin.restorePortablePreferencesReportingResult(from: backupData))
+        XCTAssertNil(plugin.executionStore.record(for: localOnly.id))
+        XCTAssertNil(plugin.executionStore.record(for: sourceChanged.id))
+        XCTAssertEqual(plugin.executionStore.record(for: renamedOnly.id)?.scriptName, "Backup Name")
+        XCTAssertTrue(
+            plugin.settingsSearchEntries
+                .first { $0.id == SavedScriptsSettingsSearchEntryID.output }?
+                .keywords.contains("Backup Name") == true
+        )
+        XCTAssertFalse(
+            plugin.settingsSearchEntries
+                .first { $0.id == SavedScriptsSettingsSearchEntryID.output }?
+                .keywords.contains("Local Renamed") == true
+        )
+    }
 }
 
 private actor SuspendingSavedScriptRunnerStub: SavedScriptRunning {
