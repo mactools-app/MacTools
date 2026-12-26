@@ -84,6 +84,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                     defaultValue: "Apple Music 播放且有歌词时，在屏幕右上角显示毛玻璃效果的桌面歌词。"
                 ),
                 systemImage: "music.note.list",
+                keywords: searchKeywords(
+                    localization.string(
+                        "settings.enabled.keywords",
+                        defaultValue: "桌面歌词, 悬浮歌词, 歌词窗口, 音乐, Apple Music"
+                    )
+                ),
                 control: .toggle(isOn: snapshot.isEnabled)
             ),
             PluginSettingsRow(
@@ -97,6 +103,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                     defaultValue: "当前歌词行的字体大小。"
                 ),
                 systemImage: "textformat.size",
+                keywords: searchKeywords(
+                    localization.string(
+                        "settings.fontSize.keywords",
+                        defaultValue: "字体大小, 字号, 歌词大小, 缩放"
+                    )
+                ),
                 isEnabled: snapshot.isEnabled,
                 control: .slider(
                     value: controller.fontSize,
@@ -116,6 +128,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                     defaultValue: "毛玻璃背景的不透明度，越低越通透。"
                 ),
                 systemImage: "circle.lefthalf.filled",
+                keywords: searchKeywords(
+                    localization.string(
+                        "settings.backgroundOpacity.keywords",
+                        defaultValue: "背景透明度, 不透明度, 毛玻璃, 模糊, 透明"
+                    )
+                ),
                 isEnabled: snapshot.isEnabled,
                 control: .slider(
                     value: controller.backgroundOpacity,
@@ -135,6 +153,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                     defaultValue: "歌词文字的不透明度，可独立于背景调节。"
                 ),
                 systemImage: "textformat",
+                keywords: searchKeywords(
+                    localization.string(
+                        "settings.textOpacity.keywords",
+                        defaultValue: "文字透明度, 字体透明度, 不透明度, 歌词亮度"
+                    )
+                ),
                 isEnabled: snapshot.isEnabled,
                 control: .slider(
                     value: controller.textOpacity,
@@ -154,6 +178,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                     defaultValue: "歌词窗口的圆角大小。"
                 ),
                 systemImage: "rectangle.roundedtopright",
+                keywords: searchKeywords(
+                    localization.string(
+                        "settings.cornerRadius.keywords",
+                        defaultValue: "圆角, 圆角半径, 窗口形状, 边框"
+                    )
+                ),
                 isEnabled: snapshot.isEnabled,
                 control: .slider(
                     value: controller.cornerRadius,
@@ -173,6 +203,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                     defaultValue: "在当前歌词下方同时显示下一句，便于提前准备。"
                 ),
                 systemImage: "text.line.last.and.arrowtriangle.forward",
+                keywords: searchKeywords(
+                    localization.string(
+                        "settings.showsNextLine.keywords",
+                        defaultValue: "下一句, 下一行, 预告歌词, 双行显示"
+                    )
+                ),
                 isEnabled: snapshot.isEnabled,
                 control: .toggle(isOn: controller.showsNextLine)
             ),
@@ -187,6 +223,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                     defaultValue: "歌词文字的颜色。"
                 ),
                 systemImage: "textformat",
+                keywords: searchKeywords(
+                    localization.string(
+                        "settings.textColor.keywords",
+                        defaultValue: "文字颜色, 字体颜色, 歌词颜色, 配色, 外观"
+                    )
+                ),
                 isEnabled: snapshot.isEnabled,
                 control: .picker(
                     selectionID: controller.textColor.rawValue,
@@ -227,6 +269,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                     defaultValue: "打开后可在屏幕上自由拖动歌词窗口的位置，并记住该位置。"
                 ),
                 systemImage: "hand.draw",
+                keywords: searchKeywords(
+                    localization.string(
+                        "settings.allowsDragging.keywords",
+                        defaultValue: "拖动, 拖拽, 移动窗口, 歌词位置, 锁定位置"
+                    )
+                ),
                 isEnabled: snapshot.isEnabled,
                 control: .toggle(isOn: controller.allowsDragging)
             ),
@@ -241,6 +289,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                     defaultValue: "逐字高亮已唱和未唱的部分。歌词的时间数据并不完全精确，逐字效果可能与实际演唱存在偏差。"
                 ),
                 systemImage: "text.word.spacing",
+                keywords: searchKeywords(
+                    localization.string(
+                        "settings.karaokeEnabled.keywords",
+                        defaultValue: "卡拉OK, 逐字渲染, 逐字高亮, 逐字歌词, 同步"
+                    )
+                ),
                 isEnabled: snapshot.isEnabled,
                 control: .toggle(isOn: controller.karaokeEnabled)
             ),
@@ -255,6 +309,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                     defaultValue: "将字体、背景透明度和显示选项恢复为初始状态。"
                 ),
                 systemImage: "arrow.counterclockwise",
+                keywords: searchKeywords(
+                    localization.string(
+                        "settings.reset.keywords",
+                        defaultValue: "重置, 恢复默认, 默认设置, 还原"
+                    )
+                ),
                 control: .action(
                     title: localization.string(
                         "settings.reset.action",
@@ -435,6 +495,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                 ? "\(snapshot.currentTrackTitle) — \(snapshot.currentTrackArtist)"
                 : nil,
             systemImage: statusImage,
+            keywords: searchKeywords(
+                localization.string(
+                    "settings.status.keywords",
+                    defaultValue: "当前状态, 播放状态, 正在播放, 当前歌曲"
+                )
+            ),
             control: .status(
                 text: statusText,
                 systemImage: statusImage,
@@ -442,6 +508,12 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                 actionTitle: nil
             )
         )
+    }
+
+    private func searchKeywords(_ raw: String) -> [String] {
+        raw.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     private func handleRowAction(_ action: PluginPanelAction) {
