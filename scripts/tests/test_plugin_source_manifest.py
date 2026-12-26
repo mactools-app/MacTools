@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -1082,6 +1083,81 @@ class PluginSourceManifestTests(unittest.TestCase):
         self.assertEqual(provider["staticActions"], [])
         self.assertEqual(provider["dynamicTemplates"][0]["entrySource"], "active-audio-applications")
         self.assertNotIn("entries", provider)
+
+    def test_localizable_catalog_cache_invalidates_on_file_update_and_isolates_copies(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = pathlib.Path(temporary_directory)
+            resources = root / "Resources"
+            resources.mkdir()
+            catalog_path = resources / "Localizable.xcstrings"
+            manifest_path = root / "plugin.json"
+
+            def write_catalog(text: str) -> None:
+                catalog_path.write_text(
+                    json.dumps(
+                        {
+                            "strings": {
+                                "demo.summary": {
+                                    "localizations": {
+                                        locale: {
+                                            "stringUnit": {
+                                                "state": "translated",
+                                                "value": f"{text}-{locale}",
+                                            }
+                                        }
+                                        for locale in SUPPORTED_LOCALES
+                                    }
+                                }
+                            }
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+            manifest = {
+                "id": "cache-demo",
+                "displayName": "Cache Demo",
+                "version": "1.0.0",
+                "minHostVersion": "1.2.0",
+                "pluginKitVersion": 5,
+                "bundleRelativePath": "CacheDemo.bundle",
+                "capabilities": {
+                    "primaryPanel": False,
+                    "componentPanel": False,
+                    "settings": "none",
+                },
+                "permissions": [],
+                "category": "other",
+                "productStrings": {"summary": "@localizable.demo.summary"},
+                "presentation": {
+                    "longDescription": "@productStrings.summary",
+                    "examples": [],
+                    "screenshots": [],
+                    "publisher": "Example",
+                    "license": "Apache-2.0",
+                },
+            }
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            write_catalog("first")
+            first, _ = validate_and_project_manifest(manifest, manifest_path, {"cache-demo"})
+            first["presentation"]["longDescription"]["en"] = "mutated"
+
+            second, _ = validate_and_project_manifest(manifest, manifest_path, {"cache-demo"})
+            self.assertEqual(second["presentation"]["longDescription"]["en"], "first-en")
+
+            original_stat = catalog_path.stat()
+            write_catalog("other")
+            os.utime(catalog_path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+            third, _ = validate_and_project_manifest(manifest, manifest_path, {"cache-demo"})
+            self.assertEqual(third["presentation"]["longDescription"]["en"], "other-en")
+
+            os.chmod(catalog_path, 0)
+            try:
+                with self.assertRaisesRegex(ManifestValidationError, "cannot read"):
+                    validate_and_project_manifest(manifest, manifest_path, {"cache-demo"})
+            finally:
+                os.chmod(catalog_path, 0o644)
 
 
 if __name__ == "__main__":
