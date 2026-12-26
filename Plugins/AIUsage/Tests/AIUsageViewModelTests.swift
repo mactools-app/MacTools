@@ -248,6 +248,17 @@ final class AIUsageViewModelTests: XCTestCase {
         }
         XCTAssertEqual(model.preferences.showsMenuBar, !before)
 
+        model.updatePreferences { $0.codexEnabled = false; $0.claudeEnabled = false }
+        XCTAssertEqual(plugin.actionAvailability(for: toggleRef), .available)
+        let turnOffHandle = try plugin.beginAction(ActionInvocation(reference: toggleRef, source: .actionGrid, mode: .background))
+        let turnOffResult = await turnOffHandle.result()
+        guard case .succeeded = turnOffResult else {
+            return XCTFail("Expected turning off menu bar to succeed, got \(turnOffResult)")
+        }
+        XCTAssertFalse(model.preferences.showsMenuBar)
+        XCTAssertFalse(plugin.actionAvailability(for: toggleRef).isAvailable)
+        model.updatePreferences { $0.codexEnabled = true }
+
         enable(model)
         await settle(model)
         XCTAssertFalse(plugin.actionAvailability(for: refreshRef).isAvailable)
@@ -263,9 +274,24 @@ final class AIUsageViewModelTests: XCTestCase {
         date.addTimeInterval(61)
         let failHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
         let failResult = await failHandle.result()
-        guard case .failed = failResult else {
-            return XCTFail("Expected failed refresh outcome, got \(failResult)")
-        }
+        XCTAssertEqual(failResult, .failed(message: plugin.strings.failure(.network, provider: .codex)))
+
+        model.updatePreferences { $0.claudeEnabled = true }
+        await settle(model)
+        await client.setResult(.failure(.network), for: .codex)
+        await client.setResult(.failure(.expired), for: .claude)
+        date.addTimeInterval(61)
+        let multiFailHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        let multiFailResult = await multiFailHandle.result()
+        XCTAssertEqual(
+            multiFailResult,
+            .failed(
+                message: [
+                    "\(AIUsageProvider.codex.title) · \(plugin.strings.failure(.network, provider: .codex))",
+                    "\(AIUsageProvider.claude.title) · \(plugin.strings.failure(.expired, provider: .claude))",
+                ].joined(separator: "\n")
+            )
+        )
     }
 
     private func makeModel(_ client: AIUsageTestClient) -> AIUsageViewModel {

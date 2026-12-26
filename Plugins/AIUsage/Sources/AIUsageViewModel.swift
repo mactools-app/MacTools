@@ -2,9 +2,14 @@ import Combine
 import Foundation
 import MacToolsPluginKit
 
+struct AIUsageProviderFailure: Equatable {
+    let provider: AIUsageProvider
+    let failure: AIUsageFailure
+}
+
 enum AIUsageManualRefreshOutcome: Equatable {
     case startedSucceeded
-    case startedFailed
+    case startedFailed([AIUsageProviderFailure])
     case skipped
     case cancelled
 }
@@ -196,7 +201,14 @@ final class AIUsageViewModel: ObservableObject {
         let anySucceeded = providers.contains { provider in
             states[provider]?.failure == nil && states[provider]?.snapshot != nil
         }
-        return anySucceeded ? .startedSucceeded : .startedFailed
+        if anySucceeded {
+            return .startedSucceeded
+        }
+        let failures = providers.compactMap { provider -> AIUsageProviderFailure? in
+            guard let failure = states[provider]?.failure else { return nil }
+            return AIUsageProviderFailure(provider: provider, failure: failure)
+        }
+        return .startedFailed(failures)
     }
 
     private func refreshableProviders(manual: Bool, at date: Date) -> [AIUsageProvider] {

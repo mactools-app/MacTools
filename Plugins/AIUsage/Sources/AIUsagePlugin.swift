@@ -170,7 +170,7 @@ final class AIUsagePlugin: MacToolsPlugin, PluginActionProviding, PluginSettings
             }
             return .available
         case ActionID.toggleMenuBar:
-            guard !model.preferences.enabledProviders.isEmpty else {
+            guard !model.preferences.enabledProviders.isEmpty || model.preferences.showsMenuBar else {
                 return .unavailable(strings.text("action.toggleMenuBar.unavailable", "请先在设置中启用至少一个服务。"))
             }
             return .available
@@ -193,8 +193,8 @@ final class AIUsagePlugin: MacToolsPlugin, PluginActionProviding, PluginSettings
                 switch await self.model.refreshAndAwait(manual: true) {
                 case .startedSucceeded:
                     return .succeeded()
-                case .startedFailed:
-                    return .failed(message: PluginKitLocalization.actionUnavailable)
+                case let .startedFailed(failures):
+                    return .failed(message: self.refreshFailureMessage(for: failures))
                 case .skipped:
                     return .failed(message: self.strings.text("action.refresh.unavailable", "请先在设置中启用服务并允许读取凭据。"))
                 case .cancelled:
@@ -217,6 +217,21 @@ final class AIUsagePlugin: MacToolsPlugin, PluginActionProviding, PluginSettings
         default:
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionUnavailable) }
         }
+    }
+
+    private func refreshFailureMessage(for failures: [AIUsageProviderFailure]) -> String {
+        let entries = failures.compactMap { entry -> (AIUsageProvider, String)? in
+            let message = strings.failure(entry.failure, provider: entry.provider)
+            return message.isEmpty ? nil : (entry.provider, message)
+        }
+        guard !entries.isEmpty else {
+            return PluginKitLocalization.actionFailed
+        }
+        let uniqueMessages = Set(entries.map(\.1))
+        if entries.count == 1 || uniqueMessages.count == 1 {
+            return entries[0].1
+        }
+        return entries.map { "\($0.0.title) · \($0.1)" }.joined(separator: "\n")
     }
 }
 
