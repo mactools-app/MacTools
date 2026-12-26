@@ -3,11 +3,28 @@ import Foundation
 import OSLog
 import MacToolsPluginKit
 
+private final class LockedISO8601DateFormatter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let formatter = ISO8601DateFormatter()
+
+    func string(from date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter.string(from: date)
+    }
+}
+
 // MARK: - ZshConfigStore
 
 /// Manages zsh configuration file reads, edits, writes, and related file I/O.
 @MainActor
 final class ZshConfigStore: ObservableObject {
+
+    private nonisolated static let headerTimestampFormatter = LockedISO8601DateFormatter()
+
+    nonisolated static func formatHeaderTimestamp(_ date: Date) -> String {
+        headerTimestampFormatter.string(from: date)
+    }
 
     // MARK: Published State
 
@@ -24,6 +41,7 @@ final class ZshConfigStore: ObservableObject {
     /// Last known on-disk content, updated after successful load or save to detect real edits.
     private var savedContent: String = ""
     private let localization: PluginLocalization
+    private let homeDirectory: URL
 
     private let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools",
@@ -32,8 +50,12 @@ final class ZshConfigStore: ObservableObject {
 
     // MARK: Init
 
-    init(localization: PluginLocalization = PluginLocalization(bundle: .main)) {
+    init(
+        localization: PluginLocalization = PluginLocalization(bundle: .main),
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) {
         self.localization = localization
+        self.homeDirectory = homeDirectory
         refreshStatusMap()
         loadFile(type: .zshrc)
     }
@@ -68,7 +90,7 @@ final class ZshConfigStore: ObservableObject {
 
     /// Opens the file in the system default editor, creating it first if needed.
     func openInExternalEditor(_ type: ZshConfigFileType) {
-        let url = type.fileURL
+        let url = type.fileURL(in: homeDirectory)
         if !(statusMap[type]?.exists ?? false) {
             createFile(type: type)
         }
@@ -79,11 +101,11 @@ final class ZshConfigStore: ObservableObject {
 
     /// Reveals the file in Finder, or opens the home directory when the file does not exist.
     func revealInFinder(_ type: ZshConfigFileType) {
-        let url = type.fileURL
+        let url = type.fileURL(in: homeDirectory)
         if FileManager.default.fileExists(atPath: url.path) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } else {
-            NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser)
+            NSWorkspace.shared.open(homeDirectory)
         }
     }
 
@@ -104,7 +126,7 @@ final class ZshConfigStore: ObservableObject {
     /// Refreshes status for every configuration file.
     func refreshStatusMap() {
         for type in ZshConfigFileType.allCases {
-            statusMap[type] = ZshFileStatus.probe(type)
+            statusMap[type] = ZshFileStatus.probe(type, in: homeDirectory)
         }
     }
 
@@ -120,9 +142,10 @@ final class ZshConfigStore: ObservableObject {
         saveError = nil
         hasUnsavedChanges = false
         lastSaveSucceeded = false
-        let url = type.fileURL
+        let url = type.fileURL(in: homeDirectory)
         guard FileManager.default.fileExists(atPath: url.path) else {
             editingContent = ""
+            savedContent = ""
             return
         }
         do {
@@ -146,7 +169,7 @@ final class ZshConfigStore: ObservableObject {
         isBusy = true
         saveError = nil
         lastSaveSucceeded = false
-        let url = type.fileURL
+        let url = type.fileURL(in: homeDirectory)
         do {
             try makeBackupIfNeeded(url: url)
             try content.write(to: url, atomically: true, encoding: .utf8)
@@ -167,7 +190,7 @@ final class ZshConfigStore: ObservableObject {
     }
 
     private func createFile(type: ZshConfigFileType) {
-        let url = type.fileURL
+        let url = type.fileURL(in: homeDirectory)
         guard !FileManager.default.fileExists(atPath: url.path) else { return }
         isBusy = true
         saveError = nil
@@ -202,7 +225,7 @@ final class ZshConfigStore: ObservableObject {
     }
 
     private func buildFileHeader(for type: ZshConfigFileType) -> String {
-        let createdAt = ISO8601DateFormatter().string(from: Date())
+        let createdAt = Self.formatHeaderTimestamp(Date())
         let sourceCommand = "source \(type.filename)"
         return """
         # \(type.filename)

@@ -13,6 +13,7 @@ struct ZshSyntaxHighlightingEditor: NSViewRepresentable {
     var onChange: (() -> Void)? = nil
     /// Increment to trigger a one-shot scroll to the bottom of the document.
     var scrollToBottomID: Int = 0
+    var searchFocusController: ZshConfigSettingsSearchFocusController? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -46,6 +47,8 @@ struct ZshSyntaxHighlightingEditor: NSViewRepresentable {
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
         textView.typingAttributes = Self.baseAttributes
 
         if !text.isEmpty {
@@ -54,6 +57,9 @@ struct ZshSyntaxHighlightingEditor: NSViewRepresentable {
         }
         // Store the initial content so `updateNSView` can detect external resets.
         context.coordinator.lastTextFedToBinding = text
+        if searchFocusController?.consumePendingFindBarPresentation() == true {
+            Self.scheduleFindBarPresentation(for: textView)
+        }
         return scrollView
     }
 
@@ -79,6 +85,19 @@ struct ZshSyntaxHighlightingEditor: NSViewRepresentable {
         if scrollToBottomID != context.coordinator.lastScrollToBottomID {
             context.coordinator.lastScrollToBottomID = scrollToBottomID
             textView.scrollToEndOfDocument(nil)
+        }
+        if searchFocusController?.consumePendingFindBarPresentation() == true {
+            Self.scheduleFindBarPresentation(for: textView)
+        }
+    }
+
+    private static func scheduleFindBarPresentation(for textView: NSTextView) {
+        DispatchQueue.main.async { [weak textView] in
+            guard let textView, let window = textView.window else { return }
+            window.makeFirstResponder(textView)
+            let menuItem = NSMenuItem()
+            menuItem.tag = Int(NSFindPanelAction.showFindPanel.rawValue)
+            textView.performFindPanelAction(menuItem)
         }
     }
 
