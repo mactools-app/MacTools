@@ -268,6 +268,29 @@ final class SidecarPreferencesStore: ObservableObject {
         devices.firstIndex(where: { $0.id == deviceID }) ?? .max
     }
 
+    func displayedDevices(liveDevices: [SidecarDevice]) -> [SidecarDevicePreference] {
+        let liveDevicesByID = Dictionary(
+            liveDevices.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return devices.filter {
+            liveDevicesByID[$0.id] != nil || $0.hasCustomConfiguration
+        }
+        .sorted { lhs, rhs in
+            let lhsRank = SidecarDeviceOrdering.rank(for: liveDevicesByID[lhs.id]?.connectionState)
+            let rhsRank = SidecarDeviceOrdering.rank(for: liveDevicesByID[rhs.id]?.connectionState)
+            if lhsRank != rhsRank {
+                return lhsRank < rhsRank
+            }
+            let lhsPriority = priorityIndex(for: lhs.id)
+            let rhsPriority = priorityIndex(for: rhs.id)
+            if lhsPriority != rhsPriority {
+                return lhsPriority < rhsPriority
+            }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
     func portablePreferencesData() -> Data? {
         try? encoder.encode(PortablePreferences(
             devices: devices,

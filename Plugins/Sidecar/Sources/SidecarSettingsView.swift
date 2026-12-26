@@ -26,29 +26,17 @@ struct SidecarSettingsView: View {
     let onUpdate: () -> Void
 
     private var displayedDevices: [SidecarDevicePreference] {
-        let liveDevicesByID = Dictionary(uniqueKeysWithValues: liveDevices.map { ($0.id, $0) })
-        return store.devices.filter {
-            liveDevicesByID[$0.id] != nil || $0.hasCustomConfiguration
-        }
-        .sorted { lhs, rhs in
-            let lhsRank = SidecarDeviceOrdering.rank(for: liveDevicesByID[lhs.id]?.connectionState)
-            let rhsRank = SidecarDeviceOrdering.rank(for: liveDevicesByID[rhs.id]?.connectionState)
-            if lhsRank != rhsRank {
-                return lhsRank < rhsRank
-            }
-            let lhsPriority = store.priorityIndex(for: lhs.id)
-            let rhsPriority = store.priorityIndex(for: rhs.id)
-            if lhsPriority != rhsPriority {
-                return lhsPriority < rhsPriority
-            }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
+        store.displayedDevices(liveDevices: liveDevices)
     }
 
     var body: some View {
         let _ = runtimeLocale.revision
         let locale = runtimeLocale.locale
         savedDevicesSection
+            .pluginSettingsSearchAnchor(
+                pluginID: settingsContext.pluginID,
+                entryID: SidecarSettingsSearchEntryID.devices
+            )
             .environment(\.locale, locale)
             .environment(
                 \.layoutDirection,
@@ -99,6 +87,14 @@ struct SidecarSettingsView: View {
                 .padding(.vertical, PluginSettingsTheme.Spacing.pagePadding)
             } else {
                 deviceSettingsCard
+                    .pluginSettingsSearchAnchor(
+                        pluginID: settingsContext.pluginID,
+                        entryID: SidecarSettingsSearchEntryID.connectionPolicy
+                    )
+                    .pluginSettingsSearchAnchor(
+                        pluginID: settingsContext.pluginID,
+                        entryID: "devices"
+                    )
             }
         }
     }
