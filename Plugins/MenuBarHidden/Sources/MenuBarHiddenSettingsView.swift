@@ -12,6 +12,7 @@ struct MenuBarHiddenSettingsView: View {
     }
 
     @ObservedObject var controller: MenuBarHiddenController
+    let pluginID: String
     let section: SectionKind
     private var localization: PluginLocalization { controller.localization }
 
@@ -30,6 +31,7 @@ struct MenuBarHiddenSettingsView: View {
     private var behaviorSection: some View {
         VStack(spacing: 0) {
             toggleRow(
+                    searchEntryID: MenuBarHiddenSettingsSearchEntryID.hideIcons,
                     title: localization.string("settings.hideIcons.title", defaultValue: "隐藏菜单栏图标"),
                     description: localization.string(
                         "settings.hideIcons.description",
@@ -43,6 +45,7 @@ struct MenuBarHiddenSettingsView: View {
             Divider()
                     .padding(.leading, PluginSettingsTheme.Spacing.rowHorizontal)
             toggleRow(
+                    searchEntryID: MenuBarHiddenSettingsSearchEntryID.showInPanel,
                     title: localization.string("settings.showInPanel.title", defaultValue: "面板中显示隐藏图标"),
                     description: localization.string(
                         "settings.showInPanel.description",
@@ -57,6 +60,7 @@ struct MenuBarHiddenSettingsView: View {
             Divider()
                     .padding(.leading, PluginSettingsTheme.Spacing.rowHorizontal)
             toggleRow(
+                    searchEntryID: MenuBarHiddenSettingsSearchEntryID.alwaysHidden,
                     title: localization.string("settings.alwaysHidden.title", defaultValue: "永久隐藏"),
                     description: localization.string(
                         "settings.alwaysHidden.description",
@@ -160,9 +164,14 @@ struct MenuBarHiddenSettingsView: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
+        .pluginSettingsSearchAnchor(
+            pluginID: pluginID,
+            entryID: section.settingsSearchEntryID
+        )
     }
 
     private func toggleRow(
+        searchEntryID: String,
         title: String,
         description: String,
         isOn: Binding<Bool>,
@@ -182,6 +191,10 @@ struct MenuBarHiddenSettingsView: View {
         }
         .pluginSettingsListRowPadding(interactive: true)
         .opacity(isEnabled ? 1 : 0.45)
+        .pluginSettingsSearchAnchor(
+            pluginID: pluginID,
+            entryID: searchEntryID
+        )
     }
 
 }
