@@ -43,6 +43,15 @@ final class ActivityBarStatsStore: ObservableObject {
     @Published private(set) var days: [String: ActivityBarDailyStats]
     private(set) var loadError: String?
 
+    private struct CachedDayKey {
+        let start: Date
+        let end: Date
+        let secondsFromGMT: Int
+        let calendarIdentifier: Calendar.Identifier
+        let timeZoneIdentifier: String
+        let key: String
+    }
+
     private let storage: PluginStorage
     private let calendar: Calendar
     private let dateProvider: () -> Date
@@ -51,6 +60,7 @@ final class ActivityBarStatsStore: ObservableObject {
     private let decoder = JSONDecoder()
     private var persistenceTask: Task<Void, Never>?
     private var hasPendingChanges = false
+    private var cachedDayKey: CachedDayKey?
 
     private enum Persistence {
         static let debounceDelay: Duration = .seconds(30)
@@ -77,7 +87,8 @@ final class ActivityBarStatsStore: ObservableObject {
     }
 
     var today: ActivityBarDailyStats {
-        days[dateKey(for: dateProvider())] ?? ActivityBarDailyStats(date: dateKey(for: dateProvider()))
+        let key = dateKey(for: dateProvider())
+        return days[key] ?? ActivityBarDailyStats(date: key)
     }
 
     var sortedDateKeys: [String] {
@@ -94,7 +105,7 @@ final class ActivityBarStatsStore: ObservableObject {
 
         return (0..<boundedCount).reversed().map { offset in
             let date = calendar.date(byAdding: .day, value: -offset, to: end) ?? end
-            let key = dateKey(for: date)
+            let key = dateKey(for: date, updateCache: offset == 0)
             return stats(for: key)
         }
     }
@@ -245,12 +256,60 @@ final class ActivityBarStatsStore: ObservableObject {
         return trimmed.isEmpty ? "Unknown" : trimmed
     }
 
-    private func dateKey(for date: Date) -> String {
+    private func dateKey(for date: Date, updateCache: Bool = true) -> String {
+        let calendarIdentifier = calendar.identifier
+        let canUseDayIntervalCache = calendarIdentifier != .islamic
+        let timeZone = calendar.timeZone
+
+        if canUseDayIntervalCache,
+           let cached = cachedDayKey,
+           date >= cached.start,
+           date < cached.end,
+           cached.calendarIdentifier == calendarIdentifier,
+           cached.timeZoneIdentifier == timeZone.identifier,
+           cached.secondsFromGMT == timeZone.secondsFromGMT(for: date) {
+            return cached.key
+        }
+
         let components = calendar.dateComponents([.year, .month, .day], from: date)
         let year = components.year ?? 0
         let month = components.month ?? 0
         let day = components.day ?? 0
-        return String(format: "%04d-%02d-%02d", year, month, day)
+        let key = Self.formatDateKey(year: year, month: month, day: day)
+
+        if canUseDayIntervalCache,
+           updateCache,
+           let interval = calendar.dateInterval(of: .day, for: date) {
+            cachedDayKey = CachedDayKey(
+                start: interval.start,
+                end: interval.end,
+                secondsFromGMT: timeZone.secondsFromGMT(for: date),
+                calendarIdentifier: calendarIdentifier,
+                timeZoneIdentifier: timeZone.identifier,
+                key: key
+            )
+        }
+
+        return key
+    }
+
+    private static func formatDateKey(year: Int, month: Int, day: Int) -> String {
+        guard (0...9999).contains(year), (0...99).contains(month), (0...99).contains(day) else {
+            return String(format: "%04d-%02d-%02d", year, month, day)
+        }
+        return String(unsafeUninitializedCapacity: 10) { buffer in
+            buffer[0] = UInt8(48 + (year / 1000))
+            buffer[1] = UInt8(48 + ((year / 100) % 10))
+            buffer[2] = UInt8(48 + ((year / 10) % 10))
+            buffer[3] = UInt8(48 + (year % 10))
+            buffer[4] = 45
+            buffer[5] = UInt8(48 + (month / 10))
+            buffer[6] = UInt8(48 + (month % 10))
+            buffer[7] = 45
+            buffer[8] = UInt8(48 + (day / 10))
+            buffer[9] = UInt8(48 + (day % 10))
+            return 10
+        }
     }
 
     private func schedulePersistence() {

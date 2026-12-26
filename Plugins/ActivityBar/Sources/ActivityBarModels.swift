@@ -236,18 +236,126 @@ struct ActivityBarCodingDailyStats: Codable, Identifiable, Equatable, Sendable {
 }
 
 enum ActivityBarFormatting {
-    static func monthDay(_ date: Date, locale: Locale = PluginRuntimeLocalization.locale) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.setLocalizedDateFormatFromTemplate("MMM d")
-        return formatter.string(from: date)
+    private enum DateFormatStyle: Hashable, Sendable {
+        case localizedTemplate(String)
+        case fixedFormat(String)
     }
 
-    static func decimal(_ value: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = PluginRuntimeLocalization.locale
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    private struct DateFormatterCacheKey: Hashable, Sendable {
+        let style: DateFormatStyle
+        let localeIdentifier: String
+        let locale: Locale
+        let calendarIdentifier: Calendar.Identifier
+        let timeZoneIdentifier: String
+    }
+
+    private final class FormatterCache: @unchecked Sendable {
+        private static let maxCachedEntries = 64
+
+        private let lock = NSLock()
+        private var dateFormatters: [DateFormatterCacheKey: DateFormatter] = [:]
+        private var decimalFormatters: [Locale: NumberFormatter] = [:]
+
+        func string(
+            from date: Date,
+            style: DateFormatStyle,
+            locale: Locale,
+            calendar: Calendar,
+            timeZone: TimeZone
+        ) -> String {
+            let resolvedLocale = locale == .autoupdatingCurrent ? Locale.current : locale
+            let resolvedCalendar = calendar == .autoupdatingCurrent ? Calendar.current : calendar
+            let resolvedTimeZone = timeZone == .autoupdatingCurrent ? TimeZone.current : timeZone
+            let key = DateFormatterCacheKey(
+                style: style,
+                localeIdentifier: resolvedLocale.identifier,
+                locale: resolvedLocale,
+                calendarIdentifier: resolvedCalendar.identifier,
+                timeZoneIdentifier: resolvedTimeZone.identifier
+            )
+
+            return lock.withLock {
+                let formatter: DateFormatter
+                if let cached = dateFormatters[key] {
+                    formatter = cached
+                } else {
+                    if dateFormatters.count >= Self.maxCachedEntries {
+                        dateFormatters.removeAll(keepingCapacity: true)
+                    }
+                    let created = DateFormatter()
+                    created.locale = resolvedLocale
+                    created.calendar = resolvedCalendar
+                    created.timeZone = resolvedTimeZone
+                    switch style {
+                    case let .localizedTemplate(template):
+                        created.setLocalizedDateFormatFromTemplate(template)
+                    case let .fixedFormat(format):
+                        created.dateFormat = format
+                    }
+                    dateFormatters[key] = created
+                    formatter = created
+                }
+
+                return formatter.string(from: date)
+            }
+        }
+
+        func decimalString(from value: Int, locale: Locale) -> String {
+            let resolvedLocale = locale == .autoupdatingCurrent ? Locale.current : locale
+            return lock.withLock {
+                let formatter: NumberFormatter
+                if let cached = decimalFormatters[resolvedLocale] {
+                    formatter = cached
+                } else {
+                    if decimalFormatters.count >= Self.maxCachedEntries {
+                        decimalFormatters.removeAll(keepingCapacity: true)
+                    }
+                    let created = NumberFormatter()
+                    created.numberStyle = .decimal
+                    created.locale = resolvedLocale
+                    decimalFormatters[resolvedLocale] = created
+                    formatter = created
+                }
+
+                return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+            }
+        }
+    }
+
+    private static let cache = FormatterCache()
+
+    static func monthDay(
+        _ date: Date,
+        locale: Locale = PluginRuntimeLocalization.locale,
+        timeZone: TimeZone = .current
+    ) -> String {
+        let resolvedLocale = locale == .autoupdatingCurrent ? Locale.current : locale
+        return cache.string(
+            from: date,
+            style: .localizedTemplate("MMM d"),
+            locale: resolvedLocale,
+            calendar: resolvedLocale.calendar,
+            timeZone: timeZone
+        )
+    }
+
+    static func installTimestamp(
+        _ date: Date = Date(),
+        locale: Locale = .current,
+        calendar: Calendar = .current,
+        timeZone: TimeZone = .current
+    ) -> String {
+        cache.string(
+            from: date,
+            style: .fixedFormat("yyyy-MM-dd HH:mm"),
+            locale: locale,
+            calendar: calendar,
+            timeZone: timeZone
+        )
+    }
+
+    static func decimal(_ value: Int, locale: Locale = PluginRuntimeLocalization.locale) -> String {
+        cache.decimalString(from: value, locale: locale)
     }
 
     static func count(_ value: Int) -> String {
