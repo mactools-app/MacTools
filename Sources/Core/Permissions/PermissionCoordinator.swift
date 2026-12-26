@@ -370,6 +370,10 @@ final class PermissionCoordinator: ObservableObject {
     private var activationObserver: PermissionNotificationObserver?
     private var pendingActivationRefreshCount = 0
     private var activationRefreshTarget: PermissionCenterAffectedFeature?
+    private var lastRequirements: [PermissionCenterRequirement]?
+    private var lastLocalizationRevision: Int?
+    private var lastLocaleIdentifier: String?
+    private var lastPreferredLanguages: [String]?
 
     init(
         notificationCenter: NotificationCenter = .default,
@@ -406,7 +410,22 @@ final class PermissionCoordinator: ObservableObject {
     }
 
     func replaceRequirements(_ requirements: [PermissionCenterRequirement]) {
-        items = PermissionCenterAggregator.aggregate(requirements)
+        let currentRevision = PluginRuntimeLocalization.source.revision
+        let currentLocaleIdentifier = PluginRuntimeLocalization.locale.identifier
+        let currentPreferredLanguages = PluginRuntimeLocalization.preferredLanguages
+        if lastRequirements != requirements
+            || lastLocalizationRevision != currentRevision
+            || lastLocaleIdentifier != currentLocaleIdentifier
+            || lastPreferredLanguages != currentPreferredLanguages {
+            lastRequirements = requirements
+            lastLocalizationRevision = currentRevision
+            lastLocaleIdentifier = currentLocaleIdentifier
+            lastPreferredLanguages = currentPreferredLanguages
+            let nextItems = PermissionCenterAggregator.aggregate(requirements)
+            if items != nextItems {
+                items = nextItems
+            }
+        }
         if let target = activationRefreshTarget,
            items.lazy.flatMap(\.affectedFeatures).contains(where: {
                $0.id == target.id && $0.status == .granted

@@ -7,10 +7,16 @@ final class ShortcutStore {
         static let prefix = "shortcut.customization."
     }
 
+    private struct CachedCustomization {
+        let data: Data
+        let customization: ShortcutCustomization
+    }
+
     let userDefaults: UserDefaults
     var preferencesBackupChangeReporter: PreferencesBackupChangeReporter?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private var cachedCustomizationsByKey: [String: CachedCustomization] = [:]
 
     init(
         userDefaults: UserDefaults = .standard,
@@ -24,12 +30,20 @@ final class ShortcutStore {
         let key = storageKey(for: shortcutID)
 
         guard let data = userDefaults.data(forKey: key) else {
+            cachedCustomizationsByKey.removeValue(forKey: key)
             return .inheritDefault
         }
 
+        if let cached = cachedCustomizationsByKey[key], cached.data == data {
+            return cached.customization
+        }
+
         do {
-            return try decoder.decode(ShortcutCustomization.self, from: data)
+            let decoded = try decoder.decode(ShortcutCustomization.self, from: data)
+            cachedCustomizationsByKey[key] = CachedCustomization(data: data, customization: decoded)
+            return decoded
         } catch {
+            cachedCustomizationsByKey.removeValue(forKey: key)
             userDefaults.removeObject(forKey: key)
             return .inheritDefault
         }
@@ -71,6 +85,7 @@ final class ShortcutStore {
         }
         guard !matchingKeys.isEmpty else { return }
         for key in matchingKeys {
+            cachedCustomizationsByKey.removeValue(forKey: key)
             userDefaults.removeObject(forKey: key)
         }
         guard matchingKeys.allSatisfy({ userDefaults.object(forKey: $0) == nil }) else { return }

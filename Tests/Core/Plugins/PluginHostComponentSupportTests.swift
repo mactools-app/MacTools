@@ -179,6 +179,44 @@ final class PluginHostComponentSupportTests: XCTestCase {
         XCTAssertEqual(plugin.refreshCallCount, initialRefreshes + 2)
     }
 
+    func testIncrementalStateChangeReusesCleanPluginPermissionProjections() throws {
+        let clean = MockComponentPanelPlugin(
+            id: "clean-permission",
+            permissionRequirements: [
+                .init(id: "accessibility", kind: .accessibility, title: "Accessibility", description: "Control")
+            ],
+            isPermissionGranted: false
+        )
+        let dirty = MockComponentPanelPlugin(
+            id: "dirty-sibling",
+            permissionRequirements: [
+                .init(id: "inputMonitoring", kind: .inputMonitoring, title: "Input", description: "Listen")
+            ],
+            isPermissionGranted: false
+        )
+        let host = makeHost(plugins: [clean, dirty])
+        let cleanReadsAfterInit = clean.permissionStateReadCount
+        let dirtyReadsAfterInit = dirty.permissionStateReadCount
+
+        dirty.isPermissionGranted = true
+        host.refreshActionPresentations(providerIDs: [dirty.metadata.id])
+
+        XCTAssertEqual(clean.permissionStateReadCount, cleanReadsAfterInit)
+        XCTAssertEqual(dirty.permissionStateReadCount, dirtyReadsAfterInit + 1)
+        XCTAssertEqual(
+            host.permissionCards.first(where: { $0.pluginID == dirty.metadata.id })?.statusTone,
+            .positive
+        )
+
+        clean.isPermissionGranted = true
+        host.refreshSettingsPermissions(pluginID: clean.metadata.id)
+        XCTAssertEqual(clean.permissionStateReadCount, cleanReadsAfterInit + 1)
+        XCTAssertEqual(
+            host.permissionCards.first(where: { $0.pluginID == clean.metadata.id })?.statusTone,
+            .positive
+        )
+    }
+
     func testLanguageSwitchRefreshesPluginMetadataAndPreservesCustomSettingsIntroductions() throws {
         let originalPreference = UserDefaults.standard.string(
             forKey: PluginRuntimeLocalization.preferenceUserDefaultsKey
@@ -700,6 +738,7 @@ private final class MockComponentPanelPlugin: MacToolsPlugin, PluginActionProvid
     private(set) var makeViewCallCount = 0
     private(set) var refreshCallCount = 0
     private(set) var localizationRefreshCount = 0
+    private(set) var permissionStateReadCount = 0
     private(set) var receivedPanelVisibilityValues: [Bool] = []
     private(set) var surfaceEvents: [SurfaceEvent] = []
     private(set) var shortcutBindingChanges: [ShortcutBindingChange] = []
@@ -796,7 +835,8 @@ private final class MockComponentPanelPlugin: MacToolsPlugin, PluginActionProvid
     }
 
     func permissionState(for permissionID: String) -> PluginPermissionState {
-        PluginPermissionState(isGranted: isPermissionGranted, footnote: nil)
+        permissionStateReadCount += 1
+        return PluginPermissionState(isGranted: isPermissionGranted, footnote: nil)
     }
 
     func handlePermissionAction(id: String) { handledPermissionIDs.append(id) }
