@@ -72,6 +72,30 @@ final class DynamicPluginLoaderTests: XCTestCase {
         XCTAssertTrue(error.localizedDescription.contains("Missing symbol"))
     }
 
+    func testBatchTrustValidationIsolatesObjectiveCExceptionPerRecord() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DynamicPluginLoaderTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PluginPackageStore(rootDirectory: root)
+        let badRecord = makeRecord(id: "com.example.bad")
+        let siblingRecord = makeRecord(id: "com.example.sibling")
+        let loader = DynamicPluginLoader(
+            packageStore: store,
+            trustValidator: ObjectiveCThrowingTrustValidator(
+                crashingURL: badRecord.bundleURL,
+                siblingError: PluginTrustValidatorError.signatureCheckFailed("expected swift error")
+            )
+        )
+
+        let results = loader.loadInstalledPlugins(from: [badRecord, siblingRecord])
+
+        XCTAssertEqual(results.count, 2)
+        XCTAssertTrue(results[0].plugins.isEmpty)
+        XCTAssertTrue(results[0].errorMessage?.contains("SimulatedTrustException") == true)
+        XCTAssertTrue(results[1].plugins.isEmpty)
+        XCTAssertTrue(results[1].errorMessage?.contains("expected swift error") == true)
+    }
+
     private func makeRecord(id: String) -> PluginPackageRecord {
         let packageURL = URL(fileURLWithPath: "/tmp/\(id).mactoolsplugin", isDirectory: true)
         return PluginPackageRecord(
@@ -118,5 +142,21 @@ private final class MockLoadedPlugin: MacToolsPlugin {
         if reason.requiresStateCleanup {
             externalSessionIsActive = false
         }
+    }
+}
+
+private struct ObjectiveCThrowingTrustValidator: PluginTrustValidating {
+    let crashingURL: URL
+    let siblingError: Error
+
+    func validatePluginBundle(at bundleURL: URL) throws {
+        if bundleURL == crashingURL {
+            NSException(
+                name: NSExceptionName("SimulatedTrustException"),
+                reason: "simulated validator crash",
+                userInfo: nil
+            ).raise()
+        }
+        throw siblingError
     }
 }

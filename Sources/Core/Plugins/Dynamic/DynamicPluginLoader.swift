@@ -28,18 +28,56 @@ final class DynamicPluginLoader: DynamicPluginLoading {
     }
 
     func loadInstalledPlugins(from records: [PluginPackageRecord]) -> [DynamicPluginLoadResult] {
-        records.map { record in
+        var requirementErrorsByIndex: [Int: Error] = [:]
+        var trustEligibleIndices: [Int] = []
+        var trustEligibleURLs: [URL] = []
+
+        for (index, record) in records.enumerated() {
+            guard case .installed = record.state else { continue }
+            do {
+                try packageStore.requirementChecker.validate(record.manifest.requirements)
+                trustEligibleIndices.append(index)
+                trustEligibleURLs.append(record.bundleURL)
+            } catch {
+                requirementErrorsByIndex[index] = error
+            }
+        }
+
+        let trustResultsByIndex: [Int: Result<Void, Error>]
+        if trustEligibleURLs.count > 1,
+           case let .success(batchResults) = PluginInvocationGuard.value(
+               operation: "validate installed plugin signatures",
+               { trustValidator.validatePluginBundles(at: trustEligibleURLs) }
+           ),
+           batchResults.count == trustEligibleIndices.count
+        {
+            trustResultsByIndex = Dictionary(
+                uniqueKeysWithValues: zip(trustEligibleIndices, batchResults)
+            )
+        } else {
+            trustResultsByIndex = [:]
+        }
+
+        return records.enumerated().map { index, record in
             guard case .installed = record.state else {
                 return DynamicPluginLoadResult(record: record, plugins: [], errorMessage: nil)
+            }
+
+            if let requirementError = requirementErrorsByIndex[index] {
+                return DynamicPluginLoadResult(
+                    record: record,
+                    plugins: [],
+                    errorMessage: requirementError.localizedDescription
+                )
             }
 
             var plugins: [any MacToolsPlugin] = []
             var activationAttemptedCount = 0
             do {
-                try packageStore.requirementChecker.validate(record.manifest.requirements)
+                let trustResult = trustResultsByIndex[index]
                 let provider = try PluginInvocationGuard
                     .value(operation: "load provider for \(record.id)") {
-                        try loadProvider(for: record)
+                        try loadProvider(for: record, prevalidatedTrustResult: trustResult)
                     }
                     .get()
                 let context = packageStore.runtimeContext(for: record)
@@ -94,8 +132,15 @@ final class DynamicPluginLoader: DynamicPluginLoading {
         }
     }
 
-    private func loadProvider(for record: PluginPackageRecord) throws -> any PluginProvider {
-        try trustValidator.validatePluginBundle(at: record.bundleURL)
+    private func loadProvider(
+        for record: PluginPackageRecord,
+        prevalidatedTrustResult: Result<Void, Error>? = nil
+    ) throws -> any PluginProvider {
+        if let prevalidatedTrustResult {
+            try prevalidatedTrustResult.get()
+        } else {
+            try trustValidator.validatePluginBundle(at: record.bundleURL)
+        }
 
         guard let bundle = Bundle(url: record.bundleURL) else {
             throw DynamicPluginLoaderError.unreadableBundle(record.bundleURL)

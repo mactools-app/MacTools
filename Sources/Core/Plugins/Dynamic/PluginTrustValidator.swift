@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 
 enum PluginTrustValidatorError: LocalizedError, Equatable {
@@ -28,6 +29,15 @@ enum PluginTrustValidatorError: LocalizedError, Equatable {
 
 protocol PluginTrustValidating {
     func validatePluginBundle(at bundleURL: URL) throws
+    func validatePluginBundles(at bundleURLs: [URL]) -> [Result<Void, Error>]
+}
+
+extension PluginTrustValidating {
+    func validatePluginBundles(at bundleURLs: [URL]) -> [Result<Void, Error>] {
+        bundleURLs.map { url in
+            Result { try validatePluginBundle(at: url) }
+        }
+    }
 }
 
 struct SameTeamPluginTrustValidator: PluginTrustValidating {
@@ -56,9 +66,76 @@ struct SameTeamPluginTrustValidator: PluginTrustValidating {
     }
 
     func validatePluginBundle(at bundleURL: URL) throws {
-        try codeSignatureInfoProvider.validateCodeSignature(at: bundleURL)
+        try validatePluginBundle(at: bundleURL, using: codeSignatureInfoProvider)
+    }
 
-        guard let expectedTeamID = hostTeamIdentifier, !expectedTeamID.isEmpty else {
+    func validatePluginBundles(at bundleURLs: [URL]) -> [Result<Void, Error>] {
+        guard bundleURLs.count > 1,
+              let provider = codeSignatureInfoProvider as? SecurityCodeSignatureInfoProvider
+        else {
+            return bundleURLs.map { url in
+                Result { try validatePluginBundle(at: url) }
+            }
+        }
+
+        let hostTeamIdentifier = self.hostTeamIdentifier
+        let allowsUntrustedHostTeam = self.allowsUntrustedHostTeam
+        let results = OSAllocatedUnfairLock(
+            initialState: Array<Result<Void, Error>?>(repeating: nil, count: bundleURLs.count)
+        )
+
+        DispatchQueue.concurrentPerform(iterations: bundleURLs.count) { index in
+            let outcome = Result<Void, Error> {
+                try Self.validatePluginBundle(
+                    at: bundleURLs[index],
+                    hostTeamIdentifier: hostTeamIdentifier,
+                    allowsUntrustedHostTeam: allowsUntrustedHostTeam,
+                    using: provider
+                )
+            }
+            results.withLock { $0[index] = outcome }
+        }
+
+        return results.withLock { storage in
+            storage.enumerated().map { index, outcome in
+                outcome ?? .failure(PluginTrustValidatorError.signatureCheckFailed(
+                    "Missing validation result for \(bundleURLs[index].path)"
+                ))
+            }
+        }
+    }
+
+    private func validatePluginBundle(
+        at bundleURL: URL,
+        using provider: CodeSignatureInfoProviding
+    ) throws {
+        try Self.validatePluginBundle(
+            at: bundleURL,
+            hostTeamIdentifier: hostTeamIdentifier,
+            allowsUntrustedHostTeam: allowsUntrustedHostTeam,
+            using: provider
+        )
+    }
+
+    private static func validatePluginBundle(
+        at bundleURL: URL,
+        hostTeamIdentifier: String?,
+        allowsUntrustedHostTeam: Bool,
+        using provider: CodeSignatureInfoProviding
+    ) throws {
+        let expectedTeamID: String?
+        if let hostTeamIdentifier, !hostTeamIdentifier.isEmpty {
+            expectedTeamID = hostTeamIdentifier
+        } else {
+            expectedTeamID = nil
+        }
+
+        let actualTeamID = try provider.validateAndReadTeamIdentifier(
+            for: bundleURL,
+            requiresTeamIdentifier: expectedTeamID != nil
+        )
+
+        guard let expectedTeamID else {
             // Fail closed: an unreadable host team must not silently bypass the
             // same-team check (which would otherwise accept any validly-signed bundle).
             if allowsUntrustedHostTeam {
@@ -67,7 +144,7 @@ struct SameTeamPluginTrustValidator: PluginTrustValidating {
             throw PluginTrustValidatorError.hostTeamIdentifierUnavailable
         }
 
-        guard let actualTeamID = try codeSignatureInfoProvider.teamIdentifier(for: bundleURL), !actualTeamID.isEmpty else {
+        guard let actualTeamID, !actualTeamID.isEmpty else {
             throw PluginTrustValidatorError.teamIdentifierUnavailable(bundleURL)
         }
 
@@ -83,11 +160,36 @@ struct SameTeamPluginTrustValidator: PluginTrustValidating {
 protocol CodeSignatureInfoProviding {
     func validateCodeSignature(at url: URL) throws
     func teamIdentifier(for url: URL) throws -> String?
+    func validateAndReadTeamIdentifier(for url: URL, requiresTeamIdentifier: Bool) throws -> String?
 }
 
-struct SecurityCodeSignatureInfoProvider: CodeSignatureInfoProviding {
+extension CodeSignatureInfoProviding {
+    func validateAndReadTeamIdentifier(for url: URL, requiresTeamIdentifier: Bool) throws -> String? {
+        try validateCodeSignature(at: url)
+        guard requiresTeamIdentifier else { return nil }
+        return try teamIdentifier(for: url)
+    }
+}
+
+struct SecurityCodeSignatureInfoProvider: CodeSignatureInfoProviding, Sendable {
     func validateCodeSignature(at url: URL) throws {
         let code = try staticCode(for: url)
+        try checkValidity(of: code)
+    }
+
+    func teamIdentifier(for url: URL) throws -> String? {
+        let code = try staticCode(for: url)
+        return try readTeamIdentifier(of: code)
+    }
+
+    func validateAndReadTeamIdentifier(for url: URL, requiresTeamIdentifier: Bool) throws -> String? {
+        let code = try staticCode(for: url)
+        try checkValidity(of: code)
+        guard requiresTeamIdentifier else { return nil }
+        return try readTeamIdentifier(of: code)
+    }
+
+    private func checkValidity(of code: SecStaticCode) throws {
         let status = SecStaticCodeCheckValidity(code, SecCSFlags(), nil)
 
         guard status == errSecSuccess else {
@@ -95,8 +197,7 @@ struct SecurityCodeSignatureInfoProvider: CodeSignatureInfoProviding {
         }
     }
 
-    func teamIdentifier(for url: URL) throws -> String? {
-        let code = try staticCode(for: url)
+    private func readTeamIdentifier(of code: SecStaticCode) throws -> String? {
         var info: CFDictionary?
         let status = SecCodeCopySigningInformation(
             code,
