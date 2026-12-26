@@ -28,12 +28,17 @@
 "settings.behavior.title" = "Recovery Behavior";
 "settings.reopenApps.title" = "Reopen Apps";
 "settings.reopenApps.description" = "Reopen apps that were running before the soft restart.";
+"settings.reopenApps.keywords" = "restore apps, relaunch applications, recovery";
 "settings.preserveDock.title" = "Preserve Dock Layout";
 "settings.preserveDock.description" = "Back up Dock settings before restarting services and restore them afterward.";
+"settings.preserveDock.keywords" = "Dock backup, restore Dock, Dock layout";
+"settings.shortcuts.title" = "Shortcuts";
+"settings.shortcuts.description" = "Assign a global shortcut for System Soft Restart. Confirmation is still required before it runs.";
 "settings.safety.title" = "Safety";
 "settings.safety.footer" = "This does not reload the kernel or repair hardware problems. Save all work before running it.";
 "settings.confirmation.title" = "Always Confirm Before Running";
 "settings.confirmation.description" = "The confirmation cannot be disabled, and the action never runs silently in automation.";
+"settings.confirmation.keywords" = "confirmation prompt, safety, automation, launchd";
 "settings.confirmation.status" = "Enabled";
 "status.running" = "System soft restart in progress";
 "status.unavailable" = "Soft restart component unavailable";
