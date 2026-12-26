@@ -149,7 +149,7 @@ validate-backup-inventory:
 	@$(PYTHON3) scripts/plugins/generate-preferences-backup-inventory.py --check
 
 script-tests: validate-changelog validate-generated-plugin-data validate-localization validate-backup-inventory
-	@$(PYTHON3) -m unittest discover -s scripts/tests -p 'test_*.py'
+	@$(if $(wildcard scripts/testing/run-script-tests.py),$(PYTHON3) scripts/testing/run-script-tests.py --start-dir scripts/tests --pattern 'test_*.py',$(PYTHON3) -m unittest discover -s scripts/tests -p 'test_*.py')
 
 test: generate
 	@"$(XCODEBUILD)" \
