@@ -31,6 +31,8 @@ public final class HomebrewController: ObservableObject {
     private var commandTask: Task<Void, Never>?
     private var busyOperationID: UUID?
     private var searchOperationID: UUID?
+    private var pendingSearchCancellationTask: Task<Void, Never>?
+    private var pendingSearchCancellationID: UUID?
     
     public init(
         runner: any HomebrewCommandRunning = HomebrewCommandRunner(),
@@ -131,6 +133,7 @@ public final class HomebrewController: ObservableObject {
     
     public func scanAll() {
         guard isBrewAvailable, !isBusy else { return }
+        let priorCancel = cancelInFlightSearchForBusyOperation()
         isBusy = true
         currentOperationName = localization.string("operation.scanAll", defaultValue: "正在扫描包与更新...")
         clearLogs()
@@ -138,6 +141,7 @@ public final class HomebrewController: ObservableObject {
         let operationID = UUID()
         busyOperationID = operationID
         scanTask = Task { [weak self] in
+            await priorCancel?.value
             guard let self else { return }
             defer {
                 finishBusyOperation(id: operationID)
@@ -200,23 +204,25 @@ public final class HomebrewController: ObservableObject {
         appendLog(localization.string("log.installed.loading", defaultValue: "[System] 正在获取已安装包列表..."))
         let tempRunner = self.runner
         
-        var formulaOutput = ""
+        var formulaChunks: [String] = []
         _ = try await tempRunner.run(
             executable: brewPath,
             arguments: ["list", "--formula", "--versions"],
-            onOutput: { formulaOutput += $0 },
+            onOutput: { formulaChunks.append($0) },
             onError: { _ in }
         )
         try Task.checkCancellation()
-        
-        var caskOutput = ""
+        let formulaOutput = formulaChunks.joined()
+
+        var caskChunks: [String] = []
         _ = try await tempRunner.run(
             executable: brewPath,
             arguments: ["list", "--cask", "--versions"],
-            onOutput: { caskOutput += $0 },
+            onOutput: { caskChunks.append($0) },
             onError: { _ in }
         )
         try Task.checkCancellation()
+        let caskOutput = caskChunks.joined()
         
         var tempPackages: [BrewPackage] = []
         
@@ -263,15 +269,16 @@ public final class HomebrewController: ObservableObject {
     private func loadOutdatedPackages() async throws {
         appendLog(localization.string("log.outdated.loading", defaultValue: "[System] 正在获取待更新包列表..."))
         let tempRunner = self.runner
-        var jsonOutput = ""
+        var jsonChunks: [String] = []
         
         _ = try await tempRunner.run(
             executable: brewPath,
             arguments: ["outdated", "--json=v2"],
-            onOutput: { jsonOutput += $0 },
+            onOutput: { jsonChunks.append($0) },
             onError: { _ in }
         )
         try Task.checkCancellation()
+        let jsonOutput = jsonChunks.joined()
         
         guard let data = jsonOutput.data(using: .utf8) else { return }
         
@@ -295,16 +302,12 @@ public final class HomebrewController: ObservableObject {
             let response = try JSONDecoder().decode(OutdatedResponse.self, from: data)
             
             var tempOutdated: [BrewPackage] = []
-            var outdatedNames = Set<String>()
+            var outdatedIDs = Set<String>()
             var latestVersions: [String: String] = [:]
             var pinnedStatus: [String: Bool] = [:]
             
             for item in response.formulae {
-                outdatedNames.insert(item.name)
-                latestVersions[item.name] = item.current_version
-                pinnedStatus[item.name] = item.pinned
-                
-                tempOutdated.append(BrewPackage(
+                let package = BrewPackage(
                     name: item.name,
                     version: item.installed_versions.first ?? "",
                     latestVersion: item.current_version,
@@ -313,14 +316,15 @@ public final class HomebrewController: ObservableObject {
                     homepage: "",
                     isOutdated: true,
                     isPinned: item.pinned
-                ))
+                )
+                outdatedIDs.insert(package.id)
+                latestVersions[package.id] = item.current_version
+                pinnedStatus[package.id] = item.pinned
+                tempOutdated.append(package)
             }
             
             for item in response.casks {
-                outdatedNames.insert(item.name)
-                latestVersions[item.name] = item.current_version
-                
-                tempOutdated.append(BrewPackage(
+                let package = BrewPackage(
                     name: item.name,
                     version: item.installed_versions.first ?? "",
                     latestVersion: item.current_version,
@@ -329,16 +333,18 @@ public final class HomebrewController: ObservableObject {
                     homepage: "",
                     isOutdated: true,
                     isPinned: false
-                ))
+                )
+                outdatedIDs.insert(package.id)
+                latestVersions[package.id] = item.current_version
+                tempOutdated.append(package)
             }
             
             self.outdatedPackages = tempOutdated.sorted { $0.name.lowercased() < $1.name.lowercased() }
             
-            // Update outdated flag and latestVersion in installedPackages
             self.installedPackages = self.installedPackages.map { pkg in
-                let isOutdated = outdatedNames.contains(pkg.name)
-                let latestVer = latestVersions[pkg.name] ?? pkg.version
-                let isPinned = pinnedStatus[pkg.name] ?? pkg.isPinned
+                let isOutdated = outdatedIDs.contains(pkg.id)
+                let latestVer = latestVersions[pkg.id] ?? pkg.version
+                let isPinned = pinnedStatus[pkg.id] ?? pkg.isPinned
                 return BrewPackage(
                     name: pkg.name,
                     version: pkg.version,
@@ -365,14 +371,15 @@ public final class HomebrewController: ObservableObject {
     private func loadPackageDetails() async throws {
         appendLog(localization.string("log.details.loading", defaultValue: "[System] 正在加载包详细元数据..."))
         let tempRunner = self.runner
-        var jsonOutput = ""
+        var jsonChunks: [String] = []
         
         _ = try await tempRunner.run(
             executable: brewPath,
             arguments: ["info", "--json=v2", "--installed"],
-            onOutput: { jsonOutput += $0 },
+            onOutput: { jsonChunks.append($0) },
             onError: { _ in }
         )
+        let jsonOutput = jsonChunks.joined()
         
         guard let data = jsonOutput.data(using: .utf8) else { return }
         
@@ -398,23 +405,22 @@ public final class HomebrewController: ObservableObject {
             
             var details: [String: (desc: String, homepage: String, deps: [String])] = [:]
             for item in response.formulae {
-                details[item.name] = (
+                details["formula:\(item.name)"] = (
                     desc: item.desc ?? "",
                     homepage: item.homepage ?? "",
                     deps: item.dependencies ?? []
                 )
             }
             for item in response.casks {
-                details[item.token] = (
+                details["cask:\(item.token)"] = (
                     desc: item.desc ?? (item.name?.first ?? ""),
                     homepage: item.homepage ?? "",
                     deps: []
                 )
             }
             
-            // Map details back to installedPackages and outdatedPackages
             self.installedPackages = self.installedPackages.map { pkg in
-                if let detail = details[pkg.name] {
+                if let detail = details[pkg.id] {
                     return BrewPackage(
                         name: pkg.name,
                         version: pkg.version,
@@ -431,7 +437,7 @@ public final class HomebrewController: ObservableObject {
             }
             
             self.outdatedPackages = self.outdatedPackages.map { pkg in
-                if let detail = details[pkg.name] {
+                if let detail = details[pkg.id] {
                     return BrewPackage(
                         name: pkg.name,
                         version: pkg.version,
@@ -462,55 +468,90 @@ public final class HomebrewController: ObservableObject {
     public func search(query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            let hadInFlightSearch = searchTask != nil || searchOperationID != nil
+            searchTask?.cancel()
+            searchTask = nil
+            searchOperationID = nil
+            searchQuery = ""
             searchResults.removeAll()
+            isSearching = false
+            if hadInFlightSearch, !isBusy {
+                let tempRunner = self.runner
+                let priorCancel = pendingSearchCancellationTask
+                let cancelID = UUID()
+                pendingSearchCancellationID = cancelID
+                pendingSearchCancellationTask = Task { [weak self] in
+                    await priorCancel?.value
+                    await tempRunner.cancel()
+                    if let self, self.pendingSearchCancellationID == cancelID {
+                        self.pendingSearchCancellationTask = nil
+                        self.pendingSearchCancellationID = nil
+                    }
+                }
+            }
+            onStateChange?()
             return
         }
-        guard !isSearching else { return }
+        guard !isBusy else { return }
+        if isSearching && searchQuery == trimmed { return }
         guard searchQuery != trimmed || searchResults.isEmpty else { return }
-        
+
+        let hadInFlightSearch = searchTask != nil || searchOperationID != nil
+        let previousTask = searchTask
+        previousTask?.cancel()
         searchQuery = trimmed
         isSearching = true
         searchResults.removeAll()
         let operationID = UUID()
         searchOperationID = operationID
+        let tempRunner = self.runner
+        let shouldCancelRunner = hadInFlightSearch && !isBusy
+        let priorCancel = pendingSearchCancellationTask
+        pendingSearchCancellationTask = nil
+        pendingSearchCancellationID = nil
         searchTask = Task { [weak self] in
-            guard let self else { return }
+            await priorCancel?.value
+            guard let self, !Task.isCancelled, self.searchOperationID == operationID else { return }
+            if shouldCancelRunner, !self.isBusy {
+                await tempRunner.cancel()
+            }
+            guard !Task.isCancelled, self.searchOperationID == operationID else { return }
             defer {
-                finishSearchOperation(id: operationID)
+                self.finishSearchOperation(id: operationID)
             }
             do {
-                let tempRunner = self.runner
-                
-                // Search formulae
-                var formulaOutput = ""
+                var formulaChunks: [String] = []
                 _ = try await tempRunner.run(
-                    executable: brewPath,
+                    executable: self.brewPath,
                     arguments: ["search", "--formula", trimmed],
-                    onOutput: { formulaOutput += $0 },
+                    onOutput: { formulaChunks.append($0) },
                     onError: { _ in }
                 )
                 try Task.checkCancellation()
-                
-                // Search casks
-                var caskOutput = ""
+                guard self.searchOperationID == operationID else { return }
+                let formulaOutput = formulaChunks.joined()
+
+                var caskChunks: [String] = []
                 _ = try await tempRunner.run(
-                    executable: brewPath,
+                    executable: self.brewPath,
                     arguments: ["search", "--cask", trimmed],
-                    onOutput: { caskOutput += $0 },
+                    onOutput: { caskChunks.append($0) },
                     onError: { _ in }
                 )
                 try Task.checkCancellation()
-                
+                guard self.searchOperationID == operationID else { return }
+                let caskOutput = caskChunks.joined()
+
                 var results: [BrewPackage] = []
-                
+
                 let formulae = formulaOutput.components(separatedBy: .newlines)
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
-                
+
                 let casks = caskOutput.components(separatedBy: .newlines)
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
-                
+
                 for f in formulae {
                     results.append(BrewPackage(
                         name: f,
@@ -523,7 +564,7 @@ public final class HomebrewController: ObservableObject {
                         isPinned: false
                     ))
                 }
-                
+
                 for c in casks {
                     results.append(BrewPackage(
                         name: c,
@@ -536,7 +577,7 @@ public final class HomebrewController: ObservableObject {
                         isPinned: false
                     ))
                 }
-                
+
                 self.searchResults = results.sorted { $0.name.lowercased() < $1.name.lowercased() }
             } catch {}
         }
@@ -653,11 +694,12 @@ public final class HomebrewController: ObservableObject {
         completion: @escaping @MainActor (Bool) -> Void
     ) {
         guard isBrewAvailable, !isBusy else { return }
+        let priorCancel = cancelInFlightSearchForBusyOperation()
         let operationID = prepareCommand(name: name, args: args)
 
         commandTask = Task { [weak self] in
             guard let self else { return }
-            let success = await executePreparedCommand(args: args)
+            let success = await executePreparedCommand(args: args, priorCancel: priorCancel)
             let wasCancelled = Task.isCancelled
             finishBusyOperation(id: operationID)
             guard !wasCancelled else { return }
@@ -667,10 +709,28 @@ public final class HomebrewController: ObservableObject {
 
     func runMaintenanceAction(name: String, args: [String]) async -> Bool {
         guard isBrewAvailable, !isBusy else { return false }
+        let priorCancel = cancelInFlightSearchForBusyOperation()
         let operationID = prepareCommand(name: name, args: args)
-        let success = await executePreparedCommand(args: args)
+        let success = await executePreparedCommand(args: args, priorCancel: priorCancel)
         finishBusyOperation(id: operationID)
         return success
+    }
+
+    private func cancelInFlightSearchForBusyOperation() -> Task<Void, Never>? {
+        let hadSearch = searchTask != nil || searchOperationID != nil
+        searchTask?.cancel()
+        searchTask = nil
+        searchOperationID = nil
+        isSearching = false
+        let priorCancel = pendingSearchCancellationTask
+        pendingSearchCancellationTask = nil
+        pendingSearchCancellationID = nil
+        guard hadSearch else { return priorCancel }
+        let tempRunner = self.runner
+        return Task {
+            await priorCancel?.value
+            await tempRunner.cancel()
+        }
     }
 
     private func prepareCommand(name: String, args: [String]) -> UUID {
@@ -684,8 +744,14 @@ public final class HomebrewController: ObservableObject {
         return operationID
     }
 
-    private func executePreparedCommand(args: [String]) async -> Bool {
+    private func executePreparedCommand(
+        args: [String],
+        priorCancel: Task<Void, Never>?
+    ) async -> Bool {
+        await priorCancel?.value
+        guard !Task.isCancelled else { return false }
         do {
+            try Task.checkCancellation()
             let status = try await runner.run(
                 executable: brewPath,
                 arguments: args,
@@ -696,6 +762,7 @@ public final class HomebrewController: ObservableObject {
                     self?.appendLog(text, isError: true)
                 }
             )
+            try Task.checkCancellation()
 
             let success = status == 0
             appendLog(
@@ -705,6 +772,8 @@ public final class HomebrewController: ObservableObject {
                 isError: !success
             )
             return success
+        } catch is CancellationError {
+            return false
         } catch {
             appendLog(localization.format(
                 "log.command.failed",
@@ -734,14 +803,20 @@ public final class HomebrewController: ObservableObject {
     }
     
     public func cancelCurrentOperation() {
-        let hasTrackedOperation = scanTask != nil || searchTask != nil || commandTask != nil
+        let hasTrackedOperation = scanTask != nil
+            || searchTask != nil
+            || commandTask != nil
         guard isBusy || isSearching || hasTrackedOperation else { return }
         let cancelledBusyOperationID = busyOperationID
         let cancelledSearchOperationID = searchOperationID
+        let priorCancel = pendingSearchCancellationTask
+        pendingSearchCancellationTask = nil
+        pendingSearchCancellationID = nil
         scanTask?.cancel()
         searchTask?.cancel()
         commandTask?.cancel()
         Task { [weak self] in
+            await priorCancel?.value
             guard let self else { return }
             await runner.cancel()
             if let cancelledBusyOperationID,
