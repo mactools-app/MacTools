@@ -1,0 +1,175 @@
+{
+  "id": "authenticator",
+  "displayName": "验证码",
+  "summary": "在本机安全保存账户并离线生成双因素验证码。",
+  "localizedMetadata": {
+    "zh-Hans": {
+      "displayName": "验证码",
+      "summary": "在本机安全保存账户并离线生成双因素验证码。"
+    },
+    "zh-Hant": {
+      "displayName": "驗證碼",
+      "summary": "在本機安全保存帳戶並離線產生雙因素驗證碼。"
+    },
+    "en": {
+      "displayName": "Authenticator",
+      "summary": "Store accounts locally and generate two-factor codes offline."
+    },
+    "ar": {
+      "displayName": "المصادقة",
+      "summary": "احفظ الحسابات محليًا وأنشئ رموز التحقق بخطوتين دون اتصال."
+    },
+    "de": {
+      "displayName": "Authentifikator",
+      "summary": "Speichere Konten lokal und erzeuge Zwei-Faktor-Codes offline."
+    },
+    "es": {
+      "displayName": "Autenticador",
+      "summary": "Guarda cuentas en el Mac y genera códigos de dos factores sin conexión."
+    },
+    "fr": {
+      "displayName": "Authentificateur",
+      "summary": "Conservez vos comptes sur le Mac et générez des codes à deux facteurs hors ligne."
+    },
+    "ja": {
+      "displayName": "認証コード",
+      "summary": "アカウントを Mac に保存し、オフラインで二要素認証コードを生成します。"
+    },
+    "ko": {
+      "displayName": "인증 코드",
+      "summary": "계정을 Mac에 저장하고 오프라인으로 2단계 인증 코드를 생성합니다."
+    },
+    "pt": {
+      "displayName": "Autenticador",
+      "summary": "Guarde as contas no Mac e gere códigos de dois fatores sem ligação."
+    },
+    "ru": {
+      "displayName": "Аутентификатор",
+      "summary": "Храните аккаунты на Mac и создавайте коды двухфакторной аутентификации без сети."
+    },
+    "tr": {
+      "displayName": "Doğrulayıcı",
+      "summary": "Hesapları Mac’te saklayın ve çevrimdışı iki faktörlü doğrulama kodları üretin."
+    }
+  },
+  "productStrings": {
+    "summary": "@summary",
+    "panel-use": "@localizable.panel.description",
+    "manage-codes": "@localizable.workspace.manage"
+  },
+  "version": "1.0.0",
+  "minHostVersion": "2.2.5",
+  "pluginKitVersion": 7,
+  "bundleRelativePath": "Authenticator.bundle",
+  "factoryClass": "AuthenticatorPlugin.AuthenticatorPluginFactory",
+  "build": {
+    "project": "../../MacTools.xcodeproj",
+    "scheme": "AuthenticatorPlugin"
+  },
+  "capabilities": {
+    "panelItems": [
+      "widget"
+    ],
+    "settings": "workspace"
+  },
+  "permissions": [],
+  "category": "productivity",
+  "presentation": {
+    "longDescription": "@productStrings.summary",
+    "examples": [
+      {
+        "id": "copy-from-panel",
+        "text": "@productStrings.panel-use"
+      }
+    ],
+    "screenshots": [],
+    "documentationURL": "https://github.com/mactools-app/MacTools/blob/main/docs/plugins/authenticator.md",
+    "supportURL": "https://github.com/mactools-app/MacTools/issues",
+    "publisher": "MacTools",
+    "license": "GPL-3.0-only"
+  },
+  "discovery": {
+    "keywords": [
+      "2fa",
+      "otp",
+      "totp",
+      "hotp",
+      "steam",
+      "2fas",
+      "authenticator"
+    ],
+    "localizedSynonyms": {
+      "zh-Hans": [],
+      "zh-Hant": [],
+      "en": [],
+      "ar": [],
+      "de": [],
+      "es": [],
+      "fr": [],
+      "ja": [],
+      "ko": [],
+      "pt": [],
+      "ru": [],
+      "tr": []
+    },
+    "useCases": [
+      {
+        "id": "manage-codes",
+        "title": "@productStrings.manage-codes"
+      }
+    ],
+    "goalCategories": [
+      "productivity"
+    ],
+    "relatedPluginIDs": [],
+    "alternativePluginIDs": []
+  },
+  "requirements": {
+    "minimumMacOSVersion": "14.0",
+    "architectures": [
+      "arm64",
+      "x86_64"
+    ],
+    "hardware": [],
+    "applications": [],
+    "executables": [],
+    "permissionIDs": [],
+    "setupComplexity": "none",
+    "requiresRelaunch": false
+  },
+  "privacy": {
+    "dataObserved": [
+      "authenticator-credentials"
+    ],
+    "dataPersisted": [
+      "encrypted-authenticator-vault"
+    ],
+    "retention": {
+      "policy": "user-controlled"
+    },
+    "networkUse": "optional",
+    "networkDomains": [
+      "cdn.jsdelivr.net"
+    ],
+    "allowsUserConfiguredDomains": false,
+    "telemetry": "none",
+    "processesSensitiveUserContent": true,
+    "diagnosticExportsContainUserData": false
+  },
+  "setup": {
+    "steps": [],
+    "optionalSurfaces": []
+  },
+  "relationships": {
+    "relatedPluginIDs": [],
+    "includedPackIDs": [],
+    "suggestedRecipeIDs": [],
+    "supersedesPluginIDs": []
+  },
+  "preferencesBackup": {
+    "status": "localOnly",
+    "exclusions": [
+      "private-content"
+    ]
+  }
+}

@@ -21,6 +21,7 @@ Start with the [English README](../README.md) or [Chinese README](../README.zh-C
 | Desktop web content | [Web Mask](plugins/web-mask.md) |
 | Audio controls | [App Volume](plugins/app-volume.md) · [Display Volume](plugins/display-volume.md) |
 | Monitoring | [Device Battery](plugins/device-battery.md) · [Duo Status](plugins/duo-status.md) · [AI Usage](plugins/ai-usage.md) |
+| Two-factor authentication codes | [Authenticator](plugins/authenticator.md) |
 | Siri | [Usage and limitations](plugins/siri.md) |
 
 ## Development
