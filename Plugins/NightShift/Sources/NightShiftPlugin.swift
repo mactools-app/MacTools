@@ -45,6 +45,11 @@ final class NightShiftPlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
         static let toggle = "toggle"
     }
 
+    private enum ResolvedAction {
+        case toggle
+        case setEnabled(Bool)
+    }
+
     private enum ErrorState {
         case toggleFailed
     }
@@ -71,13 +76,38 @@ final class NightShiftPlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools", category: "NightShiftPlugin")
     private let localization: PluginLocalization
     private let controller: any NightShiftControlling
-    private var isEnabled: Bool
+    private var observedEnabled: Bool?
     private var lastErrorState: ErrorState?
+
+    private var isSupported: Bool {
+        observedEnabled != nil
+    }
+
+    private var isEnabled: Bool {
+        observedEnabled ?? false
+    }
+
+    private var unsupportedSubtitle: String {
+        localization.string("panel.subtitle.unsupported", defaultValue: "不支持")
+    }
+
+    private var statusSubtitle: String {
+        guard isSupported else {
+            return unsupportedSubtitle
+        }
+        return isEnabled
+            ? localization.string("panel.subtitle.enabled", defaultValue: "已开启")
+            : localization.string("panel.subtitle.disabled", defaultValue: "已关闭")
+    }
+
+    private var toggleFailedMessage: String {
+        localization.string("error.toggleFailed", defaultValue: "切换夜览失败")
+    }
 
     private var lastErrorMessage: String? {
         switch lastErrorState {
         case .toggleFailed:
-            localization.string("error.toggleFailed", defaultValue: "切换夜览失败")
+            toggleFailedMessage
         case nil:
             nil
         }
@@ -89,16 +119,14 @@ final class NightShiftPlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
     ) {
         self.localization = localization
         self.controller = controller
-        self.isEnabled = controller.getStatus()
+        self.observedEnabled = controller.observedStatus()
     }
 
     var rowState: PluginPanelRowState {
         PluginPanelRowState(
-            subtitle: isEnabled
-                ? localization.string("panel.subtitle.enabled", defaultValue: "已开启")
-                : localization.string("panel.subtitle.disabled", defaultValue: "已关闭"),
+            subtitle: statusSubtitle,
             isOn: isEnabled,
-            isEnabled: true,
+            isEnabled: isSupported,
             isAvailable: true,
             detail: nil,
             errorMessage: lastErrorMessage
@@ -114,10 +142,7 @@ final class NightShiftPlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.toggle),
                 title: localization.string("metadata.title", defaultValue: "夜览"),
                 description: localization.string("metadata.description", defaultValue: "降低蓝光，使屏幕颜色更暖"),
-                keywords: [
-                    localization.string("metadata.title", defaultValue: "夜览"),
-                    localization.string("metadata.description", defaultValue: "降低蓝光，使屏幕颜色更暖"),
-                ],
+                keywords: actionKeywords(extra: ["toggle", "切换"]),
                 systemImage: metadata.iconName,
                 externalInvocationPolicy: .allowed,
                 capabilities: [.automatic, .background, .foregroundInteractive]
@@ -129,10 +154,7 @@ final class NightShiftPlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
                     "metadata.description",
                     defaultValue: "降低蓝光，使屏幕颜色更暖"
                 ),
-                keywords: [
-                    localization.string("metadata.title", defaultValue: "夜览"),
-                    localization.string("metadata.description", defaultValue: "降低蓝光，使屏幕颜色更暖"),
-                ],
+                keywords: actionKeywords(extra: ["enable", "disable", "on", "off", "开启", "关闭"]),
                 systemImage: metadata.iconName,
                 parameters: [
                     ActionParameterDefinition(
@@ -154,9 +176,7 @@ final class NightShiftPlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
                 title: isEnabled
                     ? localization.string("action.disable.title", defaultValue: "停用夜览")
                     : localization.string("action.enable.title", defaultValue: "启用夜览"),
-                subtitle: isEnabled
-                    ? localization.string("panel.subtitle.enabled", defaultValue: "已开启")
-                    : localization.string("panel.subtitle.disabled", defaultValue: "已关闭"),
+                subtitle: statusSubtitle,
                 presentationState: isEnabled ? .active : .inactive
             ),
             ActionCatalogEntry(
@@ -170,17 +190,23 @@ final class NightShiftPlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
         ]
     }
 
-    func refresh() {
-        let current = controller.getStatus()
-        if current != isEnabled {
-            isEnabled = current
-            onStateChange?()
+    func actionAvailability(for reference: ActionReference) -> ActionAvailability {
+        guard resolvedAction(for: reference) != nil else {
+            return .unavailable(PluginKitLocalization.actionInvalidParameters)
         }
+        guard controller.observedStatus() != nil else {
+            return .unavailable(unsupportedSubtitle)
+        }
+        return .available
+    }
+
+    func refresh() {
+        updateObservedStatus(controller.observedStatus())
     }
 
     func handleAction(_ action: PluginPanelAction) {
         guard case let .setSwitch(enable) = action else { return }
-        setNightShift(enable)
+        _ = setNightShift(enable)
     }
 
     func permissionState(for permissionID: String) -> PluginPermissionState {
@@ -192,30 +218,81 @@ final class NightShiftPlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
     func handleShortcutAction(id: String) {}
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        let enabled: Bool
-        switch invocation.reference.key.actionID {
-        case ActionID.toggle:
-            enabled = !controller.getStatus()
-        case ActionID.setEnabled:
-            guard case let .boolean(value)? = invocation.reference.parameters["enabled"] else {
-                return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
+        guard let resolvedAction = resolvedAction(for: invocation.reference) else {
+            return ActionExecutionHandle {
+                .failed(message: PluginKitLocalization.actionInvalidParameters)
             }
-            enabled = value
-        default:
-            return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
         }
-        let succeeded = setNightShift(enabled)
-        let message = lastErrorMessage
-        let failureMessage = message
-            ?? localization.string("error.toggleFailed", defaultValue: "切换夜览失败")
-        return ActionExecutionHandle {
-            succeeded
-                ? .succeeded()
-                : .failed(message: failureMessage)
+        return ActionExecutionHandle { [weak self] in
+            guard let self else {
+                return .cancelled
+            }
+            switch resolvedAction {
+            case .toggle:
+                guard let currentStatus = self.controller.observedStatus() else {
+                    self.updateObservedStatus(nil)
+                    return .failed(message: self.unsupportedSubtitle)
+                }
+                return self.applyNightShift(!currentStatus)
+            case let .setEnabled(value):
+                return self.setNightShift(value)
+            }
         }
     }
 
     // MARK: - Private
+
+    private func resolvedAction(for reference: ActionReference) -> ResolvedAction? {
+        guard reference.key.providerID == metadata.id,
+              reference.schemaVersion == 1 else {
+            return nil
+        }
+        switch reference.key.actionID {
+        case ActionID.toggle:
+            guard reference.parameters.entries.isEmpty else {
+                return nil
+            }
+            return .toggle
+        case ActionID.setEnabled:
+            guard reference.parameters.entries.count == 1,
+                  case let .boolean(value)? = reference.parameters["enabled"] else {
+                return nil
+            }
+            return .setEnabled(value)
+        default:
+            return nil
+        }
+    }
+
+    private func actionKeywords(extra: [String]) -> [String] {
+        let candidates = [
+            metadata.title,
+            metadata.defaultDescription,
+            localization.string("action.enable.title", defaultValue: "启用夜览"),
+            localization.string("action.disable.title", defaultValue: "停用夜览"),
+            "Night Shift",
+            "blue light",
+            "warm",
+            "color temperature",
+            "display",
+            "夜览",
+            "护眼",
+            "蓝光",
+            "暖色",
+            "色温",
+        ] + extra
+
+        var seen: Set<String> = []
+        var result: [String] = []
+        for candidate in candidates {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else {
+                continue
+            }
+            result.append(trimmed)
+        }
+        return result
+    }
 
     private func actionReference(enabled: Bool) -> ActionReference {
         ActionReference(
@@ -228,19 +305,43 @@ final class NightShiftPlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
         ActionReference(key: ActionKey(providerID: metadata.id, actionID: ActionID.toggle))
     }
 
+    private func updateObservedStatus(_ status: Bool?) {
+        let clearError = status == nil
+        let shouldClearError = clearError && lastErrorState != nil
+        guard status != observedEnabled || shouldClearError else {
+            return
+        }
+        observedEnabled = status
+        if clearError {
+            lastErrorState = nil
+        }
+        onStateChange?()
+    }
+
     @discardableResult
-    private func setNightShift(_ enable: Bool) -> Bool {
-        let success = controller.setEnabled(enable)
-        if success {
-            isEnabled = enable
+    private func setNightShift(_ enable: Bool) -> ActionExecutionResult {
+        guard controller.observedStatus() != nil else {
+            updateObservedStatus(nil)
+            return .failed(message: unsupportedSubtitle)
+        }
+        return applyNightShift(enable)
+    }
+
+    private func applyNightShift(_ enable: Bool) -> ActionExecutionResult {
+        let writeSucceeded = controller.setEnabled(enable)
+        let currentStatus = controller.observedStatus()
+        if writeSucceeded, currentStatus == enable {
+            observedEnabled = enable
             lastErrorState = nil
             onStateChange?()
-        } else {
-            logger.error("Failed to \(enable ? "enable" : "disable", privacy: .public) Night Shift")
-            lastErrorState = .toggleFailed
-            onStateChange?()
+            return .succeeded()
         }
-        return success
+
+        logger.error("Failed to \(enable ? "enable" : "disable", privacy: .public) Night Shift")
+        observedEnabled = currentStatus
+        lastErrorState = currentStatus == nil ? nil : .toggleFailed
+        onStateChange?()
+        return .failed(message: currentStatus == nil ? unsupportedSubtitle : toggleFailedMessage)
     }
 }
 
