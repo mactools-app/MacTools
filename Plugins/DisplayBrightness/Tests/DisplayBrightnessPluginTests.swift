@@ -313,6 +313,68 @@ final class DisplayBrightnessPluginTests: XCTestCase {
         XCTAssertEqual(controller.brightnessWrites[1].value, 0.40, accuracy: 0.0001)
     }
 
+    func testActionShortcutSettingsExposeBuiltInDisplayActionsWithoutDuplicatingDeclarativeSearchRows() throws {
+        let controller = MockDisplayBrightnessController()
+        let plugin = DisplayBrightnessPlugin(controller: controller)
+
+        let configuration = plugin.actionShortcutSettingsConfiguration
+        XCTAssertFalse(configuration.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse((configuration.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertEqual(configuration.systemImage, "display")
+        XCTAssertEqual(
+            configuration.actionIDs,
+            ["disable-built-in-display", "restore-built-in-display"]
+        )
+        XCTAssertEqual(configuration.placementAfterSectionID, "shortcut-target")
+
+        let catalogActionIDs = Set(plugin.actionCatalogEntries.map(\.reference.key.actionID))
+        XCTAssertTrue(configuration.actionIDs.isSubset(of: catalogActionIDs))
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        try PluginSettingsValidator.validate(page)
+        guard case let .form(sections) = page.body else {
+            return XCTFail("Expected declarative form settings page")
+        }
+        let targetSection = try XCTUnwrap(sections.first { $0.id == "shortcut-target" })
+        guard case let .rows(rows) = targetSection.content else {
+            return XCTFail("Expected declarative rows in shortcut-target section")
+        }
+        let targetRow = try XCTUnwrap(rows.first { $0.id == "shortcut-target" })
+        XCTAssertFalse(targetRow.keywords.isEmpty)
+
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.map(\.id),
+            [PluginActionShortcutSettingsConfiguration.settingsSearchEntryID]
+        )
+    }
+
+    func testSetBuiltInBrightnessRejectsOutOfRangePercentages() async throws {
+        let controller = MockDisplayBrightnessController()
+        controller.canSetBuiltInBrightness = true
+        let plugin = DisplayBrightnessPlugin(controller: controller)
+        let key = ActionKey(providerID: plugin.metadata.id, actionID: "set-built-in-brightness")
+
+        for percent: Int64 in [-1, 101] {
+            let reference = ActionReference(
+                key: key,
+                parameters: try ActionParameterSet(["percent": .integer(percent)])
+            )
+            XCTAssertEqual(
+                plugin.actionAvailability(for: reference),
+                .unavailable(PluginKitLocalization.actionInvalidParameters)
+            )
+            let result = try await plugin.beginAction(
+                ActionInvocation(reference: reference, source: .test, mode: .background)
+            ).result()
+            XCTAssertEqual(
+                result,
+                .failed(message: PluginKitLocalization.actionInvalidParameters)
+            )
+        }
+
+        XCTAssertTrue(controller.builtInBrightnessWrites.isEmpty)
+    }
+
 }
 
 @MainActor
