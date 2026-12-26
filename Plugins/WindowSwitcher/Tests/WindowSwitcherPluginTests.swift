@@ -134,6 +134,75 @@ final class WindowSwitcherPluginTests: XCTestCase {
         )
     }
 
+    func testSettingsSearchEntriesIndexCustomViewsWithoutDuplicatingDeclarativeRows() throws {
+        let plugin = WindowSwitcherPlugin(
+            context: PluginRuntimeContext(
+                pluginID: WindowSwitcherConstants.pluginID,
+                storage: WindowSwitcherMemoryStorage()
+            ),
+            accessibilityTrusted: { true }
+        )
+        let page = try XCTUnwrap(plugin.settingsPage)
+        guard case let .form(sections) = page.body else {
+            return XCTFail("Expected a declarative form settings page.")
+        }
+
+        let declarativeRows = sections.flatMap { section -> [PluginSettingsRow] in
+            guard case let .rows(rows) = section.content else { return [] }
+            return rows
+        }
+        let declarativeRowIDs = Set(declarativeRows.map(\.id))
+        let searchEntries = plugin.settingsSearchEntries
+        let entryIDs = searchEntries.map(\.id)
+
+        XCTAssertEqual(entryIDs, [
+            WindowSwitcherSettingsSearchEntryID.behavior,
+            WindowSwitcherSettingsSearchEntryID.order,
+        ])
+        XCTAssertTrue(Set(entryIDs).isDisjoint(with: declarativeRowIDs))
+        XCTAssertEqual(page.body.integratedShortcutGroupIDs, [WindowSwitcherSettingsSearchEntryID.shortcutGroup])
+
+        for entry in searchEntries {
+            XCTAssertFalse(entry.title.isEmpty)
+            XCTAssertFalse(entry.description.isEmpty)
+            XCTAssertFalse(entry.keywords.isEmpty)
+            XCTAssertFalse(entry.systemImage.isEmpty)
+        }
+
+        for row in declarativeRows {
+            XCTAssertFalse(row.title.isEmpty)
+            XCTAssertNotNil(row.systemImage)
+        }
+    }
+
+    func testSettingsSearchEntryDescriptionsTrackModeAndSortChanges() throws {
+        let plugin = WindowSwitcherPlugin(
+            context: PluginRuntimeContext(
+                pluginID: WindowSwitcherConstants.pluginID,
+                storage: WindowSwitcherMemoryStorage()
+            ),
+            accessibilityTrusted: { true }
+        )
+
+        func entry(id: String) throws -> PluginSettingsSearchEntry {
+            try XCTUnwrap(plugin.settingsSearchEntries.first { $0.id == id })
+        }
+
+        plugin.store.setMode(.searchSelect)
+        let searchDescription = try entry(id: WindowSwitcherSettingsSearchEntryID.behavior).description
+        plugin.store.setMode(.directCycle)
+        let cycleDescription = try entry(id: WindowSwitcherSettingsSearchEntryID.behavior).description
+        plugin.store.setMode(.keyWindow)
+        let keyWindowDescription = try entry(id: WindowSwitcherSettingsSearchEntryID.behavior).description
+        XCTAssertEqual(Set([searchDescription, cycleDescription, keyWindowDescription]).count, 3)
+
+        plugin.store.setSortMode(.recentUse)
+        let recentDescription = try entry(id: WindowSwitcherSettingsSearchEntryID.order).description
+        plugin.store.setSortMode(.fixed)
+        let fixedDescription = try entry(id: WindowSwitcherSettingsSearchEntryID.order).description
+        XCTAssertNotEqual(recentDescription, fixedDescription)
+    }
+
     func testWindowRecordsKeepInactiveSpaceAndSameApplicationWindowsDistinct() {
         let records = WindowSwitcherWindowRecord.parse([
             windowInfo(

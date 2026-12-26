@@ -15,6 +15,10 @@ struct WindowSwitcherShortcutSettingsView: View {
             Divider()
             row(WindowSwitcherConstants.currentAppShortcutID, currentApp: true)
         }
+        .pluginSettingsSearchAnchor(
+            pluginID: context.pluginID,
+            entryID: WindowSwitcherSettingsSearchEntryID.shortcutGroup
+        )
     }
 
     @ViewBuilder
