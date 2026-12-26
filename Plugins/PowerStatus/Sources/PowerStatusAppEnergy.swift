@@ -55,8 +55,9 @@ enum PowerStatusAppEnergyMath {
         current: [Int32: UInt64],
         elapsed: TimeInterval
     ) -> [Int32: Double] {
-        guard elapsed > 0 else { return [:] }
+        guard elapsed > 0, !previous.isEmpty, !current.isEmpty else { return [:] }
         var result: [Int32: Double] = [:]
+        result.reserveCapacity(min(previous.count, current.count))
         for (pid, energy) in current {
             guard let before = previous[pid], energy >= before else { continue }
             let joules = Double(energy - before) / 1_000_000_000.0
@@ -71,33 +72,225 @@ enum PowerStatusAppEnergyMath {
         limit: Int = 5,
         minimumWatts: Double = minimumReportedWatts
     ) -> [PowerStatusAppEnergyReading] {
-        rank(
-            apps,
-            limit: limit,
-            minimumWatts: minimumWatts,
-            watts: { $0.watts },
-            name: { $0.name }
-        )
+        guard limit > 0, !apps.isEmpty else { return [] }
+        if limit <= 32 {
+            var top: [PowerStatusAppEnergyReading] = []
+            top.reserveCapacity(min(limit, apps.count))
+            for app in apps {
+                insertIntoTop(app, top: &top, limit: limit, minimumWatts: minimumWatts)
+            }
+            return top
+        }
+
+        var filtered: [PowerStatusAppEnergyReading] = []
+        filtered.reserveCapacity(apps.count)
+        for app in apps where app.watts >= minimumWatts {
+            filtered.append(app)
+        }
+        filtered.sort(by: isHigherRank)
+        if filtered.count > limit {
+            filtered.removeLast(filtered.count - limit)
+        }
+        return filtered
     }
 
-    private static func rank<T>(
-        _ apps: [T],
+    private static func isHigherRank(
+        _ lhs: PowerStatusAppEnergyReading,
+        _ rhs: PowerStatusAppEnergyReading
+    ) -> Bool {
+        if lhs.watts == rhs.watts { return lhs.name < rhs.name }
+        return lhs.watts > rhs.watts
+    }
+
+    fileprivate static func insertIntoTop(
+        _ candidate: PowerStatusAppEnergyReading,
+        top: inout [PowerStatusAppEnergyReading],
         limit: Int,
-        minimumWatts: Double,
-        watts: (T) -> Double,
-        name: (T) -> String
-    ) -> [T] {
-        Array(
-            apps
-                .filter { watts($0) >= minimumWatts }
-                .sorted { lhs, rhs in
-                    let lhsWatts = watts(lhs)
-                    let rhsWatts = watts(rhs)
-                    if lhsWatts == rhsWatts { return name(lhs) < name(rhs) }
-                    return lhsWatts > rhsWatts
+        minimumWatts: Double
+    ) {
+        guard candidate.watts >= minimumWatts else { return }
+        var insertIndex = top.count
+        if insertIndex == limit {
+            guard isHigherRank(candidate, top[insertIndex - 1]) else { return }
+            insertIndex -= 1
+        } else {
+            top.append(candidate)
+        }
+
+        while insertIndex > 0, isHigherRank(candidate, top[insertIndex - 1]) {
+            top[insertIndex] = top[insertIndex - 1]
+            insertIndex -= 1
+        }
+        top[insertIndex] = candidate
+    }
+}
+
+struct PowerStatusAppEnergyAggregator {
+    private struct AppAccumulator {
+        var name: String
+        var watts: Double
+
+        mutating func add(_ delta: Double, name: String) {
+            watts += delta
+            self.name = name
+        }
+    }
+
+    private struct CachedOwner {
+        let regularApp: PowerStatusAppIdentity?
+        let closestApp: PowerStatusAppIdentity?
+        let stepsToEnd: Int
+    }
+
+    static let smoothingAlpha = 0.35
+    private static let maxParentDepth = 12
+    private static let topAppLimit = 5
+
+    private var appsByPID: [Int32: PowerStatusAppIdentity] = [:]
+    private var parentPIDCache: [Int32: Int32] = [:]
+    private var ownerCache: [Int32: CachedOwner] = [:]
+    private var visitedPath: [Int32] = []
+    private var appAccumulators: [String: AppAccumulator] = [:]
+    private var smoothedWatts: [String: Double] = [:]
+    private var nextSmoothedWatts: [String: Double] = [:]
+
+    mutating func resetSmoothing() {
+        smoothedWatts.removeAll(keepingCapacity: true)
+    }
+
+    mutating func aggregate(
+        identities: [PowerStatusAppIdentity],
+        previousEnergyByPID: [Int32: UInt64],
+        currentEnergyByPID: [Int32: UInt64],
+        elapsed: TimeInterval,
+        minimumWatts: Double = PowerStatusAppEnergyMath.minimumReportedWatts,
+        parentPID: (Int32) -> Int32?
+    ) -> PowerStatusAppEnergySample {
+        guard elapsed > 0, !previousEnergyByPID.isEmpty, !currentEnergyByPID.isEmpty else {
+            return PowerStatusAppEnergySample(readings: [], hasMeasurements: true)
+        }
+
+        appsByPID.removeAll(keepingCapacity: true)
+        appsByPID.reserveCapacity(identities.count)
+        for app in identities where app.pid > 0 {
+            appsByPID[app.pid] = app
+        }
+        guard !appsByPID.isEmpty else {
+            return PowerStatusAppEnergySample(readings: [], hasMeasurements: true)
+        }
+
+        parentPIDCache.removeAll(keepingCapacity: true)
+        ownerCache.removeAll(keepingCapacity: true)
+        appAccumulators.removeAll(keepingCapacity: true)
+
+        for (pid, energy) in currentEnergyByPID {
+            guard let before = previousEnergyByPID[pid], energy >= before else { continue }
+            guard let owner = resolveOwningApp(for: pid, parentPID: parentPID),
+                  !owner.bundleID.isEmpty else { continue }
+            let watts = (Double(energy - before) / 1_000_000_000.0) / elapsed
+            appAccumulators[owner.bundleID, default: AppAccumulator(name: owner.name, watts: 0)]
+                .add(watts, name: owner.name)
+        }
+
+        guard !appAccumulators.isEmpty else {
+            return PowerStatusAppEnergySample(readings: [], hasMeasurements: true)
+        }
+
+        nextSmoothedWatts.removeAll(keepingCapacity: true)
+        nextSmoothedWatts.reserveCapacity(appAccumulators.count)
+
+        var top: [PowerStatusAppEnergyReading] = []
+        top.reserveCapacity(min(Self.topAppLimit, appAccumulators.count))
+        for (id, acc) in appAccumulators {
+            let previous = smoothedWatts[id] ?? acc.watts
+            let value = previous + Self.smoothingAlpha * (acc.watts - previous)
+            nextSmoothedWatts[id] = value
+            PowerStatusAppEnergyMath.insertIntoTop(
+                PowerStatusAppEnergyReading(id: id, name: acc.name, watts: value),
+                top: &top,
+                limit: Self.topAppLimit,
+                minimumWatts: minimumWatts
+            )
+        }
+
+        swap(&smoothedWatts, &nextSmoothedWatts)
+        return PowerStatusAppEnergySample(readings: top, hasMeasurements: true)
+    }
+
+    private mutating func resolveOwningApp(
+        for pid: Int32,
+        parentPID: (Int32) -> Int32?
+    ) -> PowerStatusAppIdentity? {
+        guard pid > 0 else { return nil }
+        if let cached = ownerCache[pid] {
+            return cached.regularApp ?? cached.closestApp
+        }
+
+        visitedPath.removeAll(keepingCapacity: true)
+        visitedPath.reserveCapacity(Self.maxParentDepth)
+
+        var current = pid
+        var closestApp: PowerStatusAppIdentity?
+        var regularApp: PowerStatusAppIdentity?
+        var terminatedNaturally = false
+        var tailCached: CachedOwner?
+
+        for step in 0..<Self.maxParentDepth {
+            let remaining = Self.maxParentDepth - step
+            if let cached = ownerCache[current], cached.stepsToEnd <= remaining {
+                if closestApp == nil { closestApp = cached.closestApp }
+                if let cachedRegular = cached.regularApp { regularApp = cachedRegular }
+                tailCached = cached
+                terminatedNaturally = true
+                break
+            }
+
+            if visitedPath.contains(current) { break }
+            visitedPath.append(current)
+
+            if let app = appsByPID[current] {
+                if closestApp == nil { closestApp = app }
+                if app.isRegular { regularApp = app }
+            }
+
+            let parent: Int32
+            if let cachedParent = parentPIDCache[current] {
+                parent = cachedParent
+            } else {
+                let resolved = parentPID(current) ?? 0
+                parentPIDCache[current] = resolved
+                parent = resolved
+            }
+
+            if parent <= 0 || parent == current {
+                terminatedNaturally = true
+                break
+            }
+            current = parent
+        }
+
+        if terminatedNaturally, !visitedPath.isEmpty {
+            var suffixRegular = tailCached?.regularApp
+            var suffixClosest = tailCached?.closestApp
+            var suffixSteps = tailCached?.stepsToEnd ?? 0
+
+            for node in visitedPath.reversed() {
+                suffixSteps += 1
+                if let app = appsByPID[node] {
+                    suffixClosest = app
+                    if suffixRegular == nil, app.isRegular {
+                        suffixRegular = app
+                    }
                 }
-                .prefix(max(0, limit))
-        )
+                ownerCache[node] = CachedOwner(
+                    regularApp: suffixRegular,
+                    closestApp: suffixClosest,
+                    stepsToEnd: suffixSteps
+                )
+            }
+        }
+
+        return regularApp ?? closestApp
     }
 }
 
@@ -107,21 +300,15 @@ enum PowerStatusAppEnergyMath {
 /// main actor. Callers pass a value snapshot of running apps, then attach icons
 /// to the returned top five.
 actor PowerStatusAppEnergyMonitor {
-    private struct Baseline {
-        let timestamp: Date
-        let energyByPID: [Int32: UInt64]
-    }
-
-    /// ~2 samples of smoothing at the panel's 2 s cadence: enough to steady the
-    /// list without lagging behind an app that starts or stops working.
-    private static let smoothingAlpha = 0.35
-
     /// A longer gap (sleep, panel closed, stalled timer) makes the delta an
     /// average over an unknown window, so it starts a fresh baseline instead.
     private static let maximumSampleInterval: TimeInterval = 30
 
-    private var baseline: Baseline?
-    private var smoothedWatts: [String: Double] = [:]
+    private var baselineTimestamp: Date?
+    private var baselineEnergyByPID: [Int32: UInt64] = [:]
+    private var currentEnergyByPID: [Int32: UInt64] = [:]
+    private var pidBuffer: [Int32] = []
+    private var aggregator = PowerStatusAppEnergyAggregator()
     private var sessionID: Int?
 
     private static let emptySample = PowerStatusAppEnergySample(
@@ -144,99 +331,34 @@ actor PowerStatusAppEnergyMonitor {
         }
         if self.sessionID != sessionID {
             self.sessionID = sessionID
-            baseline = nil
-            smoothedWatts.removeAll()
+            baselineTimestamp = nil
+            baselineEnergyByPID.removeAll(keepingCapacity: true)
+            aggregator.resetSmoothing()
         }
 
-        let energies = Self.readCumulativeEnergy()
-        defer { baseline = Baseline(timestamp: now, energyByPID: energies) }
+        readCumulativeEnergy(into: &currentEnergyByPID)
+        defer {
+            swap(&baselineEnergyByPID, &currentEnergyByPID)
+            baselineTimestamp = now
+        }
 
-        guard let baseline else { return Self.emptySample }
-        let elapsed = now.timeIntervalSince(baseline.timestamp)
+        guard let baselineTimestamp else { return Self.emptySample }
+        let elapsed = now.timeIntervalSince(baselineTimestamp)
         guard elapsed > 0.2, elapsed <= Self.maximumSampleInterval else {
-            smoothedWatts.removeAll()
+            aggregator.resetSmoothing()
             return Self.emptySample
         }
 
-        let wattsByPID = PowerStatusAppEnergyMath.watts(
-            previous: baseline.energyByPID,
-            current: energies,
-            elapsed: elapsed
-        )
-        guard !wattsByPID.isEmpty else {
-            return PowerStatusAppEnergySample(readings: [], hasMeasurements: true)
-        }
-
-        var appsByPID: [Int32: PowerStatusAppIdentity] = [:]
-        appsByPID.reserveCapacity(identities.count)
-        for app in identities where app.pid > 0 {
-            appsByPID[app.pid] = app
-        }
-        guard !appsByPID.isEmpty else {
-            return PowerStatusAppEnergySample(readings: [], hasMeasurements: true)
-        }
-
-        // Attribute helpers and child processes to the app that owns them, so
-        // a browser's renderer and GPU helpers count toward the browser.
-        var wattsByApp: [String: Double] = [:]
-        var appByID: [String: PowerStatusAppIdentity] = [:]
-        for (pid, watts) in wattsByPID {
-            guard let owner = Self.owningApp(for: pid, appsByPID: appsByPID),
-                  !owner.bundleID.isEmpty else { continue }
-            wattsByApp[owner.bundleID, default: 0] += watts
-            appByID[owner.bundleID] = owner
-        }
-        guard !wattsByApp.isEmpty else {
-            return PowerStatusAppEnergySample(readings: [], hasMeasurements: true)
-        }
-
-        var smoothed: [String: Double] = [:]
-        for (id, watts) in wattsByApp {
-            let previous = smoothedWatts[id] ?? watts
-            smoothed[id] = previous + Self.smoothingAlpha * (watts - previous)
-        }
-        smoothedWatts = smoothed
-
-        let readings: [PowerStatusAppEnergyReading] = smoothed.map { element in
-            let (id, watts) = element
-            return PowerStatusAppEnergyReading(
-                id: id,
-                name: appByID[id]?.name ?? id,
-                watts: watts
-            )
-        }
-        return PowerStatusAppEnergySample(
-            readings: PowerStatusAppEnergyMath.rankedReadings(readings),
-            hasMeasurements: true
+        return aggregator.aggregate(
+            identities: identities,
+            previousEnergyByPID: baselineEnergyByPID,
+            currentEnergyByPID: currentEnergyByPID,
+            elapsed: elapsed,
+            parentPID: Self.parentPID(of:)
         )
     }
 
     // MARK: - Process inspection
-
-    /// Attributes a process to the highest app ancestor with a regular
-    /// activation policy, falling back to the closest app ancestor. Walking to
-    /// the top keeps nested helpers with the app the user launched.
-    private static func owningApp(
-        for pid: Int32,
-        appsByPID: [Int32: PowerStatusAppIdentity]
-    ) -> PowerStatusAppIdentity? {
-        var current = pid
-        var visited = Set<Int32>()
-        var closestApp: PowerStatusAppIdentity?
-        var regularApp: PowerStatusAppIdentity?
-
-        // Bounded so a malformed parent chain cannot spin forever.
-        for _ in 0..<12 {
-            guard current > 0, visited.insert(current).inserted else { break }
-            if let app = appsByPID[current] {
-                if closestApp == nil { closestApp = app }
-                if app.isRegular { regularApp = app }
-            }
-            guard let parent = parentPID(of: current), parent != current else { break }
-            current = parent
-        }
-        return regularApp ?? closestApp
-    }
 
     private static func parentPID(of pid: Int32) -> Int32? {
         var info = proc_bsdinfo()
@@ -248,19 +370,23 @@ actor PowerStatusAppEnergyMonitor {
 
     /// Reads the lifetime energy counter (nanojoules) for every process this
     /// user can inspect. Processes owned by other users fail and are skipped.
-    private static func readCumulativeEnergy() -> [Int32: UInt64] {
+    private func readCumulativeEnergy(into result: inout [Int32: UInt64]) {
+        result.removeAll(keepingCapacity: true)
         let count = proc_listallpids(nil, 0)
-        guard count > 0 else { return [:] }
+        guard count > 0 else { return }
 
-        var pids = [Int32](repeating: 0, count: Int(count) + 64)
-        let bytes = Int32(pids.count * MemoryLayout<Int32>.size)
-        let filled = proc_listallpids(&pids, bytes)
-        guard filled > 0 else { return [:] }
+        let needed = Int(count) + 64
+        if pidBuffer.count < needed {
+            pidBuffer = [Int32](repeating: 0, count: needed)
+        }
+        let bytes = Int32(pidBuffer.count * MemoryLayout<Int32>.size)
+        let filled = proc_listallpids(&pidBuffer, bytes)
+        guard filled > 0 else { return }
 
-        var result: [Int32: UInt64] = [:]
-        result.reserveCapacity(Int(filled))
-        for index in 0..<Int(filled) {
-            let pid = pids[index]
+        let filledCount = Int(filled)
+        result.reserveCapacity(filledCount)
+        for index in 0..<filledCount {
+            let pid = pidBuffer[index]
             guard pid > 0 else { continue }
 
             var info = rusage_info_v6()
@@ -272,6 +398,5 @@ actor PowerStatusAppEnergyMonitor {
             guard status == 0 else { continue }
             result[pid] = info.ri_energy_nj
         }
-        return result
     }
 }

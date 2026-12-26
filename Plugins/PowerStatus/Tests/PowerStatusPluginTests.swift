@@ -712,6 +712,151 @@ final class PowerStatusPluginTests: XCTestCase {
         XCTAssertEqual(PowerStatusValueText.energyWatts(nil), PowerStatusValueText.unavailable)
     }
 
+    func testAppEnergyRankingMatchesFullSortAcrossLimitsAndTies() {
+        var readings: [PowerStatusAppEnergyReading] = [
+            PowerStatusAppEnergyReading(id: "tie-1", name: "Same", watts: 2.0),
+            PowerStatusAppEnergyReading(id: "tie-2", name: "Same", watts: 2.0),
+            PowerStatusAppEnergyReading(id: "alpha", name: "Alpha", watts: 2.0),
+            PowerStatusAppEnergyReading(id: "nan", name: "Broken", watts: .nan),
+            PowerStatusAppEnergyReading(id: "tiny", name: "Tiny", watts: 0.01),
+        ]
+        for index in 0..<80 {
+            let watts = index % 5 == 0 ? 1.5 : Double(index) * 0.13
+            readings.append(
+                PowerStatusAppEnergyReading(
+                    id: "app-\(index)",
+                    name: "App \((index * 17) % 30)",
+                    watts: watts
+                )
+            )
+        }
+
+        let reference = readings
+            .filter { $0.watts >= PowerStatusAppEnergyMath.minimumReportedWatts }
+            .sorted { lhs, rhs in
+                if lhs.watts == rhs.watts { return lhs.name < rhs.name }
+                return lhs.watts > rhs.watts
+            }
+
+        for limit in [-1, 0, 1, 5, 32, 33, 40, 120] {
+            let actual = PowerStatusAppEnergyMath.rankedReadings(readings, limit: limit)
+            let expected = Array(reference.prefix(max(0, limit)))
+            XCTAssertEqual(actual, expected, "Mismatch for limit \(limit)")
+        }
+    }
+
+    func testAppEnergyAggregatorMatchesNaiveAttributionAndMemoizesParents() {
+        let browser = PowerStatusAppIdentity(pid: 100, bundleID: "com.browser", name: "Browser", isRegular: true)
+        let helperApp = PowerStatusAppIdentity(pid: 110, bundleID: "com.browser.helper", name: "Helper", isRegular: false)
+        let bgAgent = PowerStatusAppIdentity(pid: 200, bundleID: "com.agent", name: "Agent", isRegular: false)
+        let deepApp = PowerStatusAppIdentity(pid: 300, bundleID: "com.deep", name: "Deep", isRegular: true)
+
+        var parentMap: [Int32: Int32] = [
+            1: 0,
+            100: 1,
+            110: 100,
+            200: 1,
+            300: 1,
+            400: 401,
+            401: 400,
+        ]
+        for childPID in Int32(120)..<Int32(140) {
+            parentMap[childPID] = 110
+        }
+        for offset in Int32(1)...Int32(12) {
+            parentMap[300 + offset] = 300 + offset - 1
+        }
+
+        let identities = [browser, helperApp, bgAgent, deepApp]
+        var previous: [Int32: UInt64] = [
+            100: 1_000_000_000,
+            200: 2_000_000_000,
+            311: 1_000_000_000,
+            312: 1_000_000_000,
+            400: 1_000_000_000,
+        ]
+        var current: [Int32: UInt64] = [
+            100: 3_000_000_000,
+            200: 2_400_000_000,
+            311: 3_000_000_000,
+            312: 9_000_000_000,
+            400: 5_000_000_000,
+        ]
+        for childPID in Int32(120)..<Int32(140) {
+            previous[childPID] = 1_000_000_000
+            current[childPID] = 1_200_000_000
+        }
+
+        var parentQueries: [Int32: Int] = [:]
+        var aggregator = PowerStatusAppEnergyAggregator()
+        let first = aggregator.aggregate(
+            identities: identities,
+            previousEnergyByPID: previous,
+            currentEnergyByPID: current,
+            elapsed: 2.0,
+            parentPID: { pid in
+                parentQueries[pid, default: 0] += 1
+                return parentMap[pid]
+            }
+        )
+
+        XCTAssertTrue(first.hasMeasurements)
+        XCTAssertEqual(first.readings.map(\.id), ["com.browser", "com.deep", "com.agent"])
+        XCTAssertEqual(first.readings[0].watts, 3.0, accuracy: 0.0001)
+        XCTAssertEqual(first.readings[1].watts, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(first.readings[2].watts, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(parentQueries[110], 1)
+        XCTAssertEqual(parentQueries[100], 1)
+        XCTAssertEqual(parentQueries[1], 1)
+
+        let second = aggregator.aggregate(
+            identities: identities,
+            previousEnergyByPID: current,
+            currentEnergyByPID: current,
+            elapsed: 2.0,
+            parentPID: { parentMap[$0] }
+        )
+        let decayedBrowser = second.readings.first { $0.id == "com.browser" }
+        XCTAssertEqual(decayedBrowser?.watts ?? -1, 1.95, accuracy: 0.0001)
+
+        aggregator.resetSmoothing()
+        let afterReset = aggregator.aggregate(
+            identities: identities,
+            previousEnergyByPID: current,
+            currentEnergyByPID: current,
+            elapsed: 2.0,
+            parentPID: { parentMap[$0] }
+        )
+        XCTAssertTrue(afterReset.readings.isEmpty)
+    }
+
+    func testSensorTemperatureFourCharCodeParityWithStringClassification() {
+        let cases: [(String, PowerStatusSensorComponent?)] = [
+            ("Tp1A", .cpu), ("Te05", .cpu), ("TCMb", .cpu), ("TC0P", .cpu), ("TCAD", .cpu),
+            ("Tg0X", .gpu), ("TG0D", .gpu), ("TG1P", .gpu), ("TCGC", .gpu),
+            ("TRD0", .memory), ("TM0P", .memory), ("TM1P", .memory), ("TM2P", .memory),
+            ("TH0x", .storage), ("TH1x", .storage), ("TN0P", .storage), ("TN1P", .storage),
+            ("TB0T", .battery), ("TB1T", .battery), ("TB2T", .battery),
+            ("TPD0", .mainboard), ("TCHP", .mainboard), ("TMVR", .mainboard),
+            ("TVm0", .mainboard), ("Ts0P", .mainboard), ("Ts1P", .mainboard),
+            ("Ta0P", .ambient), ("TA0P", .ambient),
+            ("TW0P", .wireless), ("TW1P", .wireless),
+            ("Tf04", nil), ("TC1C", nil), ("TM3P", nil), ("Ts2P", nil), ("PSTR", nil),
+        ]
+        for (key, expected) in cases {
+            XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: key), expected, key)
+            XCTAssertEqual(
+                PowerStatusSensorMath.component(forFourCharCode: PowerStatusSMCReader.fourCharCode(key)),
+                expected,
+                "FourCC mismatch for \(key)"
+            )
+        }
+        XCTAssertNil(PowerStatusSensorMath.component(forTemperatureKey: "Tp1"))
+        XCTAssertNil(PowerStatusSensorMath.component(forTemperatureKey: "Tp1AB"))
+        XCTAssertNil(PowerStatusSensorMath.component(forTemperatureKey: "Tp\r\n"))
+        XCTAssertNil(PowerStatusSensorMath.component(forTemperatureKey: "Tp\u{0301}1A"))
+    }
+
     // MARK: - Component sensors
 
     func testSensorTemperatureKeysMapToComponents() {
