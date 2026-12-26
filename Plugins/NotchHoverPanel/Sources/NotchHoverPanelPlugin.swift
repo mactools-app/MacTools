@@ -73,6 +73,17 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
 
     var settingsPage: PluginSettingsPage? {
         let snapshot = controller.snapshot
+        let morphStyleTitle = localization.string("settings.style.morph", defaultValue: "灵动岛")
+        let classicStyleTitle = localization.string("settings.style.classic", defaultValue: "经典")
+        let sharedKeywords = [metadata.title]
+            + Self.localizedKeywords(
+                localization.string(
+                    "settings.search.keywords.common",
+                    defaultValue: "灵动岛, 刘海, 悬浮面板, 悬停"
+                )
+            )
+            + ["notch", "dynamic island", "hover"]
+
         var rows: [PluginSettingsRow] = [
             PluginSettingsRow(
                 id: SettingsID.enabled,
@@ -85,6 +96,14 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                     defaultValue: "将鼠标悬停在灵动岛上即可打开 MacTools 面板。"
                 ),
                 systemImage: "rectangle.topthird.inset.filled",
+                keywords: sharedKeywords
+                    + Self.localizedKeywords(
+                        localization.string(
+                            "settings.enabled.keywords",
+                            defaultValue: "开关, 启用, 悬浮触发"
+                        )
+                    )
+                    + ["enable", "toggle"],
                 control: .toggle(isOn: snapshot.isEnabled)
             ),
         ]
@@ -92,18 +111,30 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
             rows.append(PluginSettingsRow(
                 id: SettingsID.panelStyle,
                 title: localization.string("settings.style.title", defaultValue: "面板样式"),
+                description: localization.string(
+                    "settings.style.description",
+                    defaultValue: "选择从灵动岛展开或以经典样式在下方滑出面板。"
+                ),
                 systemImage: "rectangle.inset.filled",
+                keywords: sharedKeywords
+                    + Self.localizedKeywords(
+                        localization.string(
+                            "settings.style.keywords",
+                            defaultValue: "样式, 外观, 形态, 弹窗"
+                        )
+                    )
+                    + ["panel style", "morph", "classic", "popover"],
                 isEnabled: snapshot.isEnabled,
                 control: .picker(
                     selectionID: snapshot.panelStyle.rawValue,
                     options: [
                         PluginSettingsOption(
                             id: NotchHoverPanelStyle.morph.rawValue,
-                            title: localization.string("settings.style.morph", defaultValue: "灵动岛")
+                            title: morphStyleTitle
                         ),
                         PluginSettingsOption(
                             id: NotchHoverPanelStyle.classic.rawValue,
-                            title: localization.string("settings.style.classic", defaultValue: "经典")
+                            title: classicStyleTitle
                         ),
                     ],
                     style: .menu
@@ -122,6 +153,15 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                     defaultValue: "调整面板展开与收起的快慢，数值越大动画越快。"
                 ),
                 systemImage: "speedometer",
+                keywords: sharedKeywords
+                    + [morphStyleTitle]
+                    + Self.localizedKeywords(
+                        localization.string(
+                            "settings.animationSpeed.keywords",
+                            defaultValue: "动画, 速度, 展开, 收起, 动效"
+                        )
+                    )
+                    + ["animation", "speed", "morph", "motion"],
                 isEnabled: snapshot.isEnabled && snapshot.panelStyle == .morph,
                 control: .slider(
                     value: snapshot.animationSpeed,
@@ -142,10 +182,22 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                 defaultValue: "关闭后隐藏 MacTools 菜单栏图标，可从灵动岛悬浮面板打开面板。"
             ),
             systemImage: "menubar.rectangle",
+            keywords: sharedKeywords
+                + Self.localizedKeywords(
+                    localization.string(
+                        "settings.showsMenuBarIcon.keywords",
+                        defaultValue: "菜单栏, 状态栏, 图标, 隐藏图标"
+                    )
+                )
+                + ["menu bar", "status icon", "hide icon"],
             isEnabled: snapshot.isEnabled,
             control: .toggle(isOn: snapshot.showsMenuBarIcon)
         ))
         if showsTriggerGeometrySettings(for: snapshot) {
+            let belowTriggerTitle = localization.string(
+                "settings.enableBelowTrigger.title",
+                defaultValue: "启用下方触发"
+            )
             rows += [
                 PluginSettingsRow(
                     id: SettingsID.triggerWidth,
@@ -158,6 +210,15 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                         defaultValue: "灵动岛两侧参与触发的宽度。"
                     ),
                     systemImage: "arrow.left.and.right",
+                    keywords: sharedKeywords
+                        + [classicStyleTitle]
+                        + Self.localizedKeywords(
+                            localization.string(
+                                "settings.triggerWidth.keywords",
+                                defaultValue: "触发区域, 两侧宽度, 感应范围, 水平宽度"
+                            )
+                        )
+                        + ["trigger width", "side reach", "hover area"],
                     isEnabled: snapshot.isEnabled,
                     control: .slider(
                         value: snapshot.triggerWidth,
@@ -168,15 +229,21 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                 ),
                 PluginSettingsRow(
                     id: SettingsID.enableBelowTrigger,
-                    title: localization.string(
-                        "settings.enableBelowTrigger.title",
-                        defaultValue: "启用下方触发"
-                    ),
+                    title: belowTriggerTitle,
                     description: localization.string(
                         "settings.enableBelowTrigger.description",
                         defaultValue: "从灵动岛正下方往上移动时也显示面板。"
                     ),
                     systemImage: "arrow.up.to.line",
+                    keywords: sharedKeywords
+                        + [classicStyleTitle]
+                        + Self.localizedKeywords(
+                            localization.string(
+                                "settings.enableBelowTrigger.keywords",
+                                defaultValue: "下方触发, 刘海下方, 向上滑动, 触发区域"
+                            )
+                        )
+                        + ["lower trigger", "below notch", "upward"],
                     isEnabled: snapshot.isEnabled,
                     control: .toggle(isOn: snapshot.isBelowTriggerEnabled)
                 ),
@@ -190,7 +257,16 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                         "settings.verticalTriggerReach.description",
                         defaultValue: "灵动岛正下方参与触发的区域高度，向上滑动接近灵动岛时也会显示面板。"
                     ),
-                    systemImage: "arrow.up.to.line",
+                    systemImage: "arrow.up.and.down",
+                    keywords: sharedKeywords
+                        + [classicStyleTitle, belowTriggerTitle]
+                        + Self.localizedKeywords(
+                            localization.string(
+                                "settings.verticalTriggerReach.keywords",
+                                defaultValue: "下方高度, 垂直范围, 感应高度, 刘海下方"
+                            )
+                        )
+                        + ["lower reach", "vertical", "trigger height"],
                     isEnabled: snapshot.isEnabled && snapshot.isBelowTriggerEnabled,
                     control: .slider(
                         value: snapshot.verticalTriggerReach,
@@ -201,6 +277,10 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                 ),
             ]
         }
+        let resetActionTitle = localization.string(
+            "settings.reset.action",
+            defaultValue: "恢复默认"
+        )
         rows += [
             PluginSettingsRow(
                 id: SettingsID.showDelay,
@@ -213,6 +293,14 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                     defaultValue: "停留多久后滑出面板，避免误触。"
                 ),
                 systemImage: "timer",
+                keywords: sharedKeywords
+                    + Self.localizedKeywords(
+                        localization.string(
+                            "settings.showDelay.keywords",
+                            defaultValue: "延迟, 悬停时间, 防误触, 弹出延迟"
+                        )
+                    )
+                    + ["show delay", "open delay", "dwell"],
                 isEnabled: snapshot.isEnabled,
                 control: .slider(
                     value: snapshot.showDelay,
@@ -232,6 +320,14 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                     defaultValue: "鼠标离开后面板自动收起前的等待时间。"
                 ),
                 systemImage: "arrow.down.forward.and.arrow.up.backward",
+                keywords: sharedKeywords
+                    + Self.localizedKeywords(
+                        localization.string(
+                            "settings.hideDelay.keywords",
+                            defaultValue: "延迟, 自动收起, 关闭延迟, 等待时间"
+                        )
+                    )
+                    + ["hide delay", "close delay", "auto hide", "dismiss"],
                 isEnabled: snapshot.isEnabled,
                 control: .slider(
                     value: snapshot.hideDelay,
@@ -251,17 +347,27 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                     defaultValue: "恢复悬浮面板的默认设置。"
                 ),
                 systemImage: "arrow.counterclockwise",
+                keywords: sharedKeywords
+                    + [resetActionTitle]
+                    + Self.localizedKeywords(
+                        localization.string(
+                            "settings.reset.keywords",
+                            defaultValue: "重置, 默认值, 还原设置"
+                        )
+                    )
+                    + ["reset", "defaults", "restore"],
                 control: .action(
-                    title: localization.string(
-                        "settings.reset.action",
-                        defaultValue: "恢复默认"
-                    ),
+                    title: resetActionTitle,
                     role: .normal
                 )
             ),
         ]
 
         if !snapshot.hasSupportedDisplay {
+            let unavailableStatusText = localization.string(
+                "settings.status.unavailable",
+                defaultValue: "未检测到"
+            )
             rows.append(
                 PluginSettingsRow(
                     id: SettingsID.status,
@@ -274,11 +380,17 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                         defaultValue: "连接带灵动岛的 Mac 屏幕后即可使用。"
                     ),
                     systemImage: "exclamationmark.triangle",
+                    keywords: sharedKeywords
+                        + [unavailableStatusText]
+                        + Self.localizedKeywords(
+                            localization.string(
+                                "settings.status.keywords",
+                                defaultValue: "屏幕, 显示器, 兼容性, 硬件支持"
+                            )
+                        )
+                        + ["display", "screen", "compatibility", "support"],
                     control: .status(
-                        text: localization.string(
-                            "settings.status.unavailable",
-                            defaultValue: "未检测到"
-                        ),
+                        text: unavailableStatusText,
                         systemImage: "exclamationmark.triangle",
                         tone: .caution,
                         actionTitle: nil
@@ -305,6 +417,13 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
                 ),
             ]
         )
+    }
+
+    private static func localizedKeywords(_ value: String) -> [String] {
+        value
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     var onStateChange: (() -> Void)? {

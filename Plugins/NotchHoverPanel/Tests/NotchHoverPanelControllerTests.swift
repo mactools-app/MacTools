@@ -678,6 +678,208 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         XCTAssertEqual(presentations, 2)
     }
 
+    func testSettingsSearchMetadataMatchesDeclarativeRowsWithoutDuplication() throws {
+        let screens = TestState([Self.notchScreenSnapshot()])
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { screens.value },
+            mouseLocationProvider: { .zero }
+        )
+        let plugin = NotchHoverPanelPlugin(
+            controller: controller,
+            supportsPanelStyleSelection: true,
+            supportsAnimationSpeedControl: true
+        )
+
+        XCTAssertFalse(
+            plugin is any PluginSettingsSearchProviding,
+            "Declarative form settings must not duplicate rows via PluginSettingsSearchProviding."
+        )
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        try PluginSettingsValidator.validate(page)
+        guard case let .form(sections) = page.body else {
+            return XCTFail("NotchHoverPanel should use a declarative settings form.")
+        }
+        XCTAssertEqual(sections.map(\.id), ["hover"])
+        let section = try XCTUnwrap(sections.first)
+        XCTAssertTrue(section.isVisible)
+        XCTAssertFalse((section.title ?? "").isEmpty)
+        XCTAssertFalse((section.footer ?? "").isEmpty)
+
+        plugin.handleSettingsAction(.setSelection(controlID: "panel-style", optionID: "classic"))
+        screens.value = []
+        controller.refresh()
+
+        let fullPage = try XCTUnwrap(plugin.settingsPage)
+        try PluginSettingsValidator.validate(fullPage)
+        let rows = settingsRows(in: plugin)
+        XCTAssertEqual(
+            rows.map(\.id),
+            [
+                "enabled",
+                "panel-style",
+                "animation-speed",
+                "show-menu-bar-icon",
+                "trigger-width",
+                "enable-below-trigger",
+                "vertical-trigger-reach",
+                "show-delay",
+                "hide-delay",
+                "reset",
+                "status",
+            ]
+        )
+
+        for row in rows {
+            XCTAssertFalse(row.title.isEmpty, "Row \(row.id) should have a title.")
+            XCTAssertFalse(
+                (row.description ?? "").isEmpty,
+                "Row \(row.id) should have a description for settings search detail."
+            )
+            XCTAssertFalse(row.keywords.isEmpty, "Row \(row.id) should expose search keywords.")
+            XCTAssertTrue(
+                row.keywords.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
+                "Row \(row.id) must not contain blank search keywords."
+            )
+            let normalized = Set(
+                row.keywords.map {
+                    $0.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+                }
+            )
+            XCTAssertTrue(normalized.contains("notch"), "Row \(row.id) should match shared 'notch' query.")
+            XCTAssertTrue(normalized.contains("dynamic island"), "Row \(row.id) should match 'dynamic island'.")
+            XCTAssertTrue(normalized.contains("hover"), "Row \(row.id) should match 'hover'.")
+        }
+
+        let expectedTermsByRowID: [String: [String]] = [
+            "enabled": ["enable", "toggle"],
+            "panel-style": ["panel style", "morph", "classic", "popover"],
+            "animation-speed": ["animation", "speed", "morph"],
+            "show-menu-bar-icon": ["menu bar", "status icon", "hide icon"],
+            "trigger-width": ["trigger width", "side reach", "hover area"],
+            "enable-below-trigger": ["lower trigger", "below notch", "upward"],
+            "vertical-trigger-reach": ["lower reach", "vertical", "trigger height"],
+            "show-delay": ["show delay", "open delay", "dwell"],
+            "hide-delay": ["hide delay", "close delay", "auto hide"],
+            "reset": ["reset", "defaults", "restore"],
+            "status": ["display", "screen", "compatibility", "support"],
+        ]
+        let rowsByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        for (rowID, expectedTerms) in expectedTermsByRowID {
+            let row = try XCTUnwrap(rowsByID[rowID])
+            let normalizedKeywords = Set(
+                row.keywords.map {
+                    $0.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+                }
+            )
+            for term in expectedTerms {
+                XCTAssertTrue(
+                    normalizedKeywords.contains(term),
+                    "Row \(rowID) should include keyword '\(term)'."
+                )
+            }
+        }
+    }
+
+    func testSettingsRowVisibilityAndDisabledStateTrackDisplayAndPower() throws {
+        let screens = TestState([Self.notchScreenSnapshot()])
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { screens.value },
+            mouseLocationProvider: { .zero }
+        )
+        let plugin = NotchHoverPanelPlugin(
+            controller: controller,
+            supportsPanelStyleSelection: true,
+            supportsAnimationSpeedControl: true
+        )
+
+        XCTAssertEqual(
+            settingsRows(in: plugin).map(\.id),
+            [
+                "enabled",
+                "panel-style",
+                "animation-speed",
+                "show-menu-bar-icon",
+                "show-delay",
+                "hide-delay",
+                "reset",
+            ]
+        )
+
+        plugin.handleSettingsAction(.setSelection(controlID: "panel-style", optionID: "classic"))
+        controller.setEnabled(false)
+        XCTAssertEqual(settingsRow(id: "enabled", in: plugin)?.isEnabled, true)
+        XCTAssertEqual(settingsRow(id: "reset", in: plugin)?.isEnabled, true)
+        for dependentID in [
+            "panel-style",
+            "animation-speed",
+            "show-menu-bar-icon",
+            "trigger-width",
+            "enable-below-trigger",
+            "vertical-trigger-reach",
+            "show-delay",
+            "hide-delay",
+        ] {
+            XCTAssertEqual(
+                settingsRow(id: dependentID, in: plugin)?.isEnabled,
+                false,
+                "Row \(dependentID) should be disabled when the plugin is off."
+            )
+        }
+
+        screens.value = []
+        controller.refresh()
+        XCTAssertNotNil(settingsRow(id: "status", in: plugin))
+        screens.value = [Self.notchScreenSnapshot()]
+        controller.refresh()
+        XCTAssertNil(settingsRow(id: "status", in: plugin))
+    }
+
+    func testSettingsKeywordsLoadLocalizedBundleTerms() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NotchHoverPanelLocalizationTests-\(UUID().uuidString)", isDirectory: true)
+        let lproj = tempRoot.appendingPathComponent("en.lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: lproj, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let stringsContent = """
+        "settings.search.keywords.common" = "notch-token, island-token";
+        "settings.style.description" = "Choose Dynamic Island or classic popover.";
+        "settings.style.keywords" = "style-token, popover-token";
+        "settings.showsMenuBarIcon.keywords" = "menubar-token";
+        "settings.showDelay.keywords" = "dwell-token";
+        """
+        try stringsContent.write(
+            to: lproj.appendingPathComponent("Localizable.strings"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let bundle = try XCTUnwrap(Bundle(url: tempRoot))
+        let controller = makeController(storage: NotchHoverMemoryStorage())
+        let plugin = NotchHoverPanelPlugin(
+            controller: controller,
+            localization: PluginLocalization(bundle: bundle),
+            supportsPanelStyleSelection: true,
+            supportsAnimationSpeedControl: true
+        )
+
+        let styleRow = try XCTUnwrap(settingsRow(id: "panel-style", in: plugin))
+        XCTAssertEqual(styleRow.description, "Choose Dynamic Island or classic popover.")
+        XCTAssertTrue(styleRow.keywords.contains("notch-token"))
+        XCTAssertTrue(styleRow.keywords.contains("island-token"))
+        XCTAssertTrue(styleRow.keywords.contains("style-token"))
+        XCTAssertTrue(styleRow.keywords.contains("popover-token"))
+
+        let iconRow = try XCTUnwrap(settingsRow(id: "show-menu-bar-icon", in: plugin))
+        XCTAssertTrue(iconRow.keywords.contains("menubar-token"))
+
+        let showDelayRow = try XCTUnwrap(settingsRow(id: "show-delay", in: plugin))
+        XCTAssertTrue(showDelayRow.keywords.contains("dwell-token"))
+    }
+
     private func makeController(storage: NotchHoverMemoryStorage) -> NotchHoverPanelController {
         NotchHoverPanelController(
             storage: storage,
@@ -697,15 +899,18 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         settingsRow(id: "animation-speed", in: plugin)
     }
 
-    private func settingsRow(id: String, in plugin: NotchHoverPanelPlugin) -> PluginSettingsRow? {
-        guard case let .form(sections) = plugin.settingsPage?.body else { return nil }
+    private func settingsRows(in plugin: NotchHoverPanelPlugin) -> [PluginSettingsRow] {
+        guard case let .form(sections) = plugin.settingsPage?.body else { return [] }
         return sections
             .compactMap { section -> [PluginSettingsRow]? in
                 guard case let .rows(rows) = section.content else { return nil }
                 return rows
             }
             .flatMap { $0 }
-            .first { $0.id == id }
+    }
+
+    private func settingsRow(id: String, in plugin: NotchHoverPanelPlugin) -> PluginSettingsRow? {
+        settingsRows(in: plugin).first { $0.id == id }
     }
 
     private func waitForScheduledWork() {
