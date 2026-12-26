@@ -344,6 +344,46 @@ final class MiddleClickPluginTests: XCTestCase {
         XCTAssertFalse(plugin.permissionState(for: "accessibility").isGranted)
     }
 
+    func testActionShortcutSettingsExposesCanonicalToggleActionAfterSettingsSection() throws {
+        let plugin = makePlugin()
+        let configuration = plugin.actionShortcutSettingsConfiguration
+        guard case let .form(sections) = plugin.settingsPage?.body else {
+            return XCTFail("Expected declarative form settings page")
+        }
+        let section = try XCTUnwrap(sections.first)
+        let canonicalActionIDs = Set(plugin.actionDefinitions.map(\.key.actionID))
+
+        XCTAssertEqual(configuration.actionIDs, canonicalActionIDs)
+        XCTAssertEqual(configuration.actionIDs, ["toggle"])
+        XCTAssertEqual(configuration.placementAfterSectionID, section.id)
+        XCTAssertFalse(configuration.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse(
+            (configuration.description ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
+        )
+        XCTAssertFalse(configuration.systemImage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    func testDeclarativeSettingsRowsExposeLocalizedSearchKeywords() throws {
+        let plugin = makePlugin()
+        let rows = settingsRows(for: plugin)
+        let enabledRow = try XCTUnwrap(rows.first { $0.id == "enabled" })
+        let fingerCountRow = try XCTUnwrap(rows.first { $0.id == "finger-count" })
+        let accessibilityTitle = try XCTUnwrap(plugin.permissionRequirements.first?.title)
+
+        let erasedPlugin: any MacToolsPlugin = plugin
+        XCTAssertFalse(erasedPlugin is any PluginSettingsSearchProviding)
+        XCTAssertTrue(enabledRow.keywords.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        XCTAssertTrue(enabledRow.keywords.contains(accessibilityTitle))
+        XCTAssertGreaterThanOrEqual(enabledRow.keywords.count, 3)
+
+        XCTAssertTrue(fingerCountRow.keywords.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        XCTAssertTrue(fingerCountRow.keywords.contains(plugin.metadata.title))
+        XCTAssertTrue(fingerCountRow.keywords.contains(plugin.metadata.defaultDescription))
+        XCTAssertGreaterThanOrEqual(fingerCountRow.keywords.count, 5)
+    }
+
     private func makePlugin(
         storage: MiddleClickMemoryStorage? = nil,
         session: (any MiddleClickSessionManaging)? = nil,

@@ -26,7 +26,7 @@ private struct MiddleClickPluginProvider: PluginProvider {
 /// Converts a trackpad tap with the configured finger count into a middle-button click.
 @MainActor
 final class MiddleClickPlugin: MacToolsPlugin, TrackpadInputServiceConsuming, AccessibilityPermissionRefreshing,
-    PluginActionProviding, PluginActionPermissionProviding,
+    PluginActionProviding, PluginActionPermissionProviding, PluginActionShortcutSettingsProviding,
     PluginInputGestureClaimProviding, PluginInputGestureConflictConsuming
 {
     private enum ActionID {
@@ -131,6 +131,22 @@ final class MiddleClickPlugin: MacToolsPlugin, TrackpadInputServiceConsuming, Ac
 
     var shortcutDefinitions: [PluginShortcutDefinition] { [] }
 
+    var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
+        PluginActionShortcutSettingsConfiguration(
+            title: localization.string(
+                "settings.shortcuts.title",
+                defaultValue: "快捷键"
+            ),
+            description: localization.string(
+                "settings.shortcuts.description",
+                defaultValue: "为开启或关闭模拟鼠标中键设置全局快捷键。"
+            ),
+            systemImage: "command",
+            actionIDs: [ActionID.toggle],
+            placementAfterSectionID: SettingsID.section
+        )
+    }
+
     var activeInputGestureClaims: [PluginInputGestureClaim] {
         guard store.isEnabled else { return [] }
         return [inputGestureClaim(for: store.requiredFingerCount)]
@@ -230,6 +246,20 @@ final class MiddleClickPlugin: MacToolsPlugin, TrackpadInputServiceConsuming, Ac
                         title: localizedTitle,
                         description: localizedDescription,
                         systemImage: "power",
+                        keywords: [
+                            localization.string(
+                                "action.enable.title",
+                                defaultValue: "开启模拟鼠标中键"
+                            ),
+                            localization.string(
+                                "action.disable.title",
+                                defaultValue: "关闭模拟鼠标中键"
+                            ),
+                            localization.string(
+                                "permission.accessibility.title",
+                                defaultValue: "辅助功能授权"
+                            )
+                        ],
                         error: configurationErrorMessage,
                         control: .toggle(isOn: store.isEnabled)
                     ),
@@ -244,6 +274,22 @@ final class MiddleClickPlugin: MacToolsPlugin, TrackpadInputServiceConsuming, Ac
                             defaultValue: "用指定数量的手指在触控板上轻点，将模拟鼠标中键点击"
                         ),
                         systemImage: "hand.raised",
+                        keywords: [
+                            localizedTitle,
+                            localizedDescription,
+                            localization.string(
+                                "settings.fingerCount.keyword.threeFingerTap",
+                                defaultValue: "三指轻点"
+                            ),
+                            localization.string(
+                                "settings.fingerCount.keyword.fourFingerTap",
+                                defaultValue: "四指轻点"
+                            ),
+                            localization.string(
+                                "settings.fingerCount.keyword.fiveFingerTap",
+                                defaultValue: "五指轻点"
+                            )
+                        ],
                         control: .picker(
                             selectionID: String(store.requiredFingerCount),
                             options: [3, 4, 5].map { count in
