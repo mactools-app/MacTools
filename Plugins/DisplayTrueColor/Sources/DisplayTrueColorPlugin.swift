@@ -46,6 +46,11 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
         static let toggle = "toggle"
     }
 
+    private enum ValidatedAction {
+        case toggle
+        case setEnabled(Bool)
+    }
+
     var metadata: PluginMetadata {
         PluginMetadata(
             id: "display-true-color",
@@ -72,6 +77,7 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools", category: "DisplayTrueColorPlugin")
     private let localization: PluginLocalization
     private let client: TrueToneClient
+    private var isActive: Bool = true
     private var isTrueColorEnabled: Bool = false
     private var isSupported: Bool = false
 
@@ -89,7 +95,7 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
         PluginPanelRowState(
             subtitle: subtitle,
             isOn: isTrueColorEnabled,
-            isEnabled: isSupported,
+            isEnabled: isActive && isSupported,
             isAvailable: true,
             detail: nil,
             errorMessage: nil
@@ -105,7 +111,7 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.toggle),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "True Tone"],
+                keywords: actionKeywords(extra: ["toggle", "切换", "enable", "disable"]),
                 systemImage: metadata.iconName,
                 externalInvocationPolicy: .allowed,
                 capabilities: [.automatic, .background, .foregroundInteractive]
@@ -114,7 +120,7 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
                 key: ActionKey(providerID: metadata.id, actionID: ActionID.setEnabled),
                 title: metadata.title,
                 description: metadata.defaultDescription,
-                keywords: [metadata.title, metadata.defaultDescription, "True Tone"],
+                keywords: actionKeywords(extra: ["set", "enabled", "enable", "disable", "on", "off", "开启", "关闭"]),
                 systemImage: metadata.iconName,
                 parameters: [
                     ActionParameterDefinition(id: "enabled", title: metadata.title, kind: .boolean),
@@ -147,9 +153,16 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     func actionAvailability(for reference: ActionReference) -> ActionAvailability {
-        isSupported
-            ? .available
-            : .unavailable(localization.string("panel.subtitle.unsupported", defaultValue: "不支持"))
+        guard validatedAction(for: reference) != nil else {
+            return .unavailable(PluginKitLocalization.actionInvalidParameters)
+        }
+        guard isActive else {
+            return .unavailable(PluginKitLocalization.actionUnavailable)
+        }
+        guard isSupported else {
+            return .unavailable(unsupportedMessage)
+        }
+        return .available
     }
 
     func permissionState(for permissionID: String) -> PluginPermissionState {
@@ -160,49 +173,113 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
     func handleSettingsAction(_ action: PluginSettingsAction) {}
     func handleShortcutAction(id: String) {}
 
+    func activate(context _: PluginRuntimeContext) {
+        isActive = true
+        if refreshState() {
+            onStateChange?()
+        }
+    }
+
+    func deactivate(reason _: PluginDeactivationReason) {
+        isActive = false
+    }
+
     func refresh() {
-        guard isSupported else { return }
-        let current = client.isEnabled ?? false
-        if current != isTrueColorEnabled {
-            isTrueColorEnabled = current
+        guard isActive else { return }
+        if refreshState() {
             onStateChange?()
         }
     }
 
     func handleAction(_ action: PluginPanelAction) {
-        guard case let .setSwitch(enable) = action else { return }
-        _ = setEnabled(enable)
+        guard isActive, case let .setSwitch(enable) = action else { return }
+        guard ensureSupported() else { return }
+        _ = applyTrueTone(enable)
     }
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        let enabled: Bool
-        switch invocation.reference.key.actionID {
-        case ActionID.toggle:
-            enabled = !(client.isEnabled ?? isTrueColorEnabled)
-        case ActionID.setEnabled:
-            guard case let .boolean(value)? = invocation.reference.parameters["enabled"] else {
-                return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
-            }
-            enabled = value
-        default:
+        guard let action = validatedAction(for: invocation.reference) else {
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
         }
-        let succeeded = setEnabled(enabled)
-        let failureMessage = localization.string("panel.subtitle.unsupported", defaultValue: "不支持")
-        return ActionExecutionHandle {
-            succeeded ? .succeeded() : .failed(message: failureMessage)
+        return ActionExecutionHandle { [weak self] in
+            guard !Task.isCancelled else {
+                return .cancelled
+            }
+            guard let self, self.isActive else {
+                return .failed(message: PluginKitLocalization.actionUnavailable)
+            }
+            guard self.ensureSupported() else {
+                return .failed(message: self.unsupportedMessage)
+            }
+            let enabled: Bool
+            switch action {
+            case .toggle:
+                enabled = !(self.client.isEnabled ?? self.isTrueColorEnabled)
+            case let .setEnabled(value):
+                enabled = value
+            }
+            return self.applyTrueTone(enabled)
+                ? .succeeded()
+                : .failed(message: PluginKitLocalization.actionFailed)
         }
     }
 
     // MARK: - Private
 
+    private var unsupportedMessage: String {
+        localization.string("panel.subtitle.unsupported", defaultValue: "不支持")
+    }
+
     private var subtitle: String {
         if !isSupported {
-            return localization.string("panel.subtitle.unsupported", defaultValue: "不支持")
+            return unsupportedMessage
         }
         return isTrueColorEnabled
             ? localization.string("panel.subtitle.enabled", defaultValue: "已开启")
             : localization.string("panel.subtitle.disabled", defaultValue: "已关闭")
+    }
+
+    private func actionKeywords(extra: [String]) -> [String] {
+        var seen = Set<String>()
+        let candidates = [
+            metadata.title,
+            metadata.defaultDescription,
+            "True Tone",
+            "true color",
+            "display",
+            "color",
+            "ambient light",
+            "原彩显示",
+            "原彩",
+            "色温",
+            "显示器",
+            "环境光",
+        ] + extra
+        return candidates.filter { value in
+            !value.isEmpty && seen.insert(value.lowercased()).inserted
+        }
+    }
+
+    private func validatedAction(for reference: ActionReference) -> ValidatedAction? {
+        guard reference.key.providerID == metadata.id,
+              reference.schemaVersion == 1 else {
+            return nil
+        }
+        switch reference.key.actionID {
+        case ActionID.toggle:
+            guard reference.parameters.entries.isEmpty else {
+                return nil
+            }
+            return .toggle
+        case ActionID.setEnabled:
+            guard reference.parameters.entries.count == 1,
+                  case let .boolean(enabled)? = reference.parameters["enabled"] else {
+                return nil
+            }
+            return .setEnabled(enabled)
+        default:
+            return nil
+        }
     }
 
     private func actionReference(enabled: Bool) -> ActionReference {
@@ -217,8 +294,31 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     @discardableResult
-    private func setEnabled(_ enabled: Bool) -> Bool {
-        guard isSupported else { return false }
+    private func refreshState() -> Bool {
+        let supported = client.isSupported
+        let current = supported ? (client.isEnabled ?? false) : false
+        guard supported != isSupported || current != isTrueColorEnabled else {
+            return false
+        }
+        isSupported = supported
+        isTrueColorEnabled = current
+        return true
+    }
+
+    private func ensureSupported() -> Bool {
+        if client.isSupported {
+            isSupported = true
+            return true
+        }
+        if isSupported || isTrueColorEnabled {
+            isSupported = false
+            isTrueColorEnabled = false
+            onStateChange?()
+        }
+        return false
+    }
+
+    private func applyTrueTone(_ enabled: Bool) -> Bool {
         guard client.setEnabled(enabled), client.isEnabled == enabled else {
             isTrueColorEnabled = client.isEnabled ?? isTrueColorEnabled
             onStateChange?()
