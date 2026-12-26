@@ -219,6 +219,81 @@ final class AIUsageViewModelTests: XCTestCase {
         model.stop()
     }
 
+    func testCanonicalActionsRespectAvailabilityAndToggleMenuBar() async throws {
+        let client = AIUsageTestClient()
+        let model = makeModel(client)
+        let plugin = AIUsagePlugin(context: .init(pluginID: "ai-usage"), model: model)
+        defer { model.stop() }
+
+        XCTAssertEqual(plugin.actionDefinitions.map(\.key.actionID), ["refresh", "toggle-menu-bar"])
+        XCTAssertEqual(plugin.actionDefinitions.map(\.externalInvocationPolicy), [.unavailable, .unavailable])
+
+        let refreshRef = ActionReference(key: ActionKey(providerID: "ai-usage", actionID: "refresh"))
+        let toggleRef = ActionReference(key: ActionKey(providerID: "ai-usage", actionID: "toggle-menu-bar"))
+        let badSchemaRef = ActionReference(key: ActionKey(providerID: "ai-usage", actionID: "toggle-menu-bar"), schemaVersion: 2)
+
+        XCTAssertFalse(plugin.actionAvailability(for: refreshRef).isAvailable)
+        XCTAssertFalse(plugin.actionAvailability(for: toggleRef).isAvailable)
+        XCTAssertFalse(plugin.actionAvailability(for: badSchemaRef).isAvailable)
+
+        plugin.activate(context: .init(pluginID: "ai-usage"))
+        XCTAssertFalse(plugin.actionAvailability(for: refreshRef).isAvailable)
+        XCTAssertEqual(plugin.actionAvailability(for: toggleRef), .available)
+
+        let before = model.preferences.showsMenuBar
+        let toggleHandle = try plugin.beginAction(ActionInvocation(reference: toggleRef, source: .actionGrid, mode: .background))
+        let toggleResult = await toggleHandle.result()
+        guard case .succeeded = toggleResult else {
+            return XCTFail("Expected toggle to succeed, got \(toggleResult)")
+        }
+        XCTAssertEqual(model.preferences.showsMenuBar, !before)
+
+        model.updatePreferences { $0.codexEnabled = false; $0.claudeEnabled = false }
+        XCTAssertEqual(plugin.actionAvailability(for: toggleRef), .available)
+        let turnOffHandle = try plugin.beginAction(ActionInvocation(reference: toggleRef, source: .actionGrid, mode: .background))
+        let turnOffResult = await turnOffHandle.result()
+        guard case .succeeded = turnOffResult else {
+            return XCTFail("Expected turning off menu bar to succeed, got \(turnOffResult)")
+        }
+        XCTAssertFalse(model.preferences.showsMenuBar)
+        XCTAssertFalse(plugin.actionAvailability(for: toggleRef).isAvailable)
+        model.updatePreferences { $0.codexEnabled = true }
+
+        enable(model)
+        await settle(model)
+        XCTAssertFalse(plugin.actionAvailability(for: refreshRef).isAvailable)
+        date.addTimeInterval(61)
+        XCTAssertEqual(plugin.actionAvailability(for: refreshRef), .available)
+        let refreshHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        let refreshResult = await refreshHandle.result()
+        XCTAssertEqual(refreshResult, .succeeded())
+        let count = await client.count
+        XCTAssertEqual(count, 2)
+
+        await client.setResult(.failure(.network))
+        date.addTimeInterval(61)
+        let failHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        let failResult = await failHandle.result()
+        XCTAssertEqual(failResult, .failed(message: plugin.strings.failure(.network, provider: .codex)))
+
+        model.updatePreferences { $0.claudeEnabled = true }
+        await settle(model)
+        await client.setResult(.failure(.network), for: .codex)
+        await client.setResult(.failure(.expired), for: .claude)
+        date.addTimeInterval(61)
+        let multiFailHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        let multiFailResult = await multiFailHandle.result()
+        XCTAssertEqual(
+            multiFailResult,
+            .failed(
+                message: [
+                    "\(AIUsageProvider.codex.title) · \(plugin.strings.failure(.network, provider: .codex))",
+                    "\(AIUsageProvider.claude.title) · \(plugin.strings.failure(.expired, provider: .claude))",
+                ].joined(separator: "\n")
+            )
+        )
+    }
+
     private func makeModel(_ client: AIUsageTestClient) -> AIUsageViewModel {
         AIUsageViewModel(storage: AIUsageTestStorage(), client: client, now: { self.date })
     }

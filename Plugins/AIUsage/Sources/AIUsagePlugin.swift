@@ -17,7 +17,7 @@ private struct AIUsagePluginProvider: PluginProvider {
 }
 
 @MainActor
-final class AIUsagePlugin: MacToolsPlugin, PluginSettingsPresenting, PluginDashboardPresenting, PluginApplicationActivityStateHandling, PluginRuntimeLocalizationRefreshing {
+final class AIUsagePlugin: MacToolsPlugin, PluginActionProviding, PluginSettingsPresenting, PluginDashboardPresenting, PluginApplicationActivityStateHandling, PluginRuntimeLocalizationRefreshing {
     var panelItems: [PluginPanelItem] {
         return [
             .widget(id: "widget", initialPlacement: .dashboard,
@@ -40,6 +40,11 @@ final class AIUsagePlugin: MacToolsPlugin, PluginSettingsPresenting, PluginDashb
         static let refresh = "refresh"
         static func provider(_ provider: AIUsageProvider) -> String { "enable-\(provider.rawValue)" }
         static func web(_ provider: AIUsageProvider) -> String { "web-\(provider.rawValue)" }
+    }
+
+    private enum ActionID {
+        static let refresh = "refresh"
+        static let toggleMenuBar = "toggle-menu-bar"
     }
 
     let model: AIUsageViewModel
@@ -119,6 +124,114 @@ final class AIUsagePlugin: MacToolsPlugin, PluginSettingsPresenting, PluginDashb
         }
         menuBar.update(.make(providers: preferences.enabledProviders, states: model.states,
                              interval: Double(preferences.refreshInterval), now: Date(), strings: strings), assets: assets)
+    }
+
+    var actionDefinitions: [ActionDefinition] {
+        [
+            ActionDefinition(
+                key: ActionKey(providerID: metadata.id, actionID: ActionID.refresh),
+                title: strings.text("action.refresh.title", "刷新用量"),
+                description: strings.text("action.refresh.description", "手动刷新已启用服务的订阅额度。"),
+                keywords: [metadata.title, "AI", "quota", "refresh", "Codex", "Claude"],
+                systemImage: "arrow.clockwise",
+                risk: .safe,
+                externalInvocationPolicy: .unavailable,
+                capabilities: [.automatic, .background, .foregroundInteractive]
+            ),
+            ActionDefinition(
+                key: ActionKey(providerID: metadata.id, actionID: ActionID.toggleMenuBar),
+                title: strings.text("action.toggleMenuBar.title", "切换菜单栏用量"),
+                description: strings.text("action.toggleMenuBar.description", "显示或隐藏菜单栏中的 AI 用量摘要。"),
+                keywords: [metadata.title, "AI", "menu bar", "quota", "toggle"],
+                systemImage: "menubar.rectangle",
+                risk: .safe,
+                externalInvocationPolicy: .unavailable,
+                capabilities: [.automatic, .background, .foregroundInteractive]
+            ),
+        ]
+    }
+
+    func actionAvailability(for reference: ActionReference) -> ActionAvailability {
+        guard reference.key.providerID == metadata.id,
+              reference.schemaVersion == 1,
+              reference.parameters == .empty else {
+            return .unavailable(PluginKitLocalization.actionInvalidParameters)
+        }
+        guard active else {
+            return .unavailable(strings.text("action.refresh.inactive", "AI 用量尚未启动。"))
+        }
+        switch reference.key.actionID {
+        case ActionID.refresh:
+            guard !model.preferences.queryableProviders.isEmpty else {
+                return .unavailable(strings.text("action.refresh.unavailable", "请先在设置中启用服务并允许读取凭据。"))
+            }
+            guard model.canRefreshManually else {
+                return .unavailable(PluginKitLocalization.actionUnavailable)
+            }
+            return .available
+        case ActionID.toggleMenuBar:
+            guard !model.preferences.enabledProviders.isEmpty || model.preferences.showsMenuBar else {
+                return .unavailable(strings.text("action.toggleMenuBar.unavailable", "请先在设置中启用至少一个服务。"))
+            }
+            return .available
+        default:
+            return .unavailable(PluginKitLocalization.actionUnavailable)
+        }
+    }
+
+    func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
+        let availability = actionAvailability(for: invocation.reference)
+        guard availability.isAvailable else {
+            return ActionExecutionHandle {
+                .failed(message: availability.reason ?? PluginKitLocalization.actionUnavailable)
+            }
+        }
+        switch invocation.reference.key.actionID {
+        case ActionID.refresh:
+            return ActionExecutionHandle { [weak self] in
+                guard let self else { return .cancelled }
+                switch await self.model.refreshAndAwait(manual: true) {
+                case .startedSucceeded:
+                    return .succeeded()
+                case let .startedFailed(failures):
+                    return .failed(message: self.refreshFailureMessage(for: failures))
+                case .skipped:
+                    return .failed(message: self.strings.text("action.refresh.unavailable", "请先在设置中启用服务并允许读取凭据。"))
+                case .cancelled:
+                    return .cancelled
+                }
+            }
+        case ActionID.toggleMenuBar:
+            return ActionExecutionHandle { [weak self] in
+                guard let self else { return .cancelled }
+                let previous = self.model.preferences.showsMenuBar
+                self.model.updatePreferences { $0.showsMenuBar.toggle() }
+                guard self.model.preferences.showsMenuBar != previous else {
+                    return .failed(message: PluginKitLocalization.actionUnavailable)
+                }
+                let message = self.model.preferences.showsMenuBar
+                    ? self.strings.text("action.toggleMenuBar.shown", "已在菜单栏显示用量。")
+                    : self.strings.text("action.toggleMenuBar.hidden", "已隐藏菜单栏用量。")
+                return .succeeded(message: message)
+            }
+        default:
+            return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionUnavailable) }
+        }
+    }
+
+    private func refreshFailureMessage(for failures: [AIUsageProviderFailure]) -> String {
+        let entries = failures.compactMap { entry -> (AIUsageProvider, String)? in
+            let message = strings.failure(entry.failure, provider: entry.provider)
+            return message.isEmpty ? nil : (entry.provider, message)
+        }
+        guard !entries.isEmpty else {
+            return PluginKitLocalization.actionFailed
+        }
+        let uniqueMessages = Set(entries.map(\.1))
+        if entries.count == 1 || uniqueMessages.count == 1 {
+            return entries[0].1
+        }
+        return entries.map { "\($0.0.title) · \($0.1)" }.joined(separator: "\n")
     }
 }
 
