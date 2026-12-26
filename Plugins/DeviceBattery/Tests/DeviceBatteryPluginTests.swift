@@ -547,6 +547,111 @@ final class DeviceBatteryPluginTests: XCTestCase {
         XCTAssertTrue(notifier.notifications.isEmpty)
     }
 
+    func testSettingsSearchEntriesGateThresholdOnNotificationVisibility() throws {
+        let storage = DeviceBatteryMemoryStorage()
+        let plugin = makePlugin(storage: storage)
+
+        let expectedBaseIDs = [
+            DeviceBatterySettingsSearchEntryID.layout,
+            DeviceBatterySettingsSearchEntryID.sourceInternal,
+            DeviceBatterySettingsSearchEntryID.sourceAppleMobile,
+            DeviceBatterySettingsSearchEntryID.sourceBluetooth,
+            DeviceBatterySettingsSearchEntryID.sourceVendorHID,
+            DeviceBatterySettingsSearchEntryID.lowBatteryNotification,
+        ]
+        let defaultEntries = plugin.settingsSearchEntries
+        XCTAssertEqual(defaultEntries.map(\.id), expectedBaseIDs)
+        XCTAssertTrue(defaultEntries.allSatisfy { !$0.title.isEmpty && !$0.description.isEmpty && !$0.systemImage.isEmpty })
+
+        let enabledSource = DeviceBatteryStore(storage: DeviceBatteryMemoryStorage())
+        enabledSource.setLowBatteryNotificationEnabled(true)
+        XCTAssertTrue(plugin.restorePortablePreferencesReportingResult(from: try XCTUnwrap(enabledSource.portableBackup())))
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.map(\.id),
+            expectedBaseIDs + [DeviceBatterySettingsSearchEntryID.lowBatteryThreshold]
+        )
+
+        let disabledSource = DeviceBatteryStore(storage: DeviceBatteryMemoryStorage())
+        disabledSource.setLowBatteryNotificationEnabled(false)
+        XCTAssertTrue(plugin.restorePortablePreferencesReportingResult(from: try XCTUnwrap(disabledSource.portableBackup())))
+        XCTAssertEqual(plugin.settingsSearchEntries.map(\.id), expectedBaseIDs)
+    }
+
+    func testLogWindowArgumentsMatchFreshPOSIXGregorianFormatter() async {
+        XCTAssertEqual(
+            DeviceBatterySampler.logWindowArguments(startDate: nil, fallbackLookback: "15m"),
+            ["--last", "15m"]
+        )
+
+        let referenceDate = Date(timeIntervalSince1970: 1_780_000_000)
+        let recentStart = referenceDate.addingTimeInterval(-120)
+        let staleStart = referenceDate.addingTimeInterval(-3600)
+        let expectedRecent = freshLogWindowString(for: recentStart)
+        let expectedCapped = freshLogWindowString(for: referenceDate.addingTimeInterval(-600))
+
+        XCTAssertEqual(
+            DeviceBatterySampler.logWindowArguments(
+                startDate: recentStart,
+                fallbackLookback: "15m",
+                referenceDate: referenceDate
+            ),
+            ["--start", expectedRecent]
+        )
+        XCTAssertEqual(
+            DeviceBatterySampler.logWindowArguments(
+                startDate: staleStart,
+                fallbackLookback: "15m",
+                referenceDate: referenceDate
+            ),
+            ["--start", expectedCapped]
+        )
+
+        let dates = (0..<24).map { referenceDate.addingTimeInterval(TimeInterval(-$0 * 20)) }
+        let expectedByIndex = dates.map(freshLogWindowString(for:))
+        await withTaskGroup(of: (Int, [String]).self) { group in
+            for (index, date) in dates.enumerated() {
+                group.addTask {
+                    let arguments = DeviceBatterySampler.logWindowArguments(
+                        startDate: date,
+                        fallbackLookback: "5m",
+                        referenceDate: referenceDate
+                    )
+                    return (index, arguments)
+                }
+            }
+            for await (index, arguments) in group {
+                XCTAssertEqual(arguments, ["--start", expectedByIndex[index]])
+            }
+        }
+    }
+
+    private func makePlugin(storage: DeviceBatteryMemoryStorage) -> DeviceBatteryPlugin {
+        let context = PluginRuntimeContext(
+            pluginID: DeviceBatteryPlugin.pluginID,
+            storage: storage
+        )
+        let viewModel = DeviceBatteryViewModel(
+            sampler: NoopDeviceBatterySampler(),
+            vendorHIDMonitor: NoopVendorHIDBatteryMonitor(),
+            localization: PluginLocalization(bundle: .main)
+        )
+        return DeviceBatteryPlugin(
+            context: context,
+            viewModel: viewModel,
+            localization: PluginLocalization(bundle: .main),
+            inputMonitoringAuthorizationStatus: { .granted },
+            lowBatteryNotifier: RecordingLowBatteryNotifier()
+        )
+    }
+
+    private func freshLogWindowString(for date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
+    }
+
     private func makeAppleProximityPairingPacket() -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: 29)
         bytes[0] = 0x4C
@@ -679,6 +784,27 @@ private final class PendingAuthorizationLowBatteryNotifier: DeviceBatteryLowBatt
         attempts += 1
         if isAuthorized { delivered += 1 }
     }
+}
+
+private actor NoopDeviceBatterySampler: DeviceBatterySampling {
+    func collectInternalBattery(referenceDate: Date) async -> [DeviceBatteryItem] { [] }
+    func collectBluetoothDevices(
+        referenceDate: Date,
+        options: DeviceBatteryBluetoothSamplingOptions
+    ) async -> [DeviceBatteryItem] { [] }
+    func collectAppleMobileDevices(
+        referenceDate: Date,
+        minimumRefreshInterval: TimeInterval
+    ) async -> [DeviceBatteryItem] { [] }
+}
+
+@MainActor
+private final class NoopVendorHIDBatteryMonitor: VendorHIDBatteryMonitoring {
+    var snapshot = VendorHIDMouseBatterySnapshot.idle
+    var onSnapshotChange: ((VendorHIDMouseBatterySnapshot) -> Void)?
+    func start() {}
+    func stop() {}
+    func refresh() {}
 }
 
 private extension Array where Element == UInt8 {
