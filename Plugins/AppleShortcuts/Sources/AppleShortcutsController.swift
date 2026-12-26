@@ -11,7 +11,7 @@ struct AppleShortcutsSnapshot: Equatable, Sendable {
     var errorMessage: String?
     var operationMessage: String?
 
-    var shortcutIDs: Set<UUID> { Set(discovery.shortcuts.map(\.id)) }
+    var shortcutIDs: Set<UUID> { Set(discovery.shortcutsByID.keys) }
 }
 
 enum AppleShortcutsExecutionStartError: Error, Equatable, Sendable {
@@ -311,9 +311,9 @@ final class AppleShortcutsController: ObservableObject {
                 }
             }
             let discovery = AppleShortcutsDiscovery(
-                shortcuts: itemsByID.values.sorted(by: Self.shortcutOrder),
+                shortcuts: Array(itemsByID.values),
                 shortcutsByID: itemsByID,
-                folders: folders.sorted(by: Self.folderOrder),
+                folders: folders,
                 folderMemberships: memberships.memberships,
                 failedFolderIDs: memberships.failedFolderIDs
             )
@@ -416,7 +416,7 @@ final class AppleShortcutsController: ObservableObject {
 
     func openInShortcuts(_ shortcutID: UUID) {
         guard isActive else { return }
-        guard let shortcut = snapshot.discovery.shortcuts.first(where: { $0.id == shortcutID }) else {
+        guard let shortcut = snapshot.discovery.shortcutsByID[shortcutID] else {
             snapshot.operationMessage = nil
             snapshot.errorMessage = localization.string(
                 "view.missing",
@@ -456,7 +456,7 @@ final class AppleShortcutsController: ObservableObject {
 
     func requestIcon(for shortcutID: UUID) {
         guard isSettingsVisible,
-              snapshot.discovery.shortcuts.contains(where: { $0.id == shortcutID && $0.visualMetadata != nil }),
+              snapshot.discovery.shortcutsByID[shortcutID]?.visualMetadata != nil,
               iconCache.data(for: shortcutID) == nil,
               !failedIconIDs.contains(shortcutID),
               activeIconTasks[shortcutID] == nil,
@@ -549,7 +549,7 @@ final class AppleShortcutsController: ObservableObject {
         while !queuedIconIDs.isEmpty {
             let shortcutID = queuedIconIDs.removeFirst()
             queuedIconIDSet.remove(shortcutID)
-            guard snapshot.discovery.shortcuts.contains(where: { $0.id == shortcutID }),
+            guard snapshot.discovery.shortcutsByID[shortcutID] != nil,
                   iconCache.data(for: shortcutID) == nil,
                   !failedIconIDs.contains(shortcutID),
                   activeIconTasks[shortcutID] == nil
@@ -809,19 +809,5 @@ final class AppleShortcutsController: ObservableObject {
                 defaultValue: "无法保存快捷指令设置。"
             )
         }
-    }
-
-    private static func shortcutOrder(_ lhs: AppleShortcutItem, _ rhs: AppleShortcutItem) -> Bool {
-        let comparison = lhs.name.localizedStandardCompare(rhs.name)
-        return comparison == .orderedSame
-            ? lhs.id.uuidString < rhs.id.uuidString
-            : comparison == .orderedAscending
-    }
-
-    private static func folderOrder(_ lhs: AppleShortcutFolder, _ rhs: AppleShortcutFolder) -> Bool {
-        let comparison = lhs.name.localizedStandardCompare(rhs.name)
-        return comparison == .orderedSame
-            ? lhs.id.uuidString < rhs.id.uuidString
-            : comparison == .orderedAscending
     }
 }
