@@ -1065,6 +1065,82 @@
         }
       }
     },
+    "settings.enable.keywords": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, تصغير, إخفاء التطبيق النشط, النقر على الأيقونة, شريط المهام, Windows"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, minimieren, aktive App ausblenden, Symbolklick, Taskleiste, Windows"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, minimize, hide active app, click icon, taskbar, Windows"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, minimizar, ocultar app activa, clic en icono, barra de tareas, Windows"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, réduire, masquer app active, clic icône, barre des tâches, Windows"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, 最小化, アクティブなAppを隠す, アイコンクリック, タスクバー, Windows"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, 최소화, 활성 앱 가리기, 아이콘 클릭, 작업 표시줄, Windows"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, minimizar, ocultar app ativo, clique no ícone, barra de tarefas, Windows"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, свернуть, скрыть активное приложение, щелчок по значку, панель задач, Windows"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, simge durumuna küçült, etkin uygulamayı gizle, simgeye tıklama, görev çubuğu, Windows"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "程序坞, Dock, 最小化, 隐藏活跃应用, 点击图标, 任务栏, Windows"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dock, 最小化, 隱藏使用中 App, 點擊圖示, 工作列, Windows"
+          }
+        }
+      }
+    },
     "error.accessibilityRequired": {
       "localizations": {
         "ar": {

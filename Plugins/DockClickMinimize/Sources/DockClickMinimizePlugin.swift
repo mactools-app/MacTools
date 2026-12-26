@@ -120,6 +120,7 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
     private let notificationCenter: NotificationCenter
 
     private var applicationActivationObserver: NSObjectProtocol?
+    private var isDeactivated = false
     private var isEnabled: Bool
     private var isAccessibilityGranted: Bool
     private var isInputMonitoringGranted: Bool
@@ -207,12 +208,14 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
     }
 
     func activate(context: PluginRuntimeContext) {
+        isDeactivated = false
         observeApplicationActivation()
         refreshPermissionState()
         applyMonitoringState(requestMissingPermissions: false)
     }
 
     func deactivate(reason: PluginDeactivationReason) {
+        isDeactivated = true
         invalidatePendingActions()
         removeApplicationActivationObserver()
         monitor.stop()
@@ -274,6 +277,7 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
                             title: metadata.title,
                             description: metadata.defaultDescription,
                             systemImage: "power",
+                            keywords: settingsSearchKeywords,
                             error: lastErrorMessage,
                             control: .toggle(isOn: isEnabled)
                         ),
@@ -291,9 +295,6 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
               portableStore.commit([StorageKey.isEnabled: .boolean(isEnabled)]) else { return }
         self.isEnabled = isEnabled
         onPersistentPreferencesChange?()
-        if !isEnabled {
-            invalidatePendingActions()
-        }
         applyMonitoringState(requestMissingPermissions: isEnabled)
         onStateChange?()
     }
@@ -348,20 +349,15 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
     func handleShortcutAction(id: String) {}
 
     func refreshAccessibilityPermission() {
-        let previouslyGranted = isAccessibilityGranted
-        refreshPermissionState()
-        if previouslyGranted && !isAccessibilityGranted {
-            invalidatePendingActions()
-        }
-        applyMonitoringState(requestMissingPermissions: false)
-        onStateChange?()
+        refresh()
     }
 
     func handleDockApplicationClick(
         _ target: DockApplicationTarget,
         frontmostApplication: DockFrontmostApplication
     ) {
-        guard isEnabled,
+        guard !isDeactivated,
+              isEnabled,
               isAccessibilityGranted,
               isInputMonitoringGranted,
               target.bundleIdentifier == frontmostApplication.bundleIdentifier
@@ -369,6 +365,7 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
             return
         }
 
+        invalidatePendingActions()
         let expectedGeneration = actionGeneration
         let expectedActivityGeneration = monitor.activityGeneration
         Task { @MainActor [weak self] in
@@ -400,6 +397,36 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
                 )
             }
         }
+    }
+
+    private var settingsSearchKeywords: [String] {
+        let localizedTerms = localization.string(
+            "settings.enable.keywords",
+            defaultValue: "程序坞, Dock, 最小化, 隐藏活跃应用, 点击图标, 任务栏, Windows"
+        )
+        let candidates = localizedTerms
+            .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "、" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            + [
+                localization.string("widget.title", defaultValue: "点击隐藏"),
+                "Dock",
+                "minimize",
+                "hide",
+                "Windows",
+            ]
+
+        var seen = Set<String>()
+        var keywords: [String] = []
+        for candidate in candidates where !candidate.isEmpty {
+            let normalized = candidate.folding(
+                options: [.caseInsensitive, .diacriticInsensitive],
+                locale: .current
+            )
+            if seen.insert(normalized).inserted {
+                keywords.append(candidate)
+            }
+        }
+        return keywords
     }
 
     private var panelSubtitle: String {
@@ -443,7 +470,9 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
     }
 
     private func applyMonitoringState(requestMissingPermissions: Bool) {
+        guard !isDeactivated else { return }
         guard isEnabled else {
+            invalidatePendingActions()
             monitor.stop()
             runtimeError = nil
             return
@@ -455,6 +484,7 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
             refreshPermissionState()
         }
         guard isAccessibilityGranted else {
+            invalidatePendingActions()
             monitor.stop()
             runtimeError = .accessibilityRequired
             if requestMissingPermissions {
@@ -463,6 +493,7 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
             return
         }
         guard isInputMonitoringGranted else {
+            invalidatePendingActions()
             monitor.stop()
             runtimeError = .inputMonitoringRequired
             if requestMissingPermissions {
@@ -471,6 +502,7 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
             return
         }
         guard monitor.start() else {
+            invalidatePendingActions()
             runtimeError = .startFailed
             return
         }
@@ -491,7 +523,7 @@ final class DockClickMinimizePlugin: MacToolsPlugin, AccessibilityPermissionRefr
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !self.isDeactivated else { return }
                 self.refreshPermissionState()
                 self.applyMonitoringState(requestMissingPermissions: false)
                 self.onStateChange?()

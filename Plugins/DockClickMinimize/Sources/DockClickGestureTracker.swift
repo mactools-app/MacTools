@@ -37,6 +37,7 @@ struct DockClickGestureTracker {
         switch type {
         case .leftMouseDown:
             pendingClick = nil
+            generation &+= 1
             guard DockClickModifierPolicy.isPlainClick(flags: event.flags),
                   event.timestamp > observedAt,
                   let observedApplication
