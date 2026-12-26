@@ -567,14 +567,16 @@ final class SidecarPlugin: MacToolsPlugin, PluginSettingsSearchProviding, Plugin
     }
 
     var settingsPage: PluginSettingsPage? {
-        .form(
+        let displayedDevices = preferences.displayedDevices(liveDevices: devices)
+        return .form(
             description: metadata.defaultDescription,
             sections: [
                 PluginSettingsSection(
                     id: SidecarSettingsSearchEntryID.devices,
                     title: localization.string("settings.devices.title", defaultValue: "Sidecar 设备"),
                     systemImage: "display.2",
-                    presentation: .edgeToEdge
+                    presentation: .edgeToEdge,
+                    embeddedShortcutGroupIDs: displayedDevices.isEmpty ? [] : ["devices"]
                 ) { [weak self] context in
                     if let self {
                         SidecarSettingsView(

@@ -91,6 +91,10 @@ struct SidecarSettingsView: View {
                         pluginID: settingsContext.pluginID,
                         entryID: SidecarSettingsSearchEntryID.connectionPolicy
                     )
+                    .pluginSettingsSearchAnchor(
+                        pluginID: settingsContext.pluginID,
+                        entryID: "devices"
+                    )
             }
         }
     }

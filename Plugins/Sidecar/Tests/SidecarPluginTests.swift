@@ -390,7 +390,10 @@ final class SidecarPluginTests: XCTestCase {
 
         let livePage = try XCTUnwrap(plugin.settingsPage)
         XCTAssertNoThrow(
-            try PluginSettingsValidator.validate(livePage, availableShortcutGroupIDs: [])
+            try PluginSettingsValidator.validate(
+                livePage,
+                availableShortcutGroupIDs: Set(plugin.shortcutDefinitions.compactMap(\.settingsGroupID))
+            )
         )
         let liveEntries = plugin.settingsSearchEntries
         XCTAssertEqual(
@@ -435,6 +438,50 @@ final class SidecarPluginTests: XCTestCase {
             ]
         )
         XCTAssertTrue(offlineCustomizedEntries.allSatisfy { $0.keywords.contains("Studio iPad") })
+    }
+
+    func testSettingsPageEmbedsDeviceShortcutGroupOnlyWhenDisplayedDevicesExist() throws {
+        let service = FakeSidecarService()
+        let store = SidecarPreferencesStore(storage: InMemoryPluginStorage())
+        store.reconcile(with: [SidecarDevice(id: "offline-default", name: "Offline iPad")])
+        let plugin = makePlugin(service: service, preferences: store)
+
+        let emptyPage = try XCTUnwrap(plugin.settingsPage)
+        XCTAssertEqual(emptyPage.body.integratedShortcutGroupIDs, [])
+        XCTAssertNoThrow(
+            try PluginSettingsValidator.validate(
+                emptyPage,
+                availableShortcutGroupIDs: Set(plugin.shortcutDefinitions.compactMap(\.settingsGroupID))
+            )
+        )
+
+        service.updateDevices([
+            SidecarDevice(id: "ipad-live", name: "Studio iPad", connectionState: .disconnected)
+        ])
+        plugin.refresh()
+
+        let livePage = try XCTUnwrap(plugin.settingsPage)
+        XCTAssertEqual(livePage.body.integratedShortcutGroupIDs, ["devices"])
+        XCTAssertNoThrow(
+            try PluginSettingsValidator.validate(
+                livePage,
+                availableShortcutGroupIDs: Set(plugin.shortcutDefinitions.compactMap(\.settingsGroupID))
+            )
+        )
+
+        service.updateDevices([])
+        plugin.refresh()
+        XCTAssertEqual(try XCTUnwrap(plugin.settingsPage).body.integratedShortcutGroupIDs, [])
+
+        XCTAssertTrue(store.updateTransport(.wiredOnly, for: "ipad-live"))
+        let customizedOfflinePage = try XCTUnwrap(plugin.settingsPage)
+        XCTAssertEqual(customizedOfflinePage.body.integratedShortcutGroupIDs, ["devices"])
+        XCTAssertNoThrow(
+            try PluginSettingsValidator.validate(
+                customizedOfflinePage,
+                availableShortcutGroupIDs: Set(plugin.shortcutDefinitions.compactMap(\.settingsGroupID))
+            )
+        )
     }
 
     private func expandedDetail(for plugin: SidecarPlugin) -> PluginPanelDetail? {
