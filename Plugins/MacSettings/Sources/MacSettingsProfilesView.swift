@@ -451,7 +451,7 @@ private struct MacSettingsProfileEditorView: View {
     let onSave: (SystemSettingsProfileDraft) -> Void
 
     private var visibleRecords: [SystemSettingRecord] {
-        controller.catalog.search(searchText).filter(\.definition.isProfileEligible)
+        controller.catalog.search(searchText, in: controller.catalog.profileEligibleRecords)
     }
 
     private var visibleCategories: [SystemSettingCategory] {
@@ -573,6 +573,10 @@ private struct MacSettingsProfileEditorView: View {
                         .frame(maxWidth: .infinity, minHeight: 220)
                     }
 
+                    let draftIndexByID = Dictionary(
+                        draft.items.enumerated().map { ($1.settingID, $0) },
+                        uniquingKeysWith: { first, _ in first }
+                    )
                     ForEach(visibleCategories) { category in
                         let categoryRecords = visibleRecords.filter {
                             $0.definition.category == category
@@ -596,7 +600,7 @@ private struct MacSettingsProfileEditorView: View {
 
                                 VStack(spacing: 0) {
                                     ForEach(categoryRecords, id: \.id) { record in
-                                        if let index = draft.items.firstIndex(where: { $0.settingID == record.id }) {
+                                        if let index = draftIndexByID[record.id] {
                                             HStack(spacing: 12) {
                                                 MacSettingsSelectionButton(
                                                     isSelected: draft.items[index].isIncluded,
@@ -651,9 +655,7 @@ private struct MacSettingsProfileEditorView: View {
     }
 
     private func setIncluded(_ isIncluded: Bool, for records: [SystemSettingRecord]) {
-        for record in records {
-            draft.setIncluded(isIncluded, for: record.id)
-        }
+        draft.setIncluded(isIncluded, for: Set(records.map(\.id)))
     }
 }
 
@@ -772,16 +774,16 @@ private struct MacSettingsProfilePlanView: View {
     private func progressText(for item: SystemSettingsProfilePlanItem) -> String? {
         if controller.isApplyingProfile, let progress = controller.operationProgress {
             if progress.activeSettingID == item.settingID { return progress.phase?.title }
-            if let result = progress.results.first(where: { $0.settingID == item.settingID }) {
+            if let result = progress.result(for: item.settingID) {
                 if controller.operationState == .restoring, result.kind == .appliedAndVerified { return MacSettingsStrings.text("Restored and Verified") }
                 return applyResultText(result.kind)
             }
             return item.isSelected ? MacSettingsStrings.text("Waiting") : nil
         }
-        if let result = controller.lastRollbackResults?.first(where: { $0.settingID == item.settingID }) {
+        if let result = controller.lastRollbackResult(for: item.settingID) {
             return result.kind == .appliedAndVerified ? MacSettingsStrings.text("Restored and Verified") : applyResultText(result.kind)
         }
-        return controller.lastApplyReport?.results.first { $0.settingID == item.settingID }.map { applyResultText($0.kind) }
+        return controller.lastApplyReport?.result(for: item.settingID).map { applyResultText($0.kind) }
     }
 
     private func applyResultText(_ result: SystemSettingsProfileApplyResultKind) -> String {

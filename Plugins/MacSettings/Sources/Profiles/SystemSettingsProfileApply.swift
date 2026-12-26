@@ -57,6 +57,7 @@ struct SystemSettingsProfileApplyPlan: Identifiable, Equatable, Sendable {
     let profileName: String
     let createdAt: Date
     let items: [SystemSettingsProfilePlanItem]
+    private let itemsByID: [SystemSettingID: SystemSettingsProfilePlanItem]
 
     init(
         id: UUID = UUID(),
@@ -70,6 +71,14 @@ struct SystemSettingsProfileApplyPlan: Identifiable, Equatable, Sendable {
         self.profileName = profileName
         self.createdAt = createdAt
         self.items = items
+        self.itemsByID = Dictionary(
+            items.map { ($0.settingID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    func item(for settingID: SystemSettingID) -> SystemSettingsProfilePlanItem? {
+        itemsByID[settingID]
     }
 
     func selecting(_ selectedIDs: Set<SystemSettingID>) -> Self {
@@ -80,6 +89,14 @@ struct SystemSettingsProfileApplyPlan: Identifiable, Equatable, Sendable {
             createdAt: createdAt,
             items: items.map { $0.selecting(selectedIDs.contains($0.settingID)) }
         )
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id
+            && lhs.profileID == rhs.profileID
+            && lhs.profileName == rhs.profileName
+            && lhs.createdAt == rhs.createdAt
+            && lhs.items == rhs.items
     }
 }
 
@@ -240,23 +257,58 @@ struct SystemSettingRollbackPoint: Identifiable, Codable, Equatable, Sendable {
 }
 
 struct SystemSettingsProfileApplyReport: Identifiable, Equatable, Sendable {
+    private static let successKinds: Set<SystemSettingsProfileApplyResultKind> = [
+        .appliedAndVerified, .alreadyMatched, .pendingLogout, .pendingRestart,
+    ]
+
     let id: UUID
     let planID: UUID
     let completedAt: Date
     let results: [SystemSettingsProfileApplyResult]
     let rollbackPoint: SystemSettingRollbackPoint
+    private let resultsByID: [SystemSettingID: SystemSettingsProfileApplyResult]
+
+    init(
+        id: UUID,
+        planID: UUID,
+        completedAt: Date,
+        results: [SystemSettingsProfileApplyResult],
+        rollbackPoint: SystemSettingRollbackPoint
+    ) {
+        self.id = id
+        self.planID = planID
+        self.completedAt = completedAt
+        self.results = results
+        self.rollbackPoint = rollbackPoint
+        self.resultsByID = Dictionary(
+            results.map { ($0.settingID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    func result(for settingID: SystemSettingID) -> SystemSettingsProfileApplyResult? {
+        resultsByID[settingID]
+    }
 
     var hasPartialSuccess: Bool {
-        let kinds = Set(results.map(\.kind))
-        let successKinds: Set<SystemSettingsProfileApplyResultKind> = [
-            .appliedAndVerified, .alreadyMatched, .pendingLogout, .pendingRestart,
-        ]
-        return !kinds.isSubset(of: successKinds)
+        results.contains { !Self.successKinds.contains($0.kind) }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id
+            && lhs.planID == rhs.planID
+            && lhs.completedAt == rhs.completedAt
+            && lhs.results == rhs.results
+            && lhs.rollbackPoint == rhs.rollbackPoint
     }
 }
 
 @MainActor
 final class SystemSettingsProfileApplyCoordinator {
+    private static let rollbackEligibleKinds: Set<SystemSettingsProfileApplyResultKind> = [
+        .appliedAndVerified, .pendingLogout, .pendingRestart, .verificationUnavailable,
+    ]
+
     private let catalog: SystemSettingCatalog
 
     init(catalog: SystemSettingCatalog) {
@@ -269,6 +321,7 @@ final class SystemSettingsProfileApplyCoordinator {
         onProgress: (SystemSettingsProgressEvent) -> Void = { _ in }
     ) async -> SystemSettingsProfileApplyReport {
         var results: [SystemSettingsProfileApplyResult] = []
+        results.reserveCapacity(plan.items.count)
         var rollbackEntries: [SystemSettingRollbackSnapshotEntry] = []
         var needsRecovery = false
         for item in plan.items {
@@ -284,8 +337,7 @@ final class SystemSettingsProfileApplyCoordinator {
                let record = catalog[item.settingID],
                record.definition.canRollback,
                (previousValue != item.desiredValue || result.previousSnapshot?.hasRestorationData == true),
-               [.appliedAndVerified, .pendingLogout, .pendingRestart, .verificationUnavailable]
-                   .contains(result.kind) {
+               Self.rollbackEligibleKinds.contains(result.kind) {
                 rollbackEntries.append(.init(
                     settingID: item.settingID, value: previousValue, snapshot: result.previousSnapshot
                 ))
