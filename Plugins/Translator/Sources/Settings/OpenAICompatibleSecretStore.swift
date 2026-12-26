@@ -4,79 +4,38 @@ import MacToolsPluginKit
 import Security
 
 protocol TranslatorSecretStoring: Sendable {
-    func containsAPIKey() throws -> Bool
     func containsAPIKey(forProfileID profileID: String) throws -> Bool
-    func loadAPIKey() throws -> String?
     func loadAPIKey(forProfileID profileID: String) throws -> String?
-    func saveAPIKey(_ apiKey: String) throws
     func saveAPIKey(_ apiKey: String, forProfileID profileID: String) throws
-    func deleteAPIKey() throws
     func deleteAPIKey(forProfileID profileID: String) throws
-}
-
-extension TranslatorSecretStoring {
-    func containsAPIKey(forProfileID profileID: String) throws -> Bool {
-        try containsAPIKey()
-    }
-
-    func loadAPIKey(forProfileID profileID: String) throws -> String? {
-        try loadAPIKey()
-    }
-
-    func saveAPIKey(_ apiKey: String, forProfileID profileID: String) throws {
-        try saveAPIKey(apiKey)
-    }
-
-    func deleteAPIKey(forProfileID profileID: String) throws {
-        try deleteAPIKey()
-    }
 }
 
 struct OpenAICompatibleSecretStore: TranslatorSecretStoring {
     static let defaultService = "cc.ggbond.mactools.translator"
-    static let defaultAccount = "translator.openai.api-key"
+
     static func account(profileID: String) -> String {
         "translator.provider.\(profileID).api-key"
     }
 
     let service: String
-    let account: String
 
     init(
         service: String = Self.defaultService,
-        account: String = Self.defaultAccount,
         releaseChannel: String? = Bundle.main.object(forInfoDictionaryKey: "MTReleaseChannel") as? String
     ) {
         self.service = service + (releaseChannel == "nightly" ? ".nightly" : "")
-        self.account = account
-    }
-
-    func containsAPIKey() throws -> Bool {
-        try containsAPIKey(account: account)
     }
 
     func containsAPIKey(forProfileID profileID: String) throws -> Bool {
         try containsAPIKey(account: Self.account(profileID: profileID))
     }
 
-    func loadAPIKey() throws -> String? {
-        try loadAPIKey(account: account)
-    }
-
     func loadAPIKey(forProfileID profileID: String) throws -> String? {
         try loadAPIKey(account: Self.account(profileID: profileID))
     }
 
-    func saveAPIKey(_ apiKey: String) throws {
-        try saveAPIKey(apiKey, account: account)
-    }
-
     func saveAPIKey(_ apiKey: String, forProfileID profileID: String) throws {
         try saveAPIKey(apiKey, account: Self.account(profileID: profileID))
-    }
-
-    func deleteAPIKey() throws {
-        try deleteAPIKey(account: account)
     }
 
     func deleteAPIKey(forProfileID profileID: String) throws {

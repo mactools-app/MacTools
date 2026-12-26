@@ -1,55 +1,55 @@
 {
   "id": "translator",
   "displayName": "翻译",
-  "summary": "划词与截图快捷键翻译",
+  "summary": "划词、截图与输入翻译，支持多引擎对比和本机文字提取",
   "localizedMetadata": {
     "ar": {
       "displayName": "المترجم",
-      "summary": "ترجم النص المحدد أو مناطق لقطة الشاشة باستخدام اختصارات."
+      "summary": "ترجمة النص المحدد أو الملتقط أو المكتوب مع مقارنة المحركات واستخراج النص محليًا"
     },
     "de": {
       "displayName": "Übersetzer",
-      "summary": "Ausgewählten Text oder Screenshot-Bereiche per Kurzbefehl übersetzen."
+      "summary": "Übersetzt markierten, aufgenommenen oder getippten Text mit Engine-Vergleich und lokalem OCR"
     },
     "en": {
       "displayName": "Translator",
-      "summary": "Translate selected text or screenshot regions with shortcuts."
+      "summary": "Translate selected, screenshot, or typed text with multi-engine comparison and local OCR"
     },
     "es": {
       "displayName": "Traductor",
-      "summary": "Traduce texto seleccionado o regiones de captura con atajos."
+      "summary": "Traduce texto seleccionado, capturado o escrito con comparación de motores y OCR local"
     },
     "fr": {
       "displayName": "Traducteur",
-      "summary": "Traduit le texte sélectionné ou des zones de capture d’écran avec des raccourcis."
+      "summary": "Traduit le texte sélectionné, capturé ou saisi avec comparaison de moteurs et OCR local"
     },
     "ja": {
       "displayName": "翻訳",
-      "summary": "選択したテキストやスクリーンショット範囲をショートカットで翻訳します。"
+      "summary": "選択・スクリーンショット・入力テキストの翻訳、複数エンジン比較、ローカル文字抽出に対応"
     },
     "ko": {
       "displayName": "번역",
-      "summary": "선택한 텍스트나 스크린샷 영역을 단축키로 번역합니다."
+      "summary": "선택·스크린샷·입력 텍스트 번역, 다중 엔진 비교 및 로컬 텍스트 추출 지원"
     },
     "pt": {
       "displayName": "Tradutor",
-      "summary": "Traduz texto selecionado ou regiões de captura de tela com atalhos."
+      "summary": "Traduz texto selecionado, capturado ou digitado com comparação de motores e OCR local"
     },
     "ru": {
       "displayName": "Переводчик",
-      "summary": "Перевод выбранного текста или области снимка экрана по горячим клавишам."
+      "summary": "Перевод выделенного, введённого и экранного текста, сравнение сервисов и локальный OCR"
     },
     "tr": {
       "displayName": "Çevirmen",
-      "summary": "Seçili metni veya ekran görüntüsü bölgelerini kısayollarla çevirin."
+      "summary": "Seçili, ekran görüntüsü ve yazılan metni çoklu motor karşılaştırması ve yerel OCR ile çevirir"
     },
     "zh-Hans": {
       "displayName": "翻译",
-      "summary": "划词与截图快捷键翻译"
+      "summary": "划词、截图与输入翻译，支持多引擎对比和本机文字提取"
     },
     "zh-Hant": {
       "displayName": "翻譯",
-      "summary": "透過快速鍵翻譯選取文字或截圖區域。"
+      "summary": "選取、截圖與輸入翻譯，支援多引擎對比與本機文字擷取"
     }
   },
   "productStrings": {
@@ -61,6 +61,10 @@
     "action.select-translation.description": "@localizable.shortcut.selectTranslation.description",
     "action.screenshot-translation.title": "@localizable.shortcut.screenshotTranslation.title",
     "action.screenshot-translation.description": "@localizable.shortcut.screenshotTranslation.description",
+    "action.input-translation.title": "@localizable.shortcut.inputTranslation.title",
+    "action.input-translation.description": "@localizable.shortcut.inputTranslation.description",
+    "action.extract-text.title": "@localizable.shortcut.extractText.title",
+    "action.extract-text.description": "@localizable.shortcut.extractText.description",
     "discovery.speak-translation": {
       "ar": "تحدث الترجمة",
       "de": "Übersetzung sprechen",
@@ -79,7 +83,7 @@
     "discovery.selection-translation": "@localizable.shortcut.selectTranslation.title",
     "discovery.screenshot-translation": "@localizable.shortcut.screenshotTranslation.title"
   },
-  "version": "1.2.1",
+  "version": "2.0.0",
   "minHostVersion": "2.2.0",
   "pluginKitVersion": 7,
   "bundleRelativePath": "Translator.bundle",
@@ -212,7 +216,9 @@
     },
     "networkUse": "required",
     "networkDomains": [
-      "api.openai.com"
+      "api.openai.com",
+      "api.deepseek.com",
+      "generativelanguage.googleapis.com"
     ],
     "allowsUserConfiguredDomains": true,
     "telemetry": "none",
@@ -284,6 +290,63 @@
               "translation"
             ],
             "systemImage": "viewfinder",
+            "parameters": [],
+            "permissionIDs": [
+              "screen-recording"
+            ],
+            "risk": "safe",
+            "surfaces": [
+              "unified-search",
+              "global-shortcut",
+              "run-link",
+              "workflow",
+              "action-grid",
+              "trackpad-gesture",
+              "manual"
+            ],
+            "automaticEligible": false,
+            "externalInvocation": "allowed"
+          },
+          {
+            "id": "input-translation",
+            "title": "@productStrings.action.input-translation.title",
+            "description": "@productStrings.action.input-translation.description",
+            "keywords": [
+              "翻译",
+              "输入翻译",
+              "translator",
+              "input",
+              "translation"
+            ],
+            "systemImage": "character.cursor.ibeam",
+            "parameters": [],
+            "permissionIDs": [],
+            "risk": "safe",
+            "surfaces": [
+              "unified-search",
+              "global-shortcut",
+              "run-link",
+              "workflow",
+              "action-grid",
+              "trackpad-gesture",
+              "manual"
+            ],
+            "automaticEligible": false,
+            "externalInvocation": "allowed"
+          },
+          {
+            "id": "extract-text",
+            "title": "@productStrings.action.extract-text.title",
+            "description": "@productStrings.action.extract-text.description",
+            "keywords": [
+              "翻译",
+              "提取文字",
+              "OCR",
+              "translator",
+              "extract",
+              "text"
+            ],
+            "systemImage": "text.viewfinder",
             "parameters": [],
             "permissionIDs": [
               "screen-recording"

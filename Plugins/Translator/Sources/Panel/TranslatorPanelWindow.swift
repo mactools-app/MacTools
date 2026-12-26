@@ -1,50 +1,67 @@
 import AppKit
+import MacToolsPluginKit
 
 @MainActor
 final class TranslatorPanelWindow: NSPanel {
-    var onCloseRequest: (() -> Void)?
+    var onEscape: (() -> Void)?
+    var onCommandReturn: (() -> Void)?
 
-    private var isProgrammaticClose = false
-
-    init(size: NSSize) {
+    init(initialSize: NSSize) {
         super.init(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.borderless, .nonactivatingPanel],
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: PluginPanelPresentation.styleMask,
             backing: .buffered,
             defer: false
         )
 
-        isFloatingPanel = true
+        PluginPanelPresentation.configure(self)
         level = .floating
         backgroundColor = .clear
         isOpaque = false
         hasShadow = true
         isMovableByWindowBackground = true
-        isReleasedWhenClosed = false
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     override func cancelOperation(_ sender: Any?) {
-        requestClose()
+        guard !hasMarkedTextInFirstResponder else { return }
+        onEscape?()
     }
 
-    override func resignKey() {
-        super.resignKey()
-
-        guard isVisible, !isProgrammaticClose else { return }
-        requestClose()
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, !hasMarkedTextInFirstResponder {
+            if Self.isCommandReturn(event) {
+                onCommandReturn?()
+                return true
+            }
+            if Self.isPlainEscape(event) {
+                onEscape?()
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
-    func performProgrammaticClose(_ close: () -> Void) {
-        isProgrammaticClose = true
-        close()
-        isProgrammaticClose = false
+    private var hasMarkedTextInFirstResponder: Bool {
+        (firstResponder as? NSTextView)?.hasMarkedText() == true
     }
 
-    private func requestClose() {
-        onCloseRequest?()
+    static func isPlainEscape(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 53 else { return false }
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        return modifiers.isEmpty
+    }
+
+    static func isCommandReturn(_ event: NSEvent) -> Bool {
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        guard isReturn else { return false }
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        return modifiers.contains(.command) && modifiers.isDisjoint(with: [.control, .option])
     }
 }

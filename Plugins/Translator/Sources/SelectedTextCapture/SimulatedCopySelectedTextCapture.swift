@@ -19,7 +19,8 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         guard AccessibilityCheck.isTrusted() else {
             return failure(
                 context: context,
-                reason: localization.string("capture.error.permissionRequired", defaultValue: "需要辅助功能授权")
+                reason: localization.string("capture.error.permissionRequired", defaultValue: "需要辅助功能授权"),
+                kind: .permissionRequired
             )
         }
 
@@ -123,12 +124,17 @@ struct SimulatedCopySelectedTextCapture: SelectedTextCapturing {
         return true
     }
 
-    private func failure(context: SelectedTextCaptureContext, reason: String) -> SelectedTextCaptureResult {
+    private func failure(
+        context: SelectedTextCaptureContext,
+        reason: String,
+        kind: SelectedTextCaptureFailureKind? = nil
+    ) -> SelectedTextCaptureResult {
         SelectedTextCaptureResult(
             text: nil,
             strategyID: strategyID,
             sourceApplicationBundleID: context.frontmostApplicationBundleID,
-            failureReason: reason
+            failureReason: reason,
+            failureKind: kind
         )
     }
 }

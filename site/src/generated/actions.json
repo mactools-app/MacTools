@@ -6076,6 +6076,127 @@
       "action": {
         "automaticEligible": false,
         "description": {
+          "ar": "حدد منطقة من الشاشة وتعرّف على النص محليًا دون إرسال طلب ترجمة.",
+          "de": "Einen Bildschirmbereich auswählen und Text lokal erkennen, ohne eine Übersetzungsanfrage zu senden.",
+          "en": "Select a screen region and recognize text locally without sending a translation request.",
+          "es": "Selecciona una región de la pantalla y reconoce texto localmente sin enviar una solicitud de traducción.",
+          "fr": "Sélectionnez une zone de l’écran et reconnaissez le texte localement sans envoyer de requête de traduction.",
+          "ja": "画面領域を選択し、翻訳リクエストを送信せずにローカルで文字を認識します。",
+          "ko": "화면 영역을 선택해 번역 요청 없이 로컬에서 텍스트를 인식합니다.",
+          "pt": "Selecione uma região da tela e reconheça o texto localmente sem enviar uma solicitação de tradução.",
+          "ru": "Выберите область экрана и распознайте текст локально без отправки запроса на перевод.",
+          "tr": "Bir ekran bölgesi seçin ve çeviri isteği göndermeden metni yerel olarak tanıyın.",
+          "zh-Hans": "框选屏幕区域并在本地识别文字，不自动发送翻译请求。",
+          "zh-Hant": "框選螢幕區域並在本機辨識文字，不自動傳送翻譯請求。"
+        },
+        "externalInvocation": "allowed",
+        "id": "extract-text",
+        "keywords": [
+          "翻译",
+          "提取文字",
+          "OCR",
+          "translator",
+          "extract",
+          "text"
+        ],
+        "parameters": [],
+        "permissionIDs": [
+          "screen-recording"
+        ],
+        "risk": "safe",
+        "surfaces": [
+          "unified-search",
+          "global-shortcut",
+          "run-link",
+          "workflow",
+          "action-grid",
+          "trackpad-gesture",
+          "manual"
+        ],
+        "systemImage": "text.viewfinder",
+        "title": {
+          "ar": "استخراج النص",
+          "de": "Text extrahieren",
+          "en": "Extract Text",
+          "es": "Extraer texto",
+          "fr": "Extraire le texte",
+          "ja": "文字を抽出",
+          "ko": "텍스트 추출",
+          "pt": "Extrair texto",
+          "ru": "Извлечь текст",
+          "tr": "Metin Çıkar",
+          "zh-Hans": "提取文字",
+          "zh-Hant": "擷取文字"
+        }
+      },
+      "openInMacToolsURL": "mactools://app/settings/plugins/marketplace/translator?provider=translator&action=extract-text",
+      "pluginID": "translator",
+      "providerID": "translator",
+      "route": "/plugins/translator/actions/translator/extract-text/"
+    },
+    {
+      "action": {
+        "automaticEligible": false,
+        "description": {
+          "ar": "افتح لوحة الترجمة واكتب النص أو الصقه للترجمة.",
+          "de": "Übersetzungsfenster öffnen und Text zum Übersetzen eingeben oder einfügen.",
+          "en": "Open the translator panel and type or paste text to translate.",
+          "es": "Abre el panel de traducción y escribe o pega texto para traducir.",
+          "fr": "Ouvrez le panneau de traduction et saisissez ou collez du texte à traduire.",
+          "ja": "翻訳パネルを開き、翻訳するテキストを入力またはペーストします。",
+          "ko": "번역 패널을 열고 번역할 텍스트를 입력하거나 붙여넣습니다.",
+          "pt": "Abra o painel de tradução e digite ou cole o texto para traduzir.",
+          "ru": "Откройте панель перевода и введите или вставьте текст для перевода.",
+          "tr": "Çeviri panelini açın ve çevrilecek metni yazın veya yapıştırın.",
+          "zh-Hans": "打开翻译面板并输入或粘贴要翻译的文本。",
+          "zh-Hant": "開啟翻譯面板並輸入或貼上要翻譯的文字。"
+        },
+        "externalInvocation": "allowed",
+        "id": "input-translation",
+        "keywords": [
+          "翻译",
+          "输入翻译",
+          "translator",
+          "input",
+          "translation"
+        ],
+        "parameters": [],
+        "permissionIDs": [],
+        "risk": "safe",
+        "surfaces": [
+          "unified-search",
+          "global-shortcut",
+          "run-link",
+          "workflow",
+          "action-grid",
+          "trackpad-gesture",
+          "manual"
+        ],
+        "systemImage": "character.cursor.ibeam",
+        "title": {
+          "ar": "ترجمة الإدخال",
+          "de": "Eingabe übersetzen",
+          "en": "Translate Input",
+          "es": "Traducir entrada",
+          "fr": "Traduire la saisie",
+          "ja": "入力翻訳",
+          "ko": "입력 번역",
+          "pt": "Traduzir entrada",
+          "ru": "Перевод ввода",
+          "tr": "Giriş Çevirisi",
+          "zh-Hans": "输入翻译",
+          "zh-Hant": "輸入翻譯"
+        }
+      },
+      "openInMacToolsURL": "mactools://app/settings/plugins/marketplace/translator?provider=translator&action=input-translation",
+      "pluginID": "translator",
+      "providerID": "translator",
+      "route": "/plugins/translator/actions/translator/input-translation/"
+    },
+    {
+      "action": {
+        "automaticEligible": false,
+        "description": {
           "ar": "حدد منطقة لقطة الشاشة وترجم النص الذي تم التعرف عليه.",
           "de": "Wählen Sie einen Screenshot-Bereich aus und übersetzen Sie erkannten Text.",
           "en": "Select a screenshot region and translate recognized text.",

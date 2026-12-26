@@ -24,7 +24,13 @@ typealias ScreenshotRegionCapturerFactory = @MainActor (@escaping () -> Bool) ->
 
 @MainActor
 final class TranslatorPlugin:
-    MacToolsPlugin, PluginSettingsPresenting, PluginActionProviding, PluginActionPermissionProviding, PluginLegacyActionShortcutProviding {
+    MacToolsPlugin,
+    PluginSettingsPresenting,
+    PluginActionProviding,
+    PluginActionPermissionProviding,
+    PluginLegacyActionShortcutProviding,
+    TranslatorEngineSelecting
+{
     var panelItems: [PluginPanelItem] {
         let state = rowState
         let descriptor = rowDescriptor
@@ -48,7 +54,6 @@ final class TranslatorPlugin:
         case unknown
         case present
         case missing
-        case error(String)
     }
 
     var metadata: PluginMetadata {
@@ -58,7 +63,10 @@ final class TranslatorPlugin:
             iconName: "text.bubble",
             iconTint: Color(nsColor: .systemBlue),
             order: 57,
-            defaultDescription: localization.string("metadata.description", defaultValue: "划词与截图快捷键翻译")
+            defaultDescription: localization.string(
+                "metadata.description",
+                defaultValue: "划词、截图与输入翻译，支持多引擎对比和本机文字提取"
+            )
         )
     }
 
@@ -74,13 +82,16 @@ final class TranslatorPlugin:
 
     var onPersistentPreferencesChange: (() -> Void)?
     private let storage: PluginStorage
-    private var providerEditorRevision = 0
+    private var _settingsModel: TranslatorSettingsModel?
+    private var isSettingsPageVisible = false
     private var credentialAuthorization: PortableCredentialAuthorization { .init(storage: storage) }
     private let accessibilityTrustProvider: () -> Bool
     private let accessibilityTrustRequester: (Bool) -> Bool
     private let screenRecordingPermissionProvider: () -> Bool
     private let selectTranslationStarter: (() -> Void)?
     private let screenshotTranslationStarter: (() -> Void)?
+    private let inputTranslationStarter: (() -> Void)?
+    private let extractTextStarter: (() -> Void)?
     private let secretStore: any TranslatorSecretStoring
     private let languagePreferenceStore: LanguagePreferenceStore
     private let panelController: any TranslatorPanelControlling
@@ -89,15 +100,13 @@ final class TranslatorPlugin:
     private let screenshotRegionCapturerFactory: ScreenshotRegionCapturerFactory
     private let ocrTextRecognizer: (any OCRTextRecognizing)?
     private let translationProviderFactoryOverride: TranslatorProviderFactory?
+    private let httpClient: any TranslatorHTTPClient
     private let providerProfileStore: TranslatorProviderProfileStore
     private let localization: PluginLocalization
-    private var providerConfiguration: OpenAICompatibleConfiguration
     private var providerProfiles: [TranslatorProviderProfile]
     private var languagePair: TranslatorLanguagePair
-    private var cachedAPIKey: String?
     private var cachedAPIKeys: [String: String]
     private var didLoadProfileAPIKeys: Set<String>
-    private var didLoadAPIKey = false
     private var apiKeyState: APIKeyState
     private var coordinator: TranslatorCoordinator?
 
@@ -108,6 +117,8 @@ final class TranslatorPlugin:
         screenRecordingPermissionProvider: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
         selectTranslationStarter: (() -> Void)? = nil,
         screenshotTranslationStarter: (() -> Void)? = nil,
+        inputTranslationStarter: (() -> Void)? = nil,
+        extractTextStarter: (() -> Void)? = nil,
         secretStore: any TranslatorSecretStoring = OpenAICompatibleSecretStore(),
         panelController: (any TranslatorPanelControlling)? = nil,
         selectedTextCapturePipeline: SelectedTextCapturePipeline? = nil,
@@ -115,6 +126,7 @@ final class TranslatorPlugin:
         screenshotRegionCapturerFactory: ScreenshotRegionCapturerFactory? = nil,
         ocrTextRecognizer: (any OCRTextRecognizing)? = nil,
         translationProviderFactoryOverride: TranslatorProviderFactory? = nil,
+        httpClient: any TranslatorHTTPClient = URLSession.shared,
         localization: PluginLocalization? = nil
     ) {
         let localization = localization ?? PluginLocalization(bundle: context.resourceBundle)
@@ -126,6 +138,8 @@ final class TranslatorPlugin:
         self.screenRecordingPermissionProvider = screenRecordingPermissionProvider
         self.selectTranslationStarter = selectTranslationStarter
         self.screenshotTranslationStarter = screenshotTranslationStarter
+        self.inputTranslationStarter = inputTranslationStarter
+        self.extractTextStarter = extractTextStarter
         self.secretStore = secretStore
         self.panelController = panelController ?? TranslatorPanelController(localization: localization)
         self.selectedTextCapturePipeline = selectedTextCapturePipeline ?? .live(localization: localization)
@@ -135,6 +149,7 @@ final class TranslatorPlugin:
         }
         self.ocrTextRecognizer = ocrTextRecognizer
         self.translationProviderFactoryOverride = translationProviderFactoryOverride
+        self.httpClient = httpClient
         let providerProfileStore = TranslatorProviderProfileStore(storage: context.storage, localization: localization)
         let providerProfiles = providerProfileStore.loadProfiles()
         self.providerProfileStore = providerProfileStore
@@ -146,10 +161,7 @@ final class TranslatorPlugin:
         }
         let languagePreferenceStore = LanguagePreferenceStore(storage: context.storage)
         self.languagePreferenceStore = languagePreferenceStore
-        self.providerConfiguration = providerProfiles.first?.configuration
-            ?? OpenAICompatibleConfiguration(storage: context.storage, localization: localization)
         self.languagePair = languagePreferenceStore.loadPair()
-        self.cachedAPIKey = nil
         self.cachedAPIKeys = [:]
         self.didLoadProfileAPIKeys = []
         self.apiKeyState = .unknown
@@ -192,7 +204,6 @@ final class TranslatorPlugin:
         ]
     }
 
-
     var shortcutDefinitions: [PluginShortcutDefinition] {
         [
             PluginShortcutDefinition(
@@ -211,6 +222,24 @@ final class TranslatorPlugin:
                 actionID: TranslatorConstants.ActionID.screenshotTranslation,
                 scope: .global,
                 defaultBinding: TranslatorConstants.Defaults.screenshotTranslationShortcut,
+                isRequired: false
+            ),
+            PluginShortcutDefinition(
+                id: TranslatorConstants.ShortcutID.inputTranslation,
+                title: localization.string("shortcut.inputTranslation.title", defaultValue: "输入翻译"),
+                description: localization.string("shortcut.inputTranslation.description", defaultValue: "打开翻译面板并输入或粘贴要翻译的文本。"),
+                actionID: TranslatorConstants.ActionID.inputTranslation,
+                scope: .global,
+                defaultBinding: nil,
+                isRequired: false
+            ),
+            PluginShortcutDefinition(
+                id: TranslatorConstants.ShortcutID.extractText,
+                title: localization.string("shortcut.extractText.title", defaultValue: "提取文字"),
+                description: localization.string("shortcut.extractText.description", defaultValue: "框选屏幕区域并在本地识别文字，不自动发送翻译请求。"),
+                actionID: TranslatorConstants.ActionID.extractText,
+                scope: .global,
+                defaultBinding: nil,
                 isRequired: false
             ),
         ]
@@ -255,6 +284,43 @@ final class TranslatorPlugin:
                 externalInvocationPolicy: .allowed,
                 capabilities: [.foregroundInteractive]
             ),
+            ActionDefinition(
+                key: ActionKey(
+                    providerID: metadata.id,
+                    actionID: TranslatorConstants.ActionID.inputTranslation
+                ),
+                title: localization.string("shortcut.inputTranslation.title", defaultValue: "输入翻译"),
+                description: localization.string(
+                    "shortcut.inputTranslation.description",
+                    defaultValue: "打开翻译面板并输入或粘贴要翻译的文本。"
+                ),
+                keywords: [
+                    localization.string("metadata.title", defaultValue: "翻译"),
+                    localization.string("shortcut.inputTranslation.title", defaultValue: "输入翻译"),
+                ],
+                systemImage: "character.cursor.ibeam",
+                externalInvocationPolicy: .allowed,
+                capabilities: [.foregroundInteractive]
+            ),
+            ActionDefinition(
+                key: ActionKey(
+                    providerID: metadata.id,
+                    actionID: TranslatorConstants.ActionID.extractText
+                ),
+                title: localization.string("shortcut.extractText.title", defaultValue: "提取文字"),
+                description: localization.string(
+                    "shortcut.extractText.description",
+                    defaultValue: "框选屏幕区域并在本地识别文字，不自动发送翻译请求。"
+                ),
+                keywords: [
+                    localization.string("metadata.title", defaultValue: "翻译"),
+                    localization.string("shortcut.extractText.title", defaultValue: "提取文字"),
+                    "OCR",
+                ],
+                systemImage: "text.viewfinder",
+                externalInvocationPolicy: .allowed,
+                capabilities: [.foregroundInteractive]
+            ),
         ]
     }
 
@@ -286,8 +352,11 @@ final class TranslatorPlugin:
                 TranslatorConstants.PermissionID.accessibility,
                 TranslatorConstants.PermissionID.automation,
             ]
-        case TranslatorConstants.ActionID.screenshotTranslation:
+        case TranslatorConstants.ActionID.screenshotTranslation,
+             TranslatorConstants.ActionID.extractText:
             [TranslatorConstants.PermissionID.screenRecording]
+        case TranslatorConstants.ActionID.inputTranslation:
+            []
         default:
             []
         }
@@ -312,7 +381,8 @@ final class TranslatorPlugin:
                         defaultValue: "需要辅助功能授权。"
                     )
                 )
-        case TranslatorConstants.ActionID.screenshotTranslation:
+        case TranslatorConstants.ActionID.screenshotTranslation,
+             TranslatorConstants.ActionID.extractText:
             return screenRecordingPermissionProvider()
                 ? .available
                 : .unavailable(
@@ -321,6 +391,8 @@ final class TranslatorPlugin:
                         defaultValue: "需要屏幕录制授权。"
                     )
                 )
+        case TranslatorConstants.ActionID.inputTranslation:
+            return .available
         default:
             return .unavailable(PluginKitLocalization.actionUnavailable)
         }
@@ -331,41 +403,72 @@ final class TranslatorPlugin:
         return ActionExecutionHandle { .succeeded() }
     }
 
+    var settingsModel: TranslatorSettingsModel {
+        activeSettingsModel()
+    }
+
     var settingsPage: PluginSettingsPage? {
-        .form(description: metadata.defaultDescription, sections: [
-            promptBackupSection,
+        let hasProfiles = !(_settingsModel?.profiles ?? providerProfiles).isEmpty
+        return .form(description: metadata.defaultDescription, sections: [
             PluginSettingsSection(
-                id: "translator-settings",
-                title: localization.string("settings.title", defaultValue: "翻译设置"),
+                id: "translator-services",
+                title: localization.string("settings.providerList.title", defaultValue: "翻译服务"),
+                systemImage: "network",
+                footer: hasProfiles
+                    ? localization.string(
+                        "settings.providerList.billingFooter",
+                        defaultValue: "所有已启用的服务都会收到待翻译文本，并可能分别计费。"
+                    )
+                    : nil,
+                presentation: .edgeToEdge
+            ) { [weak self] _ in
+                if let self {
+                    TranslatorSettingsView(
+                        model: self.activeSettingsModel(),
+                        section: .services
+                    )
+                }
+            }
+            .headerAccessory { [weak self] _ in
+                if let self {
+                    TranslatorAddServiceMenu(
+                        model: self.activeSettingsModel(),
+                        showsOnlyWhenNonEmpty: true
+                    )
+                }
+            },
+            PluginSettingsSection(
+                id: "translator-service-detail",
+                title: localization.string("settings.providerDetail.title", defaultValue: "服务详情"),
+                systemImage: "slider.horizontal.3",
+                presentation: .edgeToEdge,
+                isVisible: hasProfiles
+            ) { [weak self] _ in
+                if let self {
+                    TranslatorSettingsView(
+                        model: self.activeSettingsModel(),
+                        section: .serviceDetail
+                    )
+                }
+            },
+            PluginSettingsSection(
+                id: "translator-languages",
+                title: localization.string("settings.language.title", defaultValue: "偏好语言"),
                 systemImage: "character.book.closed",
                 presentation: .edgeToEdge
             ) { [weak self] _ in
                 if let self {
                     TranslatorSettingsView(
-                        profiles: self.providerProfiles,
-                        apiKeys: [:],
-                        languagePair: self.languagePair,
-                        localization: self.localization,
-                        onSave: { [weak self] profiles, apiKeys, languagePair in
-                            self?.saveConfiguration(
-                                profiles: profiles,
-                                apiKeys: apiKeys,
-                                languagePair: languagePair
-                            )
-                        },
-                        onMakeNewProfile: { [weak self] profiles in
-                            self?.providerProfileStore.makeNewProfile(existingProfiles: profiles)
-                                ?? TranslatorProviderProfile(
-                                    name: self?.localization.string("openAIClient.providerTitle", defaultValue: "OpenAI 翻译")
-                                        ?? "OpenAI",
-                                    isEnabled: false
-                                )
-                        }
+                        model: self.activeSettingsModel(),
+                        section: .languages
                     )
-                    .id(self.providerEditorRevision)
                 }
-            }
+            },
+            promptBackupSection,
         ])
+        .onVisibilityChange { [weak self] isVisible in
+            self?.handleSettingsPageVisibilityChange(isVisible)
+        }
     }
 
     func handleAction(_ action: PluginPanelAction) {
@@ -375,6 +478,9 @@ final class TranslatorPlugin:
 
         guard isEnabled != isShortcutEnabled,
               portableStore.commit([TranslatorConstants.StorageKey.shortcutEnabled: .boolean(isEnabled)]) else { return }
+        if !isEnabled {
+            _settingsModel?.cancelServiceTest()
+        }
         onPersistentPreferencesChange?()
         onStateChange?()
     }
@@ -447,6 +553,7 @@ final class TranslatorPlugin:
             return
         }
 
+        _settingsModel?.cancelServiceTest()
         if let coordinator {
             coordinator.close()
         } else {
@@ -467,8 +574,7 @@ final class TranslatorPlugin:
                 return
             }
 
-            let coordinator = coordinator ?? makeCoordinator()
-            self.coordinator = coordinator
+            let coordinator = activeCoordinator()
             coordinator.startSelectTranslation()
         case TranslatorConstants.ActionID.screenshotTranslation:
             if let screenshotTranslationStarter {
@@ -476,13 +582,375 @@ final class TranslatorPlugin:
                 return
             }
 
-            let coordinator = coordinator ?? makeCoordinator()
-            self.coordinator = coordinator
+            let coordinator = activeCoordinator()
             coordinator.startScreenshotTranslation()
+        case TranslatorConstants.ActionID.inputTranslation:
+            if let inputTranslationStarter {
+                inputTranslationStarter()
+                return
+            }
+
+            let coordinator = activeCoordinator()
+            coordinator.startInputTranslation()
+        case TranslatorConstants.ActionID.extractText:
+            if let extractTextStarter {
+                extractTextStarter()
+                return
+            }
+
+            let coordinator = activeCoordinator()
+            coordinator.startExtractText()
         default:
             return
         }
     }
+
+    // MARK: - TranslatorEngineSelecting
+
+    func configuredServiceIDs() -> [String] {
+        providerProfiles.map(\.id)
+    }
+
+    func enabledEngines() -> [(id: String, title: String)] {
+        providerProfiles.filter(\.isEnabled).map { profile in
+            let title = profile.normalizedName.isEmpty
+                ? localization.string("settings.provider.fallbackName", defaultValue: "翻译服务")
+                : profile.normalizedName
+            return (profile.id, title)
+        }
+    }
+
+    func engineOptions() -> [TranslatorEngineOption] {
+        providerProfiles.map { profile in
+            let title = profile.normalizedName.isEmpty
+                ? localization.string("settings.provider.fallbackName", defaultValue: "翻译服务")
+                : profile.normalizedName
+            return TranslatorEngineOption(
+                id: profile.id,
+                title: title,
+                isSelected: profile.isEnabled,
+                isConfigured: isProfileConfigured(profile)
+            )
+        }
+    }
+
+    func applyEngineSelection(ids: Set<String>) -> String? {
+        let knownIDs = Set(providerProfiles.map(\.id))
+        let selectedIDs = ids.intersection(knownIDs)
+        guard !selectedIDs.isEmpty else {
+            return localization.string("settings.error.noEnabledProvider", defaultValue: "至少启用一个翻译服务。")
+        }
+
+        for profile in providerProfiles where !profile.isEnabled && selectedIDs.contains(profile.id) {
+            if let validationError = profile.validationError {
+                let title = profile.normalizedName.isEmpty
+                    ? localization.string("settings.provider.fallbackName", defaultValue: "翻译服务")
+                    : profile.normalizedName
+                return localization.format(
+                    "settings.error.providerValidationFormat",
+                    defaultValue: "%@：%@",
+                    title,
+                    validationError.errorDescription(localization: localization)
+                )
+            }
+            guard isProfileConfigured(profile) else {
+                return localization.string("settings.error.blankAPIKey", defaultValue: "API Key 不能为空。")
+            }
+        }
+
+        let updatedProfiles = providerProfiles.map { profile -> TranslatorProviderProfile in
+            var copy = profile
+            copy.isEnabled = selectedIDs.contains(profile.id)
+            return copy
+        }
+
+        do {
+            let previousBackup = makePortablePreferencesBackup()
+            let profilesData = try JSONEncoder().encode(updatedProfiles)
+            guard portableStore.commit([TranslatorConstants.StorageKey.providerProfiles: .data(profilesData)]) else {
+                return TranslatorErrorFormatting.userFacingMessage(
+                    for: CocoaError(.fileWriteUnknown),
+                    localization: localization
+                )
+            }
+
+            providerProfiles = providerProfileStore.loadProfiles()
+            let enabledIDs = Set(providerProfiles.filter(\.isEnabled).map(\.id))
+            let persistedIDs = Set(providerProfiles.map(\.id))
+            _settingsModel?.syncExternalEngineSelection(
+                enabledIDs: enabledIDs,
+                persistedIDs: persistedIDs
+            )
+            apiKeyState = providerProfiles.contains(where: { $0.isEnabled && isProfileConfigured($0) })
+                ? .present
+                : .missing
+            if previousBackup != makePortablePreferencesBackup() { onPersistentPreferencesChange?() }
+            onStateChange?()
+            return nil
+        } catch {
+            return TranslatorErrorFormatting.userFacingMessage(for: error, localization: localization)
+        }
+    }
+
+    // MARK: - Configuration Persistence
+
+    func saveLanguagePair(_ languagePair: TranslatorLanguagePair) -> String? {
+        guard languagePair.first != languagePair.second else {
+            return localization.string("settings.error.sameLanguages", defaultValue: "两种偏好语言不能相同。")
+        }
+
+        let previousBackup = makePortablePreferencesBackup()
+        guard portableStore.commit([
+            TranslatorConstants.StorageKey.firstPreferredLanguage: .string(languagePair.first.rawValue),
+            TranslatorConstants.StorageKey.secondPreferredLanguage: .string(languagePair.second.rawValue),
+        ]) else {
+            return TranslatorErrorFormatting.userFacingMessage(
+                for: CocoaError(.fileWriteUnknown),
+                localization: localization
+            )
+        }
+
+        self.languagePair = languagePair
+        coordinator?.providersDidChange()
+        if previousBackup != makePortablePreferencesBackup() { onPersistentPreferencesChange?() }
+        onStateChange?()
+        return nil
+    }
+
+    func setProfileEnabled(id: String, isEnabled: Bool) -> String? {
+        guard let index = providerProfiles.firstIndex(where: { $0.id == id }) else {
+            return nil
+        }
+        if !isEnabled {
+            var updatedProfiles = providerProfiles
+            updatedProfiles[index].isEnabled = false
+            return commitPersistedProfiles(updatedProfiles, replacements: [], endpoints: [:])
+        }
+
+        let profile = providerProfiles[index]
+        if let validationError = profile.validationError {
+            return formattedValidationError(for: profile, error: validationError)
+        }
+
+        do {
+            guard credentialAuthorization.allows(profileID: profile.id, baseURL: profile.baseURL),
+                  try secretStore.containsAPIKey(forProfileID: profile.id) else {
+                return formattedBlankAPIKeyError(for: profile)
+            }
+
+            var updatedProfiles = providerProfiles
+            updatedProfiles[index].isEnabled = true
+            return commitPersistedProfiles(updatedProfiles, replacements: [], endpoints: [:])
+        } catch {
+            return TranslatorErrorFormatting.userFacingMessage(for: error, localization: localization)
+        }
+    }
+
+    func reorderProfiles(_ orderedIDs: [String]) -> String? {
+        let persistedByID = Dictionary(
+            providerProfiles.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var seenIDs = Set<String>()
+        var updatedProfiles: [TranslatorProviderProfile] = []
+        for id in orderedIDs where seenIDs.insert(id).inserted {
+            if let persisted = persistedByID[id] {
+                updatedProfiles.append(persisted)
+            }
+        }
+        for profile in providerProfiles where seenIDs.insert(profile.id).inserted {
+            updatedProfiles.append(profile)
+        }
+        guard updatedProfiles.map(\.id) != providerProfiles.map(\.id) else {
+            return nil
+        }
+        return commitPersistedProfiles(updatedProfiles, replacements: [], endpoints: [:])
+    }
+
+    func deleteProfile(id: String) -> String? {
+        guard providerProfiles.contains(where: { $0.id == id }) else {
+            return nil
+        }
+
+        let updatedProfiles = providerProfiles.filter { $0.id != id }
+        let replacement = PortableCredentialAuthorization.Replacement(
+            profileIDs: [id],
+            load: { try self.secretStore.loadAPIKey(forProfileID: id) },
+            save: { try self.secretStore.deleteAPIKey(forProfileID: id) }
+        )
+        return commitPersistedProfiles(
+            updatedProfiles,
+            replacements: [replacement],
+            endpoints: [:],
+            invalidatingCachedKeyIDs: [id]
+        )
+    }
+
+    func saveConfiguration(
+        profiles: [TranslatorProviderProfile],
+        apiKeys: [String: String],
+        languagePair: TranslatorLanguagePair
+    ) -> String? {
+        guard languagePair.first != languagePair.second else {
+            return localization.string("settings.error.sameLanguages", defaultValue: "两种偏好语言不能相同。")
+        }
+
+        var effectiveProfiles = profiles
+        let keyedIndices = effectiveProfiles.indices.filter {
+            Self.normalizedAPIKey(apiKeys[effectiveProfiles[$0].id]) != nil
+        }
+
+        // Validate every enabled profile and every profile that carries a typed key before writing.
+        for profile in effectiveProfiles where profile.isEnabled || Self.normalizedAPIKey(apiKeys[profile.id]) != nil {
+            if let validationError = profile.validationError {
+                return formattedValidationError(for: profile, error: validationError)
+            }
+        }
+
+        // First-use convenience: saving a key when no profile is enabled enables that one profile.
+        if !effectiveProfiles.contains(where: \.isEnabled), keyedIndices.count == 1 {
+            effectiveProfiles[keyedIndices[0]].isEnabled = true
+        }
+
+        do {
+            let previousByID = Dictionary(
+                providerProfiles.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let keyedIDs = Set(keyedIndices.map { effectiveProfiles[$0].id })
+
+            // Complete credential validation before the first Keychain or preferences write.
+            for profile in effectiveProfiles where profile.isEnabled && !keyedIDs.contains(profile.id) {
+                let previous = previousByID[profile.id]
+                let isPreexistingUnchangedEnabled = previous?.isEnabled == true
+                    && previous?.configuration.normalizedBaseURL == profile.configuration.normalizedBaseURL
+                if isPreexistingUnchangedEnabled && !keyedIDs.isEmpty {
+                    continue
+                }
+                guard credentialAuthorization.allows(profileID: profile.id, baseURL: profile.baseURL),
+                      try secretStore.containsAPIKey(forProfileID: profile.id) else {
+                    return formattedBlankAPIKeyError(for: profile)
+                }
+            }
+
+            let normalizedProfiles = effectiveProfiles.map { $0.normalized() }
+            let profilesData = try JSONEncoder().encode(normalizedProfiles)
+            let retainedIDs = Set(normalizedProfiles.map(\.id))
+            let removedIDs = providerProfiles.map(\.id).filter { !retainedIDs.contains($0) }
+            var replacements: [PortableCredentialAuthorization.Replacement] = []
+            var endpoints: [String: String] = [:]
+
+            for profile in normalizedProfiles {
+                guard let key = Self.normalizedAPIKey(apiKeys[profile.id]) else { continue }
+                endpoints[profile.id] = profile.baseURL
+                replacements.append(.init(
+                    profileIDs: [profile.id],
+                    load: { try self.secretStore.loadAPIKey(forProfileID: profile.id) },
+                    save: { try self.secretStore.saveAPIKey(key, forProfileID: profile.id) }
+                ))
+            }
+
+            for id in removedIDs {
+                replacements.append(.init(
+                    profileIDs: [id],
+                    load: { try self.secretStore.loadAPIKey(forProfileID: id) },
+                    save: { try self.secretStore.deleteAPIKey(forProfileID: id) }
+                ))
+            }
+
+            let previousBackup = makePortablePreferencesBackup()
+            cachedAPIKeys.removeAll()
+            didLoadProfileAPIKeys.removeAll()
+
+            try credentialAuthorization.replaceCredentials(replacements, authorizing: endpoints, values: [
+                TranslatorConstants.StorageKey.providerProfiles: .data(profilesData),
+                TranslatorConstants.StorageKey.firstPreferredLanguage: .string(languagePair.first.rawValue),
+                TranslatorConstants.StorageKey.secondPreferredLanguage: .string(languagePair.second.rawValue)
+            ], store: portableStore)
+
+            providerProfiles = providerProfileStore.loadProfiles()
+            self.languagePair = languagePair
+            apiKeyState = providerProfiles.contains(where: { $0.isEnabled && isProfileConfigured($0) })
+                ? .present
+                : .missing
+            coordinator?.providersDidChange()
+            if previousBackup != makePortablePreferencesBackup() { onPersistentPreferencesChange?() }
+            onStateChange?()
+            return nil
+        } catch {
+            return TranslatorErrorFormatting.userFacingMessage(for: error, localization: localization)
+        }
+    }
+
+    private func commitPersistedProfiles(
+        _ updatedProfiles: [TranslatorProviderProfile],
+        replacements: [PortableCredentialAuthorization.Replacement],
+        endpoints: [String: String],
+        invalidatingCachedKeyIDs: Set<String> = []
+    ) -> String? {
+        do {
+            let profilesData = try JSONEncoder().encode(updatedProfiles)
+            let previousBackup = makePortablePreferencesBackup()
+            for id in invalidatingCachedKeyIDs {
+                cachedAPIKeys.removeValue(forKey: id)
+                didLoadProfileAPIKeys.remove(id)
+            }
+            if replacements.isEmpty && endpoints.isEmpty {
+                guard portableStore.commit([TranslatorConstants.StorageKey.providerProfiles: .data(profilesData)]) else {
+                    return TranslatorErrorFormatting.userFacingMessage(
+                        for: CocoaError(.fileWriteUnknown),
+                        localization: localization
+                    )
+                }
+            } else {
+                try credentialAuthorization.replaceCredentials(
+                    replacements,
+                    authorizing: endpoints,
+                    values: [TranslatorConstants.StorageKey.providerProfiles: .data(profilesData)],
+                    store: portableStore
+                )
+            }
+
+            providerProfiles = providerProfileStore.loadProfiles()
+            apiKeyState = providerProfiles.contains(where: { $0.isEnabled && isProfileConfigured($0) })
+                ? .present
+                : .missing
+            coordinator?.providersDidChange()
+            if previousBackup != makePortablePreferencesBackup() { onPersistentPreferencesChange?() }
+            onStateChange?()
+            return nil
+        } catch {
+            return TranslatorErrorFormatting.userFacingMessage(for: error, localization: localization)
+        }
+    }
+
+    private func formattedValidationError(
+        for profile: TranslatorProviderProfile,
+        error: TranslatorProviderProfileValidationError
+    ) -> String {
+        let title = profile.normalizedName.isEmpty
+            ? localization.string("settings.provider.fallbackName", defaultValue: "翻译服务")
+            : profile.normalizedName
+        return localization.format(
+            "settings.error.providerValidationFormat",
+            defaultValue: "%@：%@",
+            title,
+            error.errorDescription(localization: localization)
+        )
+    }
+
+    private func formattedBlankAPIKeyError(for profile: TranslatorProviderProfile) -> String {
+        let title = profile.normalizedName.isEmpty
+            ? localization.string("settings.provider.fallbackName", defaultValue: "翻译服务")
+            : profile.normalizedName
+        return localization.format(
+            "settings.error.providerBlankAPIKeyFormat",
+            defaultValue: "%@：请先输入 API Key。",
+            title
+        )
+    }
+
+    // MARK: - Private State & Helpers
 
     private var isShortcutEnabled: Bool {
         guard storage.object(forKey: TranslatorConstants.StorageKey.shortcutEnabled) != nil else {
@@ -504,7 +972,7 @@ final class TranslatorPlugin:
         }
 
         switch apiKeyState {
-        case .missing, .error:
+        case .missing:
             return localization.string("panel.subtitle.needsProvider", defaultValue: "需要配置翻译服务")
         case .unknown, .present:
             return localization.string("panel.subtitle.ready", defaultValue: "按 ⌥D 划词，⌥S 截图")
@@ -515,122 +983,141 @@ final class TranslatorPlugin:
         providerProfiles.filter { $0.isEnabled && $0.validationError == nil }
     }
 
-    private var hasKnownAPIKey: Bool {
-        switch apiKeyState {
-        case .present:
-            return true
-        case .unknown:
-            return (try? secretStore.containsAPIKey()) == true
-        case .missing, .error:
-            return false
-        }
+    private func isProfileConfigured(_ profile: TranslatorProviderProfile) -> Bool {
+        profile.validationError == nil
+            && credentialAuthorization.allows(profileID: profile.id, baseURL: profile.baseURL)
+            && (try? secretStore.containsAPIKey(forProfileID: profile.id)) == true
     }
 
-    func saveConfiguration(
-        _ configuration: OpenAICompatibleConfiguration,
-        apiKey: String,
-        languagePair: TranslatorLanguagePair
-    ) -> String? {
-        let profile = TranslatorProviderProfile(
-            id: TranslatorProviderProfile.defaultID,
-            name: TranslatorProviderProfile.defaultName,
-            isEnabled: true,
-            baseURL: configuration.baseURL,
-            model: configuration.model,
-            promptTemplate: configuration.promptTemplate
-        )
-        return saveConfiguration(
-            profiles: [profile],
-            apiKeys: [profile.id: apiKey],
-            languagePair: languagePair
-        )
-    }
-
-    func saveConfiguration(
-        profiles: [TranslatorProviderProfile],
-        apiKeys: [String: String],
-        languagePair: TranslatorLanguagePair
-    ) -> String? {
-        guard languagePair.first != languagePair.second else {
-            return localization.string("settings.error.sameLanguages", defaultValue: "两种偏好语言不能相同。")
-        }
-
-        guard profiles.contains(where: \.isEnabled) else {
-            return localization.string("settings.error.noEnabledProvider", defaultValue: "至少启用一个翻译服务。")
-        }
-
-        for profile in profiles where profile.isEnabled {
-            if let validationError = profile.validationError {
-                let title = profile.normalizedName.isEmpty
-                    ? localization.string("settings.provider.fallbackName", defaultValue: "翻译服务")
-                    : profile.normalizedName
-                return localization.format(
-                    "settings.error.providerValidationFormat",
-                    defaultValue: "%@：%@",
-                    title,
-                    validationError.errorDescription(localization: localization)
-                )
+    private func storedKeyProfileIDs(for profiles: [TranslatorProviderProfile]) -> Set<String> {
+        var ids = Set<String>()
+        for profile in profiles {
+            if (try? secretStore.containsAPIKey(forProfileID: profile.id)) == true {
+                ids.insert(profile.id)
             }
         }
+        return ids
+    }
 
-        do {
-            // Complete credential validation before the first Keychain or preferences write.
-            for profile in profiles where profile.isEnabled && Self.normalizedAPIKey(apiKeys[profile.id]) == nil {
-                guard credentialAuthorization.allows(profileID: profile.id, baseURL: profile.baseURL),
-                      try secretStore.containsAPIKey(forProfileID: profile.id)
-                        || (profile.id == TranslatorProviderProfile.defaultID && hasKnownAPIKey) else {
-                    apiKeyState = .missing
-                    onStateChange?()
-                    return localization.string("settings.error.blankAPIKey", defaultValue: "API Key 不能为空。")
+    private func activeSettingsModel() -> TranslatorSettingsModel {
+        if let existing = _settingsModel {
+            return existing
+        }
+        let created = TranslatorSettingsModel(
+            profiles: providerProfiles,
+            languagePair: languagePair,
+            storedKeyProfileIDs: nil,
+            localization: localization,
+            isEndpointAuthorized: { [weak self] profileID, baseURL in
+                self?.credentialAuthorization.allows(profileID: profileID, baseURL: baseURL) ?? false
+            },
+            onSave: { [weak self] profiles, apiKeys, languagePair in
+                guard let self else {
+                    return .failed(PluginKitLocalization.actionUnavailable)
                 }
-            }
-            let profilesData = try JSONEncoder().encode(profiles.map { $0.normalized() })
-            let retainedIDs = Set(profiles.map(\.id))
-            let removedIDs = providerProfiles.map(\.id).filter { !retainedIDs.contains($0) }
-            var replacements: [PortableCredentialAuthorization.Replacement] = []
-            var endpoints: [String: String] = [:]
-            for profile in profiles where profile.isEnabled {
-                guard let key = Self.normalizedAPIKey(apiKeys[profile.id]) else { continue }
-                endpoints[profile.id] = profile.baseURL
-                replacements.append(.init(profileIDs: [profile.id],
-                    load: { try self.loadRawAPIKey(forProfileID: profile.id) },
-                    save: { try self.secretStore.saveAPIKey(key, forProfileID: profile.id) }))
-            }
-            for id in removedIDs {
-                replacements.append(.init(profileIDs: [id],
-                    load: { try self.loadRawAPIKey(forProfileID: id) },
-                    save: { try self.secretStore.deleteAPIKey(forProfileID: id) }))
-            }
-            let previousBackup = makePortablePreferencesBackup()
-            cachedAPIKeys.removeAll()
-            didLoadProfileAPIKeys.removeAll()
-            cachedAPIKey = nil
-            didLoadAPIKey = false
-            try credentialAuthorization.replaceCredentials(replacements, authorizing: endpoints, values: [
-                TranslatorConstants.StorageKey.providerProfiles: .data(profilesData),
-                TranslatorConstants.StorageKey.firstPreferredLanguage: .string(languagePair.first.rawValue),
-                TranslatorConstants.StorageKey.secondPreferredLanguage: .string(languagePair.second.rawValue)
-            ], store: portableStore)
-            providerProfiles = providerProfileStore.loadProfiles()
-            providerConfiguration = providerProfiles.first?.configuration
-                ?? OpenAICompatibleConfiguration(
-                    promptTemplate: OpenAICompatibleConfiguration.defaultPromptTemplate(localization: localization)
+                if let errorMessage = self.saveConfiguration(
+                    profiles: profiles,
+                    apiKeys: apiKeys,
+                    languagePair: languagePair
+                ) {
+                    return .failed(errorMessage)
+                }
+                return .saved(
+                    profiles: self.providerProfiles,
+                    languagePair: self.languagePair,
+                    storedKeyProfileIDs: self.storedKeyProfileIDs(for: self.providerProfiles)
                 )
-            self.languagePair = languagePair
-            cachedAPIKey = cachedAPIKeys[TranslatorProviderProfile.defaultID]
-            didLoadAPIKey = didLoadProfileAPIKeys.contains(TranslatorProviderProfile.defaultID)
-            apiKeyState = .present
-            if let coordinator {
-                coordinator.close()
-            } else {
-                panelController.close()
+            },
+            onSaveLanguagePair: { [weak self] languagePair in
+                guard let self else {
+                    return .failed(PluginKitLocalization.actionUnavailable)
+                }
+                if let errorMessage = self.saveLanguagePair(languagePair) {
+                    return .failed(errorMessage)
+                }
+                return .saved(
+                    profiles: self.providerProfiles,
+                    languagePair: self.languagePair,
+                    storedKeyProfileIDs: self.isSettingsPageVisible
+                        ? self.storedKeyProfileIDs(for: self.providerProfiles)
+                        : []
+                )
+            },
+            onSetProfileEnabled: { [weak self] id, isEnabled in
+                guard let self else {
+                    return .failed(PluginKitLocalization.actionUnavailable)
+                }
+                if let errorMessage = self.setProfileEnabled(id: id, isEnabled: isEnabled) {
+                    return .failed(errorMessage)
+                }
+                return .saved(
+                    profiles: self.providerProfiles,
+                    languagePair: self.languagePair,
+                    storedKeyProfileIDs: self.storedKeyProfileIDs(for: self.providerProfiles)
+                )
+            },
+            onReorderProfiles: { [weak self] orderedIDs in
+                guard let self else {
+                    return .failed(PluginKitLocalization.actionUnavailable)
+                }
+                if let errorMessage = self.reorderProfiles(orderedIDs) {
+                    return .failed(errorMessage)
+                }
+                return .saved(
+                    profiles: self.providerProfiles,
+                    languagePair: self.languagePair,
+                    storedKeyProfileIDs: self.storedKeyProfileIDs(for: self.providerProfiles)
+                )
+            },
+            onDeleteProfile: { [weak self] id in
+                guard let self else {
+                    return .failed(PluginKitLocalization.actionUnavailable)
+                }
+                if let errorMessage = self.deleteProfile(id: id) {
+                    return .failed(errorMessage)
+                }
+                return .saved(
+                    profiles: self.providerProfiles,
+                    languagePair: self.languagePair,
+                    storedKeyProfileIDs: self.storedKeyProfileIDs(for: self.providerProfiles)
+                )
+            },
+            onTestProfile: { [weak self] profile, typedKey in
+                guard let self else {
+                    return .failed(PluginKitLocalization.actionUnavailable)
+                }
+                return await self.testProfile(profile, typedKey: typedKey)
+            },
+            onMakeProfile: { [weak self] preset, existingProfiles in
+                self?.providerProfileStore.makeProfile(
+                    preset: preset,
+                    existingProfiles: existingProfiles
+                ) ?? TranslatorProviderProfile(
+                    name: preset.displayName(),
+                    isEnabled: false,
+                    baseURL: preset.baseURL,
+                    model: preset.model,
+                    reasoningEffort: preset.reasoningEffort
+                )
+            },
+            onStructureChange: { [weak self] in
+                self?.onStateChange?()
             }
-            coordinator = nil
-            if previousBackup != makePortablePreferencesBackup() { onPersistentPreferencesChange?() }
-            onStateChange?()
-            return nil
-        } catch {
-            return error.localizedDescription
+        )
+        _settingsModel = created
+        return created
+    }
+
+    private func handleSettingsPageVisibilityChange(_ isVisible: Bool) {
+        isSettingsPageVisible = isVisible
+        if isVisible {
+            activeSettingsModel().refreshCredentialStatuses(storedKeyProfileIDs(for: providerProfiles))
+        } else {
+            _settingsModel?.syncExternalChanges(
+                profiles: providerProfiles,
+                languagePair: languagePair,
+                storedKeyProfileIDs: nil
+            )
         }
     }
 
@@ -650,8 +1137,16 @@ final class TranslatorPlugin:
         }
 
         guard let coordinator else { return }
+        coordinator.handle(action)
+    }
 
-        Task { await coordinator.handle(action) }
+    private func activeCoordinator() -> TranslatorCoordinator {
+        if let coordinator {
+            return coordinator
+        }
+        let created = makeCoordinator()
+        coordinator = created
+        return created
     }
 
     private func makeCoordinator() -> TranslatorCoordinator {
@@ -660,33 +1155,26 @@ final class TranslatorPlugin:
             screenshotRegionCapturer: screenshotRegionCapturer
                 ?? screenshotRegionCapturerFactory(screenRecordingPermissionProvider),
             ocrTextRecognizer: ocrTextRecognizer ?? VisionOCRTextRecognizer(),
-            languagePreferenceStore: LanguagePreferenceStore(storage: storage),
+            languagePreferenceStore: languagePreferenceStore,
             providerFactory: translationProviderFactoryOverride ?? { [weak self] in
-                guard let self else {
-                    return .missing(
-                        message: PluginLocalization(bundle: .main).string(
-                            "panelError.missingProvider",
-                            defaultValue: "请先启用翻译服务"
-                        )
-                    )
-                }
-
-                let resolvedProviders = self.resolvedTranslationProviders()
-                guard !resolvedProviders.isEmpty else {
-                    return .missing(message: self.localization.string("panelError.missingProvider", defaultValue: "请先启用翻译服务"))
-                }
-
-                return .providers(resolvedProviders)
+                self?.resolvedTranslationProviders() ?? []
             },
+            engineSelector: self,
             panelController: panelController,
+            onOpenSettings: { [weak self] in
+                self?.requestSettingsPresentation?()
+            },
+            onOpenAccessibilitySettings: { [weak self] in
+                self?.handlePermissionAction(id: TranslatorConstants.PermissionID.accessibility)
+            },
+            onOpenScreenRecordingSettings: { [weak self] in
+                self?.handlePermissionAction(id: TranslatorConstants.PermissionID.screenRecording)
+            },
             localization: localization
         )
     }
 
-    private func resolvedTranslationProviders() -> [ResolvedTranslationProvider] {
-        // Capture state before resolution: `loadAPIKey` may update `apiKeyState` early through
-        // `updateLegacyAPIKeyCacheIfNeeded`. Compare against the pre-resolution value so state
-        // change notifications are not missed.
+    func resolvedTranslationProviders() -> [ResolvedTranslationProvider] {
         let previousState = apiKeyState
         let resolved = providerProfiles.filter(\.isEnabled).map { profile -> ResolvedTranslationProvider in
             if let validationError = profile.validationError {
@@ -713,7 +1201,7 @@ final class TranslatorPlugin:
                     id: profile.id,
                     title: profile.normalizedName,
                     provider: OpenAITranslationProviderAdapter(
-                        client: OpenAICompatibleClient(localization: localization),
+                        client: OpenAICompatibleClient(httpClient: httpClient, localization: localization),
                         configuration: profile.configuration,
                         apiKey: trimmedKey,
                         providerTitle: profile.normalizedName
@@ -723,7 +1211,7 @@ final class TranslatorPlugin:
                 return ResolvedTranslationProvider(
                     id: profile.id,
                     title: profile.normalizedName,
-                    errorMessage: userFacingMessage(for: error)
+                    errorMessage: TranslatorErrorFormatting.userFacingMessage(for: error, localization: localization)
                 )
             }
         }
@@ -746,56 +1234,91 @@ final class TranslatorPlugin:
         }
     }
 
-    private func userFacingMessage(for error: Error) -> String {
-        if let error = error as? OpenAICompatibleClientError {
-            return error.errorDescription(localization: localization)
+    func testProfile(
+        _ profile: TranslatorProviderProfile,
+        typedKey: String?
+    ) async -> TranslatorServiceTestOutcome {
+        if let configError = profile.configuration.validationError {
+            return .failed(configError.errorDescription(localization: localization))
         }
-        if let error = error as? OpenAICompatibleConfigurationError {
-            return error.errorDescription(localization: localization)
+
+        let resolvedKey: String
+        if let normalizedTypedKey = Self.normalizedAPIKey(typedKey) {
+            resolvedKey = normalizedTypedKey
+        } else {
+            do {
+                if let storedKey = try loadAPIKey(for: profile),
+                   let normalizedStoredKey = Self.normalizedAPIKey(storedKey) {
+                    resolvedKey = normalizedStoredKey
+                } else {
+                    return .failed(missingAPIKeyTestMessage(for: profile))
+                }
+            } catch {
+                return .failed(
+                    TranslatorErrorFormatting.userFacingMessage(for: error, localization: localization)
+                )
+            }
         }
-        if let error = error as? TranslationPromptRendererError {
-            return error.errorDescription(localization: localization)
+
+        let client = OpenAICompatibleClient(httpClient: httpClient, localization: localization)
+        do {
+            _ = try await client.translate(
+                text: "Hello",
+                languageSelection: TranslatorLanguageSelection(source: .english, target: .simplifiedChinese),
+                configuration: profile.configuration,
+                apiKey: resolvedKey
+            )
+            return .succeeded
+        } catch is CancellationError {
+            return .cancelled
+        } catch let error as OpenAICompatibleClientError {
+            switch error {
+            case .unauthorized, .timedOut, .emptyResponse, .parseFailed,
+                 .rateLimited, .modelNotFound, .unsupportedEndpoint,
+                 .endpointNotFound, .unsupportedParameter, .refused, .truncated:
+                return .failed(error.errorDescription(localization: localization))
+            case .requestFailed, .invalidResponse:
+                return .failed(testRequestFailedMessage)
+            }
+        } catch let error as OpenAICompatibleConfigurationError {
+            return .failed(error.errorDescription(localization: localization))
+        } catch let error as TranslationPromptRendererError {
+            return .failed(error.errorDescription(localization: localization))
+        } catch {
+            return .failed(testRequestFailedMessage)
         }
-        if let error = error as? OpenAICompatibleSecretStoreError {
-            return error.errorDescription(localization: localization)
-        }
-        if let error = error as? TranslatorProviderProfileValidationError {
-            return error.errorDescription(localization: localization)
-        }
-        return error.localizedDescription
     }
 
-    private static func hasNonEmptyAPIKey(_ apiKey: String?) -> Bool {
-        apiKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    private var testRequestFailedMessage: String {
+        localization.string(
+            "settings.test.error.requestFailed",
+            defaultValue: "测试失败，请检查服务地址、模型名称和账户额度。"
+        )
+    }
+
+    private func missingAPIKeyTestMessage(for profile: TranslatorProviderProfile) -> String {
+        if !credentialAuthorization.allows(profileID: profile.id, baseURL: profile.baseURL) {
+            let persistedHasAuthorizedKey = providerProfiles
+                .first { $0.id == profile.id }
+                .map { credentialAuthorization.allows(profileID: $0.id, baseURL: $0.baseURL) }
+                ?? false
+            if persistedHasAuthorizedKey
+                || (try? secretStore.containsAPIKey(forProfileID: profile.id)) == true {
+                return localization.string(
+                    "settings.provider.baseURL.reauthHint",
+                    defaultValue: "更改服务地址后，需要重新输入 API 密钥。"
+                )
+            }
+        }
+        return localization.string(
+            "settings.error.blankAPIKey",
+            defaultValue: "API Key 不能为空。"
+        )
     }
 
     private static func normalizedAPIKey(_ apiKey: String?) -> String? {
         let trimmedKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmedKey.isEmpty ? nil : trimmedKey
-    }
-
-    private func loadCachedAPIKeyIfNeeded() {
-        guard !didLoadAPIKey else {
-            return
-        }
-        let previousState = apiKeyState
-
-        do {
-            cachedAPIKey = try secretStore.loadAPIKey()
-        } catch {
-            cachedAPIKey = nil
-            apiKeyState = .error(error.localizedDescription)
-            didLoadAPIKey = true
-            if apiKeyState != previousState {
-                onStateChange?()
-            }
-            return
-        }
-        didLoadAPIKey = true
-        apiKeyState = Self.hasNonEmptyAPIKey(cachedAPIKey) ? .present : .missing
-        if apiKeyState != previousState {
-            onStateChange?()
-        }
     }
 
     private func loadAPIKey(for profile: TranslatorProviderProfile) throws -> String? {
@@ -805,34 +1328,15 @@ final class TranslatorPlugin:
             return cachedAPIKeys[profileID]
         }
 
-        if let key = try loadRawAPIKey(forProfileID: profileID), Self.hasNonEmptyAPIKey(key) {
+        if let key = try secretStore.loadAPIKey(forProfileID: profileID), Self.normalizedAPIKey(key) != nil {
             cachedAPIKeys[profileID] = key
             didLoadProfileAPIKeys.insert(profileID)
-            updateLegacyAPIKeyCacheIfNeeded(profileID: profileID, apiKey: key)
             return key
         }
 
         cachedAPIKeys.removeValue(forKey: profileID)
         didLoadProfileAPIKeys.insert(profileID)
-        updateLegacyAPIKeyCacheIfNeeded(profileID: profileID, apiKey: nil)
         return nil
-    }
-
-    /// Raw resolution must throw on an unreadable scoped entry instead of falling back.
-    private func loadRawAPIKey(forProfileID profileID: String) throws -> String? {
-        let scoped = try secretStore.loadAPIKey(forProfileID: profileID)
-        if Self.hasNonEmptyAPIKey(scoped) { return scoped }
-        return profileID == TranslatorProviderProfile.defaultID ? try secretStore.loadAPIKey() : nil
-    }
-
-    private func updateLegacyAPIKeyCacheIfNeeded(profileID: String, apiKey: String?) {
-        guard profileID == TranslatorProviderProfile.defaultID else {
-            return
-        }
-
-        cachedAPIKey = apiKey
-        didLoadAPIKey = true
-        apiKeyState = Self.hasNonEmptyAPIKey(apiKey) ? .present : .missing
     }
 }
 
@@ -867,6 +1371,7 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
         let baseURL: String
         let model: String
         let promptTemplate: String?
+        let reasoningEffort: TranslatorReasoningEffort?
     }
     private struct PortablePreferences: Codable {
         let formatVersion: Int
@@ -890,10 +1395,15 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
     private func decodedPortable(_ data: Data) -> PortablePreferences? {
         guard data.count <= 2 * 1_024 * 1_024, let payload = try? JSONDecoder().decode(PortablePreferences.self, from: data), payload.formatVersion == 1,
               payload.languagePair.first != payload.languagePair.second,
-              (1...64).contains(payload.profiles.count), Set(payload.profiles.map(\.id)).count == payload.profiles.count,
+              (0...64).contains(payload.profiles.count), Set(payload.profiles.map(\.id)).count == payload.profiles.count,
               payload.profiles.allSatisfy({ profile in
                   let template = profile.promptTemplate ?? OpenAICompatibleConfiguration.defaultPromptTemplate(localization: localization)
-                  let configuration = OpenAICompatibleConfiguration(baseURL: profile.baseURL, model: profile.model, promptTemplate: template)
+                  let configuration = OpenAICompatibleConfiguration(
+                      baseURL: profile.baseURL,
+                      model: profile.model,
+                      promptTemplate: template,
+                      reasoningEffort: profile.reasoningEffort ?? .automatic
+                  )
                   return PortablePreferencesValidation.identifier(profile.id)
                       && PortablePreferencesValidation.text(profile.name, maximumBytes: 256, allowsEmpty: !profile.isEnabled)
                       && PortablePreferencesValidation.endpoint(profile.baseURL, allowsIncomplete: !profile.isEnabled)
@@ -909,7 +1419,8 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
             TranslatorConstants.StorageKey.secondPreferredLanguage]) != nil else { return nil }
         let payload = PortablePreferences(formatVersion: 1, profiles: providerProfiles.map {
             PortableProfile(id: $0.id, name: $0.name, isEnabled: $0.isEnabled, baseURL: $0.baseURL,
-                model: $0.model, promptTemplate: includesPromptText ? $0.promptTemplate : nil)
+                model: $0.model, promptTemplate: includesPromptText ? $0.promptTemplate : nil,
+                reasoningEffort: $0.reasoningEffort)
         }, languagePair: languagePair, shortcutEnabled: isShortcutEnabled)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -920,7 +1431,6 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
     func restorePortablePreferencesReportingResult(from data: Data) -> Bool {
         guard credentialAuthorization.isInitialized, let payload = decodedPortable(data) else { return false }
         let before = makePortablePreferencesBackup()
-        let previousProfiles = providerProfiles
         let defaultTemplate = OpenAICompatibleConfiguration.defaultPromptTemplate(localization: localization)
         let privateProfiles = providerProfiles.filter { $0.promptTemplate != defaultTemplate }
         let protected = includesPromptText ? [] : privateProfiles
@@ -932,7 +1442,8 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
         }) else { return false }
         let restored = payload.profiles.map { incoming in
             TranslatorProviderProfile(id: incoming.id, name: incoming.name, isEnabled: incoming.isEnabled, baseURL: incoming.baseURL,
-                model: incoming.model, promptTemplate: incoming.promptTemplate ?? providerProfiles.first { $0.id == incoming.id }?.promptTemplate ?? defaultTemplate)
+                model: incoming.model, promptTemplate: incoming.promptTemplate ?? providerProfiles.first { $0.id == incoming.id }?.promptTemplate ?? defaultTemplate,
+                reasoningEffort: incoming.reasoningEffort ?? .automatic)
         } + retained.filter { local in !payload.profiles.contains { $0.id == local.id } }
         guard restored.count <= 64, restored.allSatisfy({ !$0.isEnabled || $0.validationError == nil }),
               let profileData = try? JSONEncoder().encode(restored), portableStore.commit([
@@ -941,12 +1452,19 @@ extension TranslatorPlugin: PluginPortablePreferencesProviding, PluginPortablePr
             TranslatorConstants.StorageKey.firstPreferredLanguage: .string(payload.languagePair.first.rawValue),
             TranslatorConstants.StorageKey.secondPreferredLanguage: .string(payload.languagePair.second.rawValue)
         ]) else { return false }
+        cachedAPIKeys.removeAll()
+        didLoadProfileAPIKeys.removeAll()
         providerProfiles = providerProfileStore.loadProfiles()
         languagePair = payload.languagePair
-        providerConfiguration = providerProfiles.first?.configuration ?? OpenAICompatibleConfiguration()
         if let coordinator { coordinator.close() } else { panelController.close() }
         coordinator = nil
-        if providerProfiles != previousProfiles { providerEditorRevision += 1 }
+        _settingsModel?.syncExternalChanges(
+            profiles: providerProfiles,
+            languagePair: languagePair,
+            storedKeyProfileIDs: isSettingsPageVisible
+                ? storedKeyProfileIDs(for: providerProfiles)
+                : nil
+        )
         if !providerProfiles.contains(where: { $0.isEnabled && credentialAuthorization.allows(profileID: $0.id, baseURL: $0.baseURL) }) { apiKeyState = .missing }
         if before != makePortablePreferencesBackup() { onPersistentPreferencesChange?() }
         onStateChange?()
