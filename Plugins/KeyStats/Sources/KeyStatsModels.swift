@@ -134,11 +134,68 @@ struct KeyStatsDailyStats: Codable, Identifiable, Equatable, Sendable {
 }
 
 enum KeyStatsFormatting {
+    private final class FormatterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var decimalFormatters: [String: NumberFormatter] = [:]
+        private var monthDayFormatters: [String: DateFormatter] = [:]
+        private var compactMonthDayFormatters: [String: DateFormatter] = [:]
+
+        func decimal(_ value: Int, locale: Locale) -> String {
+            let key = locale.identifier
+            return lock.withLock {
+                let formatter: NumberFormatter
+                if let existing = decimalFormatters[key] {
+                    formatter = existing
+                } else {
+                    let created = NumberFormatter()
+                    created.numberStyle = .decimal
+                    created.locale = locale
+                    decimalFormatters[key] = created
+                    formatter = created
+                }
+                return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+            }
+        }
+
+        func monthDay(_ date: Date, locale: Locale) -> String {
+            let key = locale.identifier
+            return lock.withLock {
+                let formatter: DateFormatter
+                if let existing = monthDayFormatters[key] {
+                    formatter = existing
+                } else {
+                    let created = DateFormatter()
+                    created.locale = locale
+                    created.setLocalizedDateFormatFromTemplate("MMMd")
+                    monthDayFormatters[key] = created
+                    formatter = created
+                }
+                return formatter.string(from: date)
+            }
+        }
+
+        func compactMonthDay(_ date: Date, locale: Locale) -> String {
+            let key = locale.identifier
+            return lock.withLock {
+                let formatter: DateFormatter
+                if let existing = compactMonthDayFormatters[key] {
+                    formatter = existing
+                } else {
+                    let created = DateFormatter()
+                    created.locale = locale
+                    created.setLocalizedDateFormatFromTemplate("Md")
+                    compactMonthDayFormatters[key] = created
+                    formatter = created
+                }
+                return formatter.string(from: date)
+            }
+        }
+    }
+
+    private static let cache = FormatterCache()
+
     static func decimal(_ value: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = PluginRuntimeLocalization.locale
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        cache.decimal(value, locale: PluginRuntimeLocalization.locale)
     }
 
     static func compactCount(_ value: Int) -> String {
@@ -154,16 +211,10 @@ enum KeyStatsFormatting {
     }
 
     static func monthDay(_ date: Date, locale: Locale = PluginRuntimeLocalization.locale) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.setLocalizedDateFormatFromTemplate("MMMd")
-        return formatter.string(from: date)
+        cache.monthDay(date, locale: locale)
     }
 
     static func compactMonthDay(_ date: Date, locale: Locale = PluginRuntimeLocalization.locale) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.setLocalizedDateFormatFromTemplate("Md")
-        return formatter.string(from: date)
+        cache.compactMonthDay(date, locale: locale)
     }
 }
