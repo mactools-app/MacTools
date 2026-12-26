@@ -6,25 +6,34 @@ import SwiftUI
 struct VoiceComputerSettings: View {
     @ObservedObject var plugin: VoiceControlPlugin
     @ObservedObject var model: VoiceConversation
+    let pluginID: String
     @State private var showsReadingConsent = false
     var body: some View {
         VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
-            Toggle(model.text("允许电脑交互"), isOn: .init(get: { plugin.computerUse.enabled }, set: { plugin.setComputerInteraction($0) }))
-                .toggleStyle(.switch).disabled(model.active || model.credentialBusy)
-                .accessibilityIdentifier("voice-control.computer-interaction")
-            Text(model.text("支持网页、剪贴板、多步应用任务与命令。"))
-                .font(PluginSettingsTheme.Typography.rowDescription).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
+                Toggle(model.text("允许电脑交互"), isOn: .init(get: { plugin.computerUse.enabled }, set: { plugin.setComputerInteraction($0) }))
+                    .toggleStyle(.switch).disabled(model.active || model.credentialBusy)
+                    .accessibilityIdentifier("voice-control.computer-interaction")
+                Text(model.text("支持网页、剪贴板、多步应用任务与命令。"))
+                    .font(PluginSettingsTheme.Typography.rowDescription).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .pluginSettingsSearchAnchor(pluginID: pluginID, entryID: VoiceControlSettingsSearchEntryID.computerInteraction)
             Divider()
-            Toggle(model.text("允许读取应用内容"), isOn: .init(get: { plugin.allowsAppReading }, set: {
-                if $0 { showsReadingConsent = true } else { plugin.setAppReadingConsent(false) }
-            }))
-                .toggleStyle(.switch)
-                .disabled(model.credentialBusy || (!plugin.allowsAppReading && (model.active || !plugin.computerUse.enabled)))
-                .accessibilityIdentifier("voice-control.app-reading-consent")
-            Text(model.text("对话期间，按请求读取的应用内容会发送到 OpenAI。"))
-                .font(PluginSettingsTheme.Typography.rowDescription).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
+                Toggle(model.text("允许读取应用内容"), isOn: .init(get: { plugin.allowsAppReading }, set: {
+                    if $0 { showsReadingConsent = true } else { plugin.setAppReadingConsent(false) }
+                }))
+                    .toggleStyle(.switch)
+                    .disabled(model.credentialBusy || (!plugin.allowsAppReading && (model.active || !plugin.computerUse.enabled)))
+                    .accessibilityIdentifier("voice-control.app-reading-consent")
+                Text(model.text("对话期间，按请求读取的应用内容会发送到 OpenAI。"))
+                    .font(PluginSettingsTheme.Typography.rowDescription).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .pluginSettingsSearchAnchor(pluginID: pluginID, entryID: VoiceControlSettingsSearchEntryID.appReadingConsent)
         }
         .alert(model.text("允许读取应用内容？"), isPresented: $showsReadingConsent) {
             Button(model.text("允许读取")) { plugin.setAppReadingConsent(true) }
@@ -57,6 +66,7 @@ struct VoiceControlModeSettings: View {
 @MainActor
 struct VoiceKeySettings: View {
     @ObservedObject var model: VoiceConversation
+    let pluginID: String
     @State private var draftKey = ""
     @State private var editing = false
     var body: some View {
@@ -113,6 +123,7 @@ struct VoiceKeySettings: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.bordered).controlSize(.small)
+        .pluginSettingsSearchAnchor(pluginID: pluginID, entryID: VoiceControlSettingsSearchEntryID.credentials)
         .onDisappear { draftKey = ""; editing = false }
     }
     private func save() {
@@ -173,16 +184,30 @@ private struct VoicePricingSettings: View {
 
 @MainActor
 struct VoiceConversationSettings: View {
+    @Environment(\.pluginSettingsSearchTarget) private var searchTarget
     let plugin: VoiceControlPlugin
     @ObservedObject var model: VoiceConversation
     let context: PluginSettingsContext
     @State private var showsMoreOptions = false
+
+    static func shouldExpandMoreOptions(
+        for target: PluginSettingsSearchTarget?,
+        pluginID: String,
+        dismissShortcutID: String?
+    ) -> Bool {
+        guard let dismissShortcutID else { return false }
+        return target == PluginSettingsSearchTarget(pluginID: pluginID, entryID: dismissShortcutID)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowContentControl) {
             shortcut("toggle-assistant")
             Divider()
             VoiceControlModeSettings(plugin: plugin, model: model)
+                .pluginSettingsSearchAnchor(
+                    pluginID: context.pluginID,
+                    entryID: VoiceControlSettingsSearchEntryID.directControl
+                )
             Divider()
             PluginSettingsItem(title: model.text("说话后连接")) {
                 Toggle(model.text("说话后连接"), isOn: Binding(
@@ -192,6 +217,10 @@ struct VoiceConversationSettings: View {
                     .accessibilityIdentifier("voice-control.connect-on-speech")
             }
             .help(model.text("先在本机检测语音，再连接 OpenAI。连接后正常传输对话音频。"))
+            .pluginSettingsSearchAnchor(
+                pluginID: context.pluginID,
+                entryID: VoiceControlSettingsSearchEntryID.connectOnSpeech
+            )
             PluginSettingsItem(title: model.text("自动结束闲置对话")) {
                 Picker(model.text("自动结束闲置对话"), selection: Binding(
                     get: { model.idleTimeout }, set: { plugin.setIdleTimeout($0) })) {
@@ -206,6 +235,10 @@ struct VoiceConversationSettings: View {
                 .accessibilityIdentifier("voice-control.idle-timeout")
             }
             .help(model.text("闲置时停止录音并断开连接，浮动面板保持打开。"))
+            .pluginSettingsSearchAnchor(
+                pluginID: context.pluginID,
+                entryID: VoiceControlSettingsSearchEntryID.idleTimeout
+            )
             DisclosureGroup(model.text("更多选项"), isExpanded: $showsMoreOptions) {
                 shortcut("dismiss-assistant")
                     .padding(.top, PluginSettingsTheme.Spacing.rowContentControl)
@@ -215,6 +248,15 @@ struct VoiceConversationSettings: View {
         }
         .controlSize(.small)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: searchTarget, initial: true) { _, target in
+            if Self.shouldExpandMoreOptions(
+                for: target,
+                pluginID: context.pluginID,
+                dismissShortcutID: context.shortcutItem(definitionID: "dismiss-assistant")?.id
+            ) {
+                showsMoreOptions = true
+            }
+        }
     }
 
     @ViewBuilder
@@ -237,6 +279,7 @@ struct VoiceConversationSettings: View {
 struct VoiceScopeSettings: View {
     let plugin: VoiceControlPlugin
     @ObservedObject var model: VoiceConversation
+    let pluginID: String
     @State private var showsFeatures = false
     var body: some View {
         VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowContentControl) {
@@ -247,6 +290,10 @@ struct VoiceScopeSettings: View {
                     .buttonStyle(.bordered).controlSize(.small)
                     .accessibilityIdentifier("voice-control.manage-features")
             }
+            .pluginSettingsSearchAnchor(
+                pluginID: pluginID,
+                entryID: VoiceControlSettingsSearchEntryID.allowedFeatures
+            )
             PluginSettingsItem(title: model.text("自动允许新安装的插件")) {
                 Toggle(model.text("自动允许新安装的插件"), isOn: Binding(
                     get: { model.featureAccess.automaticallyAllowNewPlugins },
@@ -256,6 +303,10 @@ struct VoiceScopeSettings: View {
                     .accessibilityIdentifier("voice-control.automatically-allow-new-plugins")
             }
             .help(model.text("关闭后保留当前选择，新插件需手动允许。"))
+            .pluginSettingsSearchAnchor(
+                pluginID: pluginID,
+                entryID: VoiceControlSettingsSearchEntryID.automaticallyAllowNewPlugins
+            )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(isPresented: $showsFeatures) { VoiceFeatureAccessSheet(plugin: plugin, model: model) }
