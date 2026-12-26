@@ -6,7 +6,7 @@ Run `python3 scripts/plugins/generate-preferences-backup-inventory.py` after cha
 Declarations describe supported field boundaries. Runtime availability and export/restore failures are reported separately.
 See [the backup contract](preferences-backup.md) for exclusions and recovery limits.
 
-localOnly: 4; none: 25; partial: 38; portable: 7.
+localOnly: 5; none: 25; partial: 38; portable: 7.
 
 | Plugin | ID | Coverage | Exclusion codes |
 | --- | --- | --- | --- |
@@ -19,6 +19,7 @@ localOnly: 4; none: 25; partial: 38; portable: 7.
 | [Dark Mode](../../Plugins/Appearance) | `appearance` | none | — |
 | [Apple Music Lyrics](../../Plugins/AppleMusicLyrics) | `apple-music-lyrics` | partial | permissions, local-policy |
 | [Apple Shortcuts](../../Plugins/AppleShortcuts) | `apple-shortcuts` | partial | private-content |
+| [Authenticator](../../Plugins/Authenticator) | `authenticator` | localOnly | private-content |
 | [Auto-hide Dock](../../Plugins/AutoHideDock) | `auto-hide-dock` | none | — |
 | [Auto-hide Menu Bar](../../Plugins/AutoHideMenuBar) | `auto-hide-menu-bar` | none | — |
 | [Auto Input](../../Plugins/AutoInput) | `auto-input` | partial | application-paths |

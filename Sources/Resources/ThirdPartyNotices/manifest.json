@@ -2,6 +2,39 @@
   "schemaVersion": 1,
   "components": [
     {
+      "id": "authenticator-thesvg-color",
+      "name": "theSVG Color (optional runtime icon catalog)",
+      "repository": "https://github.com/glincker/thesvg",
+      "revision": "254a12699a4389a66312affc9c067f16cf9b9b90",
+      "license": "MIT",
+      "gpl3Compatibility": "compatible",
+      "relationship": "asset",
+      "products": [
+        "plugin:authenticator"
+      ],
+      "paths": [
+        "Plugins/Authenticator/Sources/AuthIconCatalog.swift",
+        "Plugins/Authenticator/Sources/AuthColorIconCatalog.swift"
+      ],
+      "licenseFile": "Sources/Resources/ThirdPartyNotices/Authenticator-TheSVGColor-MIT.txt"
+    },
+    {
+      "id": "authenticator-simple-icons",
+      "name": "Simple Icons Collaborators (optional runtime icon catalog)",
+      "repository": "https://github.com/simple-icons/simple-icons",
+      "revision": "708f8d0e4e09029cd553a6158a8d5620b3696fad",
+      "license": "CC0-1.0",
+      "gpl3Compatibility": "compatible",
+      "relationship": "asset",
+      "products": [
+        "plugin:authenticator"
+      ],
+      "paths": [
+        "Plugins/Authenticator/Sources/AuthIconCatalog.swift"
+      ],
+      "licenseFile": "Sources/Resources/ThirdPartyNotices/Authenticator-SimpleIcons-CC0.txt"
+    },
+    {
       "id": "sparkle",
       "name": "Sparkle",
       "repository": "https://github.com/sparkle-project/Sparkle",
@@ -280,6 +313,24 @@
         "scripts/plugins/prepare-cua-driver.py"
       ],
       "licenseFile": "Sources/Resources/ThirdPartyNotices/CuaDriver-LICENSE.txt"
+    },
+    {
+      "id": "authenticator-libsodium",
+      "name": "libsodium 1.0.23",
+      "repository": "https://github.com/jedisct1/libsodium",
+      "revision": "b31e16007ab367999aa20228e6e47bb069dd0693",
+      "license": "ISC",
+      "gpl3Compatibility": "compatible",
+      "relationship": "dependency",
+      "products": [
+        "plugin:authenticator"
+      ],
+      "paths": [
+        "Plugins/Authenticator/Vendor/Libsodium",
+        "Plugins/Authenticator/Sources/AuthEnteEncrypted.swift",
+        "Plugins/Authenticator/project.yml"
+      ],
+      "licenseFile": "Sources/Resources/ThirdPartyNotices/Authenticator-Libsodium-ISC.txt"
     }
   ]
 }

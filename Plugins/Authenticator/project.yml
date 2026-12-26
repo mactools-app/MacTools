@@ -1,0 +1,23 @@
+settings:
+  base:
+    SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Plugins/Authenticator/Vendor/Libsodium/include"
+    OTHER_LDFLAGS: "$(SRCROOT)/Plugins/Authenticator/Vendor/Libsodium/libsodium.a -lxml2"
+bundle:
+  postBuildScripts:
+    - name: Stage private Authenticator icons for Debug
+      basedOnDependencyAnalysis: false
+      script: |
+        set -eu
+        source="$SRCROOT/.build/Authenticator/PrivateDevAssets"
+        resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+        icons="color-brand-icons.plist"
+        notices="color-brand-notices.txt"
+        if [ "$CONFIGURATION" = "Debug" ] && [ -f "$source/$icons" ] && [ -f "$source/$notices" ]; then
+          mkdir -p "$resources"
+          for name in "$icons" "$notices"; do
+            cmp -s "$source/$name" "$resources/$name" || cp "$source/$name" "$resources/$name"
+          done
+        else
+          # Remove the old resource if a build products directory was reused.
+          rm -f "$resources/$icons" "$resources/$notices"
+        fi

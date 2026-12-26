@@ -1,0 +1,7 @@
+module AuthenticatorSodium [system] {
+    header "sodium/core.h"
+    header "sodium/crypto_pwhash.h"
+    header "sodium/crypto_secretstream_xchacha20poly1305.h"
+    header "sodium/utils.h"
+    export *
+}

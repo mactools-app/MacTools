@@ -131,6 +131,8 @@ Experimental [Trackpad Scale](docs/plugins/trackpad-scale.md) estimates small-ob
 
 [Apple Music Lyrics](docs/plugins/apple-music-lyrics.md) shows frosted-glass desktop lyrics in the top-right corner while Apple Music plays, with configurable font, opacity, colors, and optional per-word karaoke highlighting and a draggable position. It reads lyrics already cached by Apple Music, needs no Apple account, and uses Automation access to follow playback.
 
+[Authenticator](docs/plugins/authenticator.md) stores accounts locally in an encrypted vault and generates TOTP, HOTP, and Steam two-factor codes offline, with quick copying from the Feature Panel, groups, batch actions, optional Touch ID lock, and 2FAS/Ente/QR import and encrypted backup export.
+
 Screenshot selection remains available on each display after switching desktops or entering and leaving full-screen apps.
 
 Auto Input applies a fixed rule's input source and keyboard mode when its app comes to the front. Keyboard mode can follow the system, use standard F1–F12 keys, or keep the MacBook top-row shortcuts, and the top row returns to its previous behavior when you switch away.

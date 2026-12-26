@@ -101,6 +101,8 @@ brew upgrade --cask --greedy mactools
 
 [Apple Music 桌面歌词](docs/plugins/apple-music-lyrics.md)会在 Apple Music 播放时于屏幕右上角显示毛玻璃桌面歌词，支持自定义字号、透明度、颜色、逐字高亮与可拖动位置。歌词直接读取 Apple Music 已缓存的数据，无需 Apple 账户，通过自动化权限跟随播放状态。
 
+[验证码（Authenticator）](docs/plugins/authenticator.md)在本机加密保险库中离线保存账户并生成 TOTP、HOTP 与 Steam 双因素验证码，支持面板快速复制、分组与批量管理、可选 Touch ID 锁定，以及 2FAS/Ente/二维码导入与加密备份导出。
+
 截图支持 macOS 14+；区域录屏和应用音量需要 macOS 15+。硬件控制取决于设备支持，详见[功能指南](docs/README.zh-CN.md)。
 
 **带走你的配置：** 导入、导出偏好设置，保留本地备份，或通过云盘及共享文件夹同步支持的设置。应用支持 **12 种语言**，默认跟随系统。

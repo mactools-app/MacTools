@@ -3299,6 +3299,207 @@
     {
       "capabilities": {
         "panelItems": [
+          "widget"
+        ],
+        "settings": "workspace"
+      },
+      "category": "productivity",
+      "displayName": "验证码",
+      "id": "authenticator",
+      "localizedMetadata": {
+        "ar": {
+          "displayName": "المصادقة",
+          "summary": "احفظ الحسابات محليًا وأنشئ رموز التحقق بخطوتين دون اتصال."
+        },
+        "de": {
+          "displayName": "Authentifikator",
+          "summary": "Speichere Konten lokal und erzeuge Zwei-Faktor-Codes offline."
+        },
+        "en": {
+          "displayName": "Authenticator",
+          "summary": "Store accounts locally and generate two-factor codes offline."
+        },
+        "es": {
+          "displayName": "Autenticador",
+          "summary": "Guarda cuentas en el Mac y genera códigos de dos factores sin conexión."
+        },
+        "fr": {
+          "displayName": "Authentificateur",
+          "summary": "Conservez vos comptes sur le Mac et générez des codes à deux facteurs hors ligne."
+        },
+        "ja": {
+          "displayName": "認証コード",
+          "summary": "アカウントを Mac に保存し、オフラインで二要素認証コードを生成します。"
+        },
+        "ko": {
+          "displayName": "인증 코드",
+          "summary": "계정을 Mac에 저장하고 오프라인으로 2단계 인증 코드를 생성합니다."
+        },
+        "pt": {
+          "displayName": "Autenticador",
+          "summary": "Guarde as contas no Mac e gere códigos de dois fatores sem ligação."
+        },
+        "ru": {
+          "displayName": "Аутентификатор",
+          "summary": "Храните аккаунты на Mac и создавайте коды двухфакторной аутентификации без сети."
+        },
+        "tr": {
+          "displayName": "Doğrulayıcı",
+          "summary": "Hesapları Mac’te saklayın ve çevrimdışı iki faktörlü doğrulama kodları üretin."
+        },
+        "zh-Hans": {
+          "displayName": "验证码",
+          "summary": "在本机安全保存账户并离线生成双因素验证码。"
+        },
+        "zh-Hant": {
+          "displayName": "驗證碼",
+          "summary": "在本機安全保存帳戶並離線產生雙因素驗證碼。"
+        }
+      },
+      "openInMacToolsURL": "mactools://app/settings/plugins/marketplace/authenticator",
+      "product": {
+        "actions": null,
+        "discovery": {
+          "alternativePluginIDs": [],
+          "goalCategories": [
+            "productivity"
+          ],
+          "keywords": [
+            "2fa",
+            "otp",
+            "totp",
+            "hotp",
+            "steam",
+            "2fas",
+            "authenticator"
+          ],
+          "localizedSynonyms": {
+            "ar": [],
+            "de": [],
+            "en": [],
+            "es": [],
+            "fr": [],
+            "ja": [],
+            "ko": [],
+            "pt": [],
+            "ru": [],
+            "tr": [],
+            "zh-Hans": [],
+            "zh-Hant": []
+          },
+          "relatedPluginIDs": [],
+          "useCases": [
+            {
+              "id": "manage-codes",
+              "title": {
+                "ar": "إدارة الرموز",
+                "de": "Codes verwalten",
+                "en": "Manage Codes",
+                "es": "Gestionar códigos",
+                "fr": "Gérer les codes",
+                "ja": "コードを管理",
+                "ko": "코드 관리",
+                "pt": "Gerenciar códigos",
+                "ru": "Управлять кодами",
+                "tr": "Kodları yönet",
+                "zh-Hans": "管理验证码",
+                "zh-Hant": "管理驗證碼"
+              }
+            }
+          ]
+        },
+        "presentation": {
+          "documentationURL": "https://github.com/mactools-app/MacTools/blob/main/docs/plugins/authenticator.md",
+          "examples": [
+            {
+              "id": "copy-from-panel",
+              "text": {
+                "ar": "عرض الرموز ونسخها في اللوحة",
+                "de": "Codes im Panel anzeigen und kopieren",
+                "en": "View and copy codes in the panel",
+                "es": "Consulta y copia códigos en el panel",
+                "fr": "Consultez et copiez les codes dans le panneau",
+                "ja": "パネルでコードを表示・コピー",
+                "ko": "패널에서 코드 보기 및 복사",
+                "pt": "Veja e copie códigos no painel",
+                "ru": "Просматривайте и копируйте коды на панели",
+                "tr": "Panelde kodları görüntüleyin ve kopyalayın",
+                "zh-Hans": "在面板查看和复制验证码",
+                "zh-Hant": "在面板查看和複製驗證碼"
+              }
+            }
+          ],
+          "license": "GPL-3.0-only",
+          "longDescription": {
+            "ar": "احفظ الحسابات محليًا وأنشئ رموز التحقق بخطوتين دون اتصال.",
+            "de": "Speichere Konten lokal und erzeuge Zwei-Faktor-Codes offline.",
+            "en": "Store accounts locally and generate two-factor codes offline.",
+            "es": "Guarda cuentas en el Mac y genera códigos de dos factores sin conexión.",
+            "fr": "Conservez vos comptes sur le Mac et générez des codes à deux facteurs hors ligne.",
+            "ja": "アカウントを Mac に保存し、オフラインで二要素認証コードを生成します。",
+            "ko": "계정을 Mac에 저장하고 오프라인으로 2단계 인증 코드를 생성합니다.",
+            "pt": "Guarde as contas no Mac e gere códigos de dois fatores sem ligação.",
+            "ru": "Храните аккаунты на Mac и создавайте коды двухфакторной аутентификации без сети.",
+            "tr": "Hesapları Mac’te saklayın ve çevrimdışı iki faktörlü doğrulama kodları üretin.",
+            "zh-Hans": "在本机安全保存账户并离线生成双因素验证码。",
+            "zh-Hant": "在本機安全保存帳戶並離線產生雙因素驗證碼。"
+          },
+          "publisher": "MacTools",
+          "screenshots": [],
+          "supportURL": "https://github.com/mactools-app/MacTools/issues"
+        },
+        "privacy": {
+          "allowsUserConfiguredDomains": false,
+          "dataObserved": [
+            "authenticator-credentials"
+          ],
+          "dataPersisted": [
+            "encrypted-authenticator-vault"
+          ],
+          "diagnosticExportsContainUserData": false,
+          "networkDomains": [
+            "cdn.jsdelivr.net"
+          ],
+          "networkUse": "optional",
+          "processesSensitiveUserContent": true,
+          "retention": {
+            "policy": "user-controlled"
+          },
+          "telemetry": "none"
+        },
+        "relationships": {
+          "includedPackIDs": [],
+          "relatedPluginIDs": [],
+          "suggestedRecipeIDs": [],
+          "supersedesPluginIDs": []
+        },
+        "requirements": {
+          "applications": [],
+          "architectures": [
+            "arm64",
+            "x86_64"
+          ],
+          "executables": [],
+          "hardware": [],
+          "minimumMacOSVersion": "14.0",
+          "permissionIDs": [],
+          "requiresRelaunch": false,
+          "setupComplexity": "none"
+        },
+        "setup": {
+          "optionalSurfaces": [],
+          "steps": []
+        }
+      },
+      "releaseChannel": null,
+      "releaseNotesURL": null,
+      "route": "/plugins/authenticator/",
+      "summary": "在本机安全保存账户并离线生成双因素验证码。",
+      "version": "1.0.0"
+    },
+    {
+      "capabilities": {
+        "panelItems": [
           "row",
           "widget"
         ],
