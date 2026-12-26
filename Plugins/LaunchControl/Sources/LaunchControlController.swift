@@ -18,6 +18,7 @@ final class LaunchControlController: ObservableObject {
     private let localization: PluginLocalization
     private var activeOperations = 0
     private var refreshTask: Task<Void, Never>?
+    private var scannedItemIDs: Set<String> = []
 
     init(
         scanner: LaunchControlScanner? = nil,
@@ -31,6 +32,7 @@ final class LaunchControlController: ObservableObject {
         self.portablePreferences = LaunchControlPortablePreferences(storage: context.storage)
         _ = LaunchControlPortablePreferences.store(context.storage).recover()
         self.snapshot = initialSnapshot
+        self.scannedItemIDs = Set(initialSnapshot.items.map(\.id))
         self.runner = runner
         self.favoritesStore = favoritesStore ?? LaunchControlFavoritesStore(context: context)
         self.notesStore = notesStore ?? LaunchControlNotesStore(context: context)
@@ -66,6 +68,7 @@ final class LaunchControlController: ObservableObject {
 
         snapshot.isRefreshing = true
         snapshot.items = []
+        scannedItemIDs.removeAll(keepingCapacity: true)
         snapshot.selectedItemID = nil
         snapshot.errorMessage = nil
         snapshot.operationMessage = nil
@@ -214,6 +217,7 @@ final class LaunchControlController: ObservableObject {
     private func apply(result: LaunchControlScanResult) {
         let selectedID = snapshot.selectedItemID
         snapshot.items = sortedItems(result.items.map(applyingPersistedState))
+        scannedItemIDs = Set(snapshot.items.map(\.id))
         snapshot.selectedItemID = result.items.contains(where: { $0.id == selectedID })
             ? selectedID
             : result.items.first?.id
@@ -249,12 +253,17 @@ final class LaunchControlController: ObservableObject {
     private func upsertScannedItem(_ item: LaunchControlItem) {
         let item = applyingPersistedState(item)
 
-        if let index = snapshot.items.firstIndex(where: { $0.id == item.id }) {
+        if !scannedItemIDs.insert(item.id).inserted,
+           let index = snapshot.items.firstIndex(where: { $0.id == item.id }) {
+            let previous = snapshot.items[index]
             snapshot.items[index] = item
+            if !Self.hasSameSortKey(previous, item) {
+                snapshot.items = sortedItems(snapshot.items)
+            }
         } else {
-            snapshot.items.append(item)
+            let insertionIndex = upperBoundInsertionIndex(for: item, in: snapshot.items)
+            snapshot.items.insert(item, at: insertionIndex)
         }
-        snapshot.items = sortedItems(snapshot.items)
         if snapshot.selectedItemID == nil {
             snapshot.selectedItemID = snapshot.items.first?.id
         }
@@ -276,19 +285,45 @@ final class LaunchControlController: ObservableObject {
         return updated
     }
 
-    private func sortedItems(_ items: [LaunchControlItem]) -> [LaunchControlItem] {
-        items.sorted { lhs, rhs in
-            if lhs.isFavorite != rhs.isFavorite {
-                return lhs.isFavorite
+    private func upperBoundInsertionIndex(
+        for candidate: LaunchControlItem,
+        in items: [LaunchControlItem]
+    ) -> Int {
+        var low = 0
+        var high = items.count
+        while low < high {
+            let mid = (low + high) / 2
+            if Self.isOrderedBefore(candidate, items[mid]) {
+                high = mid
+            } else {
+                low = mid + 1
             }
-            if lhs.origin != rhs.origin {
-                return lhs.origin.rawValue < rhs.origin.rawValue
-            }
-            if lhs.scope != rhs.scope {
-                return lhs.scope.rawValue < rhs.scope.rawValue
-            }
-            return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
         }
+        return low
+    }
+
+    private func sortedItems(_ items: [LaunchControlItem]) -> [LaunchControlItem] {
+        items.sorted(by: Self.isOrderedBefore)
+    }
+
+    private static func hasSameSortKey(_ lhs: LaunchControlItem, _ rhs: LaunchControlItem) -> Bool {
+        lhs.isFavorite == rhs.isFavorite
+            && lhs.origin == rhs.origin
+            && lhs.scope == rhs.scope
+            && lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedSame
+    }
+
+    private static func isOrderedBefore(_ lhs: LaunchControlItem, _ rhs: LaunchControlItem) -> Bool {
+        if lhs.isFavorite != rhs.isFavorite {
+            return lhs.isFavorite
+        }
+        if lhs.origin != rhs.origin {
+            return lhs.origin.rawValue < rhs.origin.rawValue
+        }
+        if lhs.scope != rhs.scope {
+            return lhs.scope.rawValue < rhs.scope.rawValue
+        }
+        return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
     }
 
     private func appendScanLog(_ message: String) {

@@ -353,15 +353,17 @@ struct LaunchControlScanner: @unchecked Sendable {
         _ arguments: [String],
         homeDirectory: URL
     ) -> Bool {
-        let commandText = arguments.joined(separator: " ")
-        let homePath = homeDirectory.path
+        let rawCommand = arguments.joined(separator: " ")
+        let rawHome = homeDirectory.path
+        let isASCII = rawCommand.utf8.allSatisfy { $0 < 0x80 }
+            && rawHome.utf8.allSatisfy { $0 < 0x80 }
         let userToolMarkers = [
             "/bin/sh",
             "/bin/zsh",
             "/bin/bash",
             "/opt/homebrew/",
             "/usr/local/",
-            "\(homePath)/",
+            "\(isASCII ? rawHome.lowercased() : rawHome)/",
             " npx ",
             " node ",
             " python",
@@ -369,10 +371,11 @@ struct LaunchControlScanner: @unchecked Sendable {
             " bun ",
             " deno "
         ]
-
-        return userToolMarkers.contains { marker in
-            commandText.localizedCaseInsensitiveContains(marker)
+        if isASCII {
+            let commandText = rawCommand.lowercased()
+            return userToolMarkers.contains { commandText.contains($0) }
         }
+        return userToolMarkers.contains { rawCommand.localizedCaseInsensitiveContains($0) }
     }
 
     private static func describe(
