@@ -57,6 +57,7 @@ final class DisplayResolutionPlugin: MacToolsPlugin, DisplayTopologyRefreshing, 
 
     private enum ActionID {
         static let setResolution = "set-resolution"
+        static let schemaVersion = 1
     }
 
     private enum ActionParameterID {
@@ -66,6 +67,27 @@ final class DisplayResolutionPlugin: MacToolsPlugin, DisplayTopologyRefreshing, 
         static let pixelWidth = "pixel-width"
         static let pixelHeight = "pixel-height"
         static let refreshRate = "refresh-rate"
+        static let expectedCount = 6
+    }
+
+    private struct ValidatedResolutionRequest {
+        let displayIdentifier: String
+        let width: Int
+        let height: Int
+        let pixelWidth: Int
+        let pixelHeight: Int
+        let refreshRate: Double
+    }
+
+    private enum ResolutionValidationError: Error {
+        case unknownAction
+        case invalidParameters
+        case displayUnavailable
+        case modeNotFound
+    }
+
+    private var setResolutionActionKey: ActionKey {
+        ActionKey(providerID: metadata.id, actionID: ActionID.setResolution)
     }
 
     var metadata: PluginMetadata {
@@ -172,7 +194,8 @@ final class DisplayResolutionPlugin: MacToolsPlugin, DisplayTopologyRefreshing, 
     var actionDefinitions: [ActionDefinition] {
         [
             ActionDefinition(
-                key: ActionKey(providerID: metadata.id, actionID: ActionID.setResolution),
+                key: setResolutionActionKey,
+                parameterSchemaVersion: ActionID.schemaVersion,
                 title: metadata.title,
                 description: metadata.defaultDescription,
                 keywords: [metadata.title, metadata.defaultDescription, "resolution", "display"],
@@ -240,9 +263,12 @@ final class DisplayResolutionPlugin: MacToolsPlugin, DisplayTopologyRefreshing, 
     }
 
     func actionAvailability(for reference: ActionReference) -> ActionAvailability {
-        resolutionTarget(for: reference) == nil
-            ? .unavailable(localization.string("error.modeNotFound", defaultValue: "分辨率模式已失效"))
-            : .available
+        switch resolveResolutionTarget(for: reference) {
+        case .success:
+            return .available
+        case let .failure(error):
+            return .unavailable(validationErrorMessage(for: error))
+        }
     }
 
     func refresh() {
@@ -336,27 +362,43 @@ final class DisplayResolutionPlugin: MacToolsPlugin, DisplayTopologyRefreshing, 
     func handleShortcutAction(id: String) {}
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        refreshSnapshot()
-        guard let target = resolutionTarget(for: invocation.reference) else {
-            return ActionExecutionHandle {
-                .failed(message: self.localization.string(
-                    "error.modeNotFound",
-                    defaultValue: "分辨率模式已失效"
-                ))
-            }
-        }
-
-        let result = controller.applyResolution(target.mode, for: target.displayID)
-        switch result {
-        case .success:
-            refreshSnapshot()
-            lastError = nil
-            onStateChange?()
-            return ActionExecutionHandle { .succeeded() }
+        switch validatedResolutionRequest(for: invocation.reference) {
         case let .failure(error):
-            handleApplyFailure(error, displayID: target.displayID, modeId: target.mode.modeId)
-            let message = lastErrorMessage ?? error.localizedDescription(localization: localization)
+            let message = validationErrorMessage(for: error)
             return ActionExecutionHandle { .failed(message: message) }
+        case let .success(request):
+            return ActionExecutionHandle { [weak self] in
+                guard !Task.isCancelled else { return .cancelled }
+                guard let self else {
+                    return .failed(message: PluginKitLocalization.actionUnavailable)
+                }
+
+                self.refreshSnapshot()
+
+                let target: (displayID: CGDirectDisplayID, mode: DisplayResolutionInfo)
+                switch self.resolveTarget(for: request) {
+                case let .success(resolved):
+                    target = resolved
+                case let .failure(error):
+                    self.logger.error(
+                        "action target unavailable before apply reason=\(String(describing: error), privacy: .public)"
+                    )
+                    self.onStateChange?()
+                    return .failed(message: self.validationErrorMessage(for: error))
+                }
+
+                switch self.controller.applyResolution(target.mode, for: target.displayID) {
+                case .success:
+                    self.refreshSnapshot()
+                    self.lastError = nil
+                    self.onStateChange?()
+                    return .succeeded()
+                case let .failure(error):
+                    self.handleApplyFailure(error, displayID: target.displayID, modeId: target.mode.modeId)
+                    let message = self.lastErrorMessage ?? error.localizedDescription(localization: self.localization)
+                    return .failed(message: message)
+                }
+            }
         }
     }
 
@@ -515,44 +557,103 @@ final class DisplayResolutionPlugin: MacToolsPlugin, DisplayTopologyRefreshing, 
         display: DisplayInfo,
         mode: DisplayResolutionInfo
     ) -> ActionReference? {
-        guard let identifier = displayIdentifier(display) else { return nil }
-        return ActionReference(
-            key: ActionKey(providerID: metadata.id, actionID: ActionID.setResolution),
-            parameters: try! ActionParameterSet([
-                ActionParameterID.display: .string(identifier),
-                ActionParameterID.width: .integer(Int64(mode.width)),
-                ActionParameterID.height: .integer(Int64(mode.height)),
-                ActionParameterID.pixelWidth: .integer(Int64(mode.pixelWidth)),
-                ActionParameterID.pixelHeight: .integer(Int64(mode.pixelHeight)),
-                ActionParameterID.refreshRate: .double(mode.refreshRate),
-            ])
-        )
-    }
-
-    private func resolutionTarget(
-        for reference: ActionReference
-    ) -> (displayID: CGDirectDisplayID, mode: DisplayResolutionInfo)? {
-        guard reference.key.actionID == ActionID.setResolution,
-              case let .string(displayIdentifier)? = reference.parameters[ActionParameterID.display],
-              case let .integer(width)? = reference.parameters[ActionParameterID.width],
-              case let .integer(height)? = reference.parameters[ActionParameterID.height],
-              case let .integer(pixelWidth)? = reference.parameters[ActionParameterID.pixelWidth],
-              case let .integer(pixelHeight)? = reference.parameters[ActionParameterID.pixelHeight],
-              case let .double(refreshRate)? = reference.parameters[ActionParameterID.refreshRate],
-              let display = snapshot.displays.first(where: {
-                  self.displayIdentifier($0.display) == displayIdentifier
-              }),
-              let mode = display.allModes.first(where: {
-                  $0.width == Int(width)
-                      && $0.height == Int(height)
-                      && $0.pixelWidth == Int(pixelWidth)
-                      && $0.pixelHeight == Int(pixelHeight)
-                      && abs($0.refreshRate - refreshRate) < 0.01
-              }) else {
+        guard let identifier = displayIdentifier(display),
+              !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              mode.width > 0,
+              mode.height > 0,
+              mode.pixelWidth > 0,
+              mode.pixelHeight > 0,
+              mode.refreshRate >= 0,
+              let parameters = try? ActionParameterSet([
+                  ActionParameterID.display: .string(identifier),
+                  ActionParameterID.width: .integer(Int64(mode.width)),
+                  ActionParameterID.height: .integer(Int64(mode.height)),
+                  ActionParameterID.pixelWidth: .integer(Int64(mode.pixelWidth)),
+                  ActionParameterID.pixelHeight: .integer(Int64(mode.pixelHeight)),
+                  ActionParameterID.refreshRate: .double(mode.refreshRate),
+              ]) else {
             return nil
         }
 
-        return (display.display.id, mode)
+        return ActionReference(
+            key: setResolutionActionKey,
+            schemaVersion: ActionID.schemaVersion,
+            parameters: parameters
+        )
+    }
+
+    private func validatedResolutionRequest(
+        for reference: ActionReference
+    ) -> Result<ValidatedResolutionRequest, ResolutionValidationError> {
+        guard reference.key == setResolutionActionKey else {
+            return .failure(.unknownAction)
+        }
+        guard reference.schemaVersion == ActionID.schemaVersion,
+              reference.parameters.entries.count == ActionParameterID.expectedCount,
+              case let .string(displayIdentifier)? = reference.parameters[ActionParameterID.display],
+              !displayIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              case let .integer(rawWidth)? = reference.parameters[ActionParameterID.width],
+              case let .integer(rawHeight)? = reference.parameters[ActionParameterID.height],
+              case let .integer(rawPixelWidth)? = reference.parameters[ActionParameterID.pixelWidth],
+              case let .integer(rawPixelHeight)? = reference.parameters[ActionParameterID.pixelHeight],
+              case let .double(refreshRate)? = reference.parameters[ActionParameterID.refreshRate],
+              rawWidth > 0,
+              rawHeight > 0,
+              rawPixelWidth > 0,
+              rawPixelHeight > 0,
+              refreshRate >= 0 else {
+            return .failure(.invalidParameters)
+        }
+
+        return .success(ValidatedResolutionRequest(
+            displayIdentifier: displayIdentifier,
+            width: Int(rawWidth),
+            height: Int(rawHeight),
+            pixelWidth: Int(rawPixelWidth),
+            pixelHeight: Int(rawPixelHeight),
+            refreshRate: refreshRate
+        ))
+    }
+
+    private func resolveTarget(
+        for request: ValidatedResolutionRequest
+    ) -> Result<(displayID: CGDirectDisplayID, mode: DisplayResolutionInfo), ResolutionValidationError> {
+        guard let display = snapshot.displays.first(where: {
+            self.displayIdentifier($0.display) == request.displayIdentifier
+        }) else {
+            return .failure(.displayUnavailable)
+        }
+
+        guard let mode = display.allModes.first(where: {
+            $0.width == request.width
+                && $0.height == request.height
+                && $0.pixelWidth == request.pixelWidth
+                && $0.pixelHeight == request.pixelHeight
+                && abs($0.refreshRate - request.refreshRate) < 0.01
+        }) else {
+            return .failure(.modeNotFound)
+        }
+
+        return .success((display.display.id, mode))
+    }
+
+    private func resolveResolutionTarget(
+        for reference: ActionReference
+    ) -> Result<(displayID: CGDirectDisplayID, mode: DisplayResolutionInfo), ResolutionValidationError> {
+        validatedResolutionRequest(for: reference).flatMap(resolveTarget(for:))
+    }
+
+    private func validationErrorMessage(for error: ResolutionValidationError) -> String {
+        switch error {
+        case .unknownAction:
+            return PluginKitLocalization.actionUnavailable
+        case .invalidParameters:
+            return PluginKitLocalization.actionInvalidParameters
+        case .displayUnavailable:
+            return localization.string("error.displayUnavailable", defaultValue: "显示器已断开连接")
+        case .modeNotFound:
+            return localization.string("error.modeNotFound", defaultValue: "分辨率模式已失效")
+        }
     }
 
     nonisolated static func stableDisplayIdentifier(_ display: DisplayInfo) -> String? {
