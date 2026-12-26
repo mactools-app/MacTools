@@ -158,6 +158,44 @@ final class XcodeCleanScannerTests: XCTestCase {
         XCTAssertTrue(messages.contains { $0.text.contains("可清理") })
     }
 
+    func testConcurrentSizingPreservesCandidateOrderAndToleratesSingleItemError() async throws {
+        let paths = (0..<8).map { "/allowed/item-\($0)" }
+        let fileSystem = ConcurrentStubFileSystem(paths: paths, failingIndex: 2)
+        let catalog = XcodeCleanRuleCatalog(rules: [
+            XcodeCleanRule(id: "test.rule", category: .derivedData, pathPatterns: ["/allowed/*"])
+        ])
+        let scanner = XcodeCleanScanner(
+            ruleCatalog: catalog,
+            fileSystem: fileSystem,
+            allowedRoots: ["/allowed"],
+            now: { Date(timeIntervalSince1970: 0) }
+        )
+        let recorder = LogRecorder()
+        let result = try await scanner.scan(categories: [.derivedData]) { message in
+            await recorder.append(message)
+        }
+
+        let expectedSizes: [Int64] = [100, 200, 0, 400, 500, 600, 700, 800]
+        XCTAssertEqual(result.candidates.map(\.path), paths)
+        XCTAssertEqual(result.candidates.map(\.sizeBytes), expectedSizes)
+        let peak = fileSystem.peakConcurrency
+        XCTAssertGreaterThan(peak, 1)
+        XCTAssertLessThanOrEqual(peak, 4)
+
+        let candidateLogs = await recorder.snapshot().filter { $0.text.contains("可清理：") }
+        XCTAssertEqual(candidateLogs.map(\.text), paths.map { "可清理：\($0)" })
+
+        let singleFS = ConcurrentStubFileSystem(paths: ["/allowed/only"], failingIndex: 0)
+        let singleScanner = XcodeCleanScanner(
+            ruleCatalog: catalog,
+            fileSystem: singleFS,
+            allowedRoots: ["/allowed"],
+            now: { Date(timeIntervalSince1970: 0) }
+        )
+        let singleResult = try await singleScanner.scan(categories: [.derivedData])
+        XCTAssertEqual(singleResult.candidates.map(\.sizeBytes), [0])
+    }
+
     // MARK: - Helpers
 
     private func makeTempDirectory() throws -> URL {
@@ -167,6 +205,53 @@ final class XcodeCleanScannerTests: XCTestCase {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
+}
+
+private final class ConcurrentStubFileSystem: XcodeCleanFileSystemProviding, @unchecked Sendable {
+    private let paths: [String]
+    private let failingIndex: Int?
+    private let lock = NSLock()
+    private let enteredTwo = DispatchSemaphore(value: 0)
+    private var released = false
+    private var active = 0
+    private var peak = 0
+
+    init(paths: [String], failingIndex: Int? = nil) {
+        self.paths = paths
+        self.failingIndex = failingIndex
+    }
+
+    var peakConcurrency: Int { lock.withLock { peak } }
+
+    func expandPathPattern(_ pattern: String) throws -> [String] { paths }
+
+    func sizeOfItem(at path: String) throws -> Int64 {
+        let shouldWait = lock.withLock { () -> Bool in
+            active += 1
+            peak = max(peak, active)
+            if active >= 2 && !released {
+                released = true
+                enteredTwo.signal()
+                enteredTwo.signal()
+                return false
+            }
+            return !released
+        }
+        if shouldWait {
+            _ = enteredTwo.wait(timeout: .now() + 0.2)
+        }
+        defer {
+            lock.withLock { active -= 1 }
+        }
+        guard let index = paths.firstIndex(of: path) else { return 0 }
+        if index == failingIndex {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        return Int64((index + 1) * 100)
+    }
+
+    func itemExists(at path: String) -> Bool { paths.contains(path) }
+    func removeItem(at path: String) throws {}
 }
 
 private actor LogRecorder {
