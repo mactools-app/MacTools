@@ -72,6 +72,10 @@ final class InputRemappingButtonCaptureCoordinator: ObservableObject {
     @Published private(set) var preparingShortcutRuleID: UUID?
     @Published private(set) var recordingError: InputRemappingRecordingError?
 
+    var activeRuleID: UUID? {
+        preparingRuleID ?? recordingRuleID ?? preparingShortcutRuleID ?? recordingShortcutRuleID
+    }
+
     private let tap: any InputRemappingEventTapping
     private let scheduleArming: (@escaping @MainActor () -> Void) -> Void
 
@@ -194,8 +198,223 @@ final class InputRemappingButtonCaptureCoordinator: ObservableObject {
 
 }
 
+enum InputRemappingSettingsSearchEntryID {
+    static let addRule = "add-rule"
+    static let rules = "rules"
+}
+
 @MainActor
-final class InputRemappingPlugin: MacToolsPlugin, AccessibilityPermissionRefreshing, PluginSettingsPresenting, PluginRuntimeLocalizationRefreshing, TrackpadGestureEventConsuming, PluginPhysicalInputClaimReporting {
+final class InputRemappingSettingsSearchFocusController: ObservableObject {
+    @Published private(set) var requestID: UInt = 0
+    private var consumedRequestID: UInt = 0
+
+    func requestFocus() {
+        requestID &+= 1
+    }
+
+    func consumePendingFocusRequest() -> Bool {
+        guard consumedRequestID != requestID else { return false }
+        consumedRequestID = requestID
+        return true
+    }
+
+    func clearPendingFocusRequest() {
+        consumedRequestID = requestID
+    }
+}
+
+enum InputRemappingRuleSearchMatcher {
+    static func inputKindTitle(
+        for trigger: InputRemappingTrigger,
+        localization: PluginLocalization
+    ) -> String {
+        switch trigger {
+        case .keyboard:
+            localization.string("settings.input.kind.keyboard", defaultValue: "Keyboard")
+        case .mouseButton:
+            localization.string("settings.input.kind.mouse", defaultValue: "Mouse")
+        case .trackpadGesture:
+            localization.string("settings.input.kind.trackpad", defaultValue: "Trackpad")
+        case .scroll:
+            localization.string("settings.input.kind.scroll", defaultValue: "Scroll")
+        }
+    }
+
+    static func triggerTitle(
+        for trigger: InputRemappingTrigger,
+        localization: PluginLocalization
+    ) -> String {
+        switch trigger {
+        case let .keyboard(keyCode, modifiers):
+            localization.format(
+                "settings.trigger.keyboard.format",
+                defaultValue: "Key %@%d",
+                modifiers.symbolString,
+                keyCode
+            )
+        case let .mouseButton(number, modifiers, _):
+            localization.format(
+                "settings.trigger.mouse.format",
+                defaultValue: "Mouse button %@%d",
+                modifiers.symbolString,
+                number
+            )
+        case let .scroll(direction, modifiers):
+            localization.format(
+                "settings.trigger.scroll.format",
+                defaultValue: "Scroll %@%@",
+                modifiers.symbolString,
+                scrollTitle(direction, localization: localization)
+            )
+        case let .trackpadGesture(gesture):
+            localization.format(
+                "settings.trigger.trackpad.format",
+                defaultValue: "Trackpad %@",
+                trackpadGestureTitle(gesture, localization: localization)
+            )
+        }
+    }
+
+    static func trackpadGestureTitle(
+        _ gesture: TrackpadGesture,
+        localization: PluginLocalization
+    ) -> String {
+        localization.string(
+            "settings.trackpadGesture.\(gesture.rawValue)",
+            defaultValue: gesture.displayTitle
+        )
+    }
+
+    static func mouseInteractionTitle(
+        _ interaction: InputRemappingMouseInteraction,
+        localization: PluginLocalization
+    ) -> String {
+        switch interaction {
+        case .click:
+            localization.string("settings.mouseInteraction.click", defaultValue: "Click")
+        case .doubleClick:
+            localization.string("settings.mouseInteraction.doubleClick", defaultValue: "Double-click")
+        case .longPress:
+            localization.string("settings.mouseInteraction.longPress", defaultValue: "Long press")
+        }
+    }
+
+    static func scrollTitle(
+        _ direction: InputRemappingScrollDirection,
+        localization: PluginLocalization
+    ) -> String {
+        switch direction {
+        case .up:
+            localization.string("settings.scroll.up", defaultValue: "up")
+        case .down:
+            localization.string("settings.scroll.down", defaultValue: "down")
+        case .left:
+            localization.string("settings.scroll.left", defaultValue: "left")
+        case .right:
+            localization.string("settings.scroll.right", defaultValue: "right")
+        }
+    }
+
+    static func searchableStrings(
+        for rule: InputRemappingRule,
+        localization: PluginLocalization
+    ) -> [String] {
+        var terms: [String] = []
+
+        if rule.isInputConfigured {
+            terms.append(inputKindTitle(for: rule.trigger, localization: localization))
+            terms.append(triggerTitle(for: rule.trigger, localization: localization))
+            switch rule.trigger {
+            case let .mouseButton(_, _, interaction):
+                terms.append(mouseInteractionTitle(interaction, localization: localization))
+            case let .trackpadGesture(gesture):
+                terms.append(trackpadGestureTitle(gesture, localization: localization))
+                terms.append(gesture.displayTitle)
+            case let .scroll(direction, _):
+                terms.append(scrollTitle(direction, localization: localization))
+            case .keyboard:
+                break
+            }
+        } else {
+            terms.append(localization.string("settings.input.record", defaultValue: "Record input"))
+        }
+
+        if rule.isOutputConfigured {
+            terms.append(rule.action.kindTitle(localization: localization))
+            terms.append(rule.action.title(localization: localization))
+            switch rule.action {
+            case let .shortcut(binding):
+                terms.append(
+                    localization.format(
+                        "settings.shortcut.current",
+                        defaultValue: "%@%d",
+                        binding.modifiers.symbolString,
+                        binding.keyCode
+                    )
+                )
+            case let .keyTap(keyTap):
+                terms.append(KeyboardKeyTapFormatter.displayString(for: keyTap))
+            default:
+                break
+            }
+        } else {
+            terms.append(
+                localization.string("settings.action.choose", defaultValue: "Choose an action")
+            )
+        }
+
+        terms.append(localization.string("settings.context.global", defaultValue: "Everywhere"))
+        if rule.isEnabled {
+            terms.append(localization.string("settings.enabled", defaultValue: "Enabled"))
+        }
+
+        var seen = Set<String>()
+        return terms.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    static func matches(
+        rule: InputRemappingRule,
+        query: String,
+        localization: PluginLocalization
+    ) -> Bool {
+        let tokens = query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+        guard !tokens.isEmpty else { return true }
+        let fields = searchableStrings(for: rule, localization: localization)
+        return tokens.allSatisfy { token in
+            fields.contains { $0.localizedCaseInsensitiveContains(token) }
+        }
+    }
+
+    static func filter(
+        rules: [InputRemappingRule],
+        query: String,
+        localization: PluginLocalization
+    ) -> [InputRemappingRule] {
+        rules.filter { matches(rule: $0, query: query, localization: localization) }
+    }
+
+    static func visibleRules(
+        in rules: [InputRemappingRule],
+        query: String,
+        stickyRuleIDs: Set<UUID>,
+        activeCaptureRuleID: UUID?,
+        localization: PluginLocalization
+    ) -> [InputRemappingRule] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return rules }
+        return rules.filter { rule in
+            rule.id == activeCaptureRuleID
+                || stickyRuleIDs.contains(rule.id)
+                || matches(rule: rule, query: trimmed, localization: localization)
+        }
+    }
+}
+
+@MainActor
+final class InputRemappingPlugin: MacToolsPlugin, AccessibilityPermissionRefreshing, PluginSettingsPresenting, PluginSettingsSearchProviding, PluginSettingsSearchFocusing, PluginSettingsSearchFocusMetadataProviding, PluginRuntimeLocalizationRefreshing, TrackpadGestureEventConsuming, PluginPhysicalInputClaimReporting {
     var panelItems: [PluginPanelItem] {
         let state = rowState
         let descriptor = rowDescriptor
@@ -220,10 +439,6 @@ final class InputRemappingPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
         static let inputMonitoring = "input-monitoring"
     }
 
-    private enum SettingsID {
-        static let rules = "rules"
-    }
-
     private(set) var metadata: PluginMetadata
     let rowDescriptor: PluginPanelRowDescriptor
 
@@ -236,6 +451,7 @@ final class InputRemappingPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
 
     private var isRestoringPortablePreferences = false
     let store: InputRemappingStore
+    let settingsSearchFocusController = InputRemappingSettingsSearchFocusController()
 
     private let localization: PluginLocalization
     private let tap: any InputRemappingEventTapping
@@ -331,6 +547,9 @@ final class InputRemappingPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
                 self.tap.stop()
                 self.refreshPermissionState()
             }
+            if self.store.rules.isEmpty {
+                self.settingsSearchFocusController.clearPendingFocusRequest()
+            }
             applyConfiguration()
             onTrackpadGestureClaimsChange?()
         }
@@ -355,6 +574,7 @@ final class InputRemappingPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
 
     func deactivate(reason: PluginDeactivationReason) {
         buttonCapture.cancel()
+        settingsSearchFocusController.clearPendingFocusRequest()
         removeApplicationActivationObserver()
         tap.stop()
         onStateChange?()
@@ -456,13 +676,112 @@ final class InputRemappingPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
 
     var shortcutDefinitions: [PluginShortcutDefinition] { [] }
 
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        var entries = [
+            PluginSettingsSearchEntry(
+                id: InputRemappingSettingsSearchEntryID.addRule,
+                title: localization.string("settings.addRule", defaultValue: "Add Shortcut"),
+                description: localization.string(
+                    "settings.empty",
+                    defaultValue: "Click Add Shortcut above, then record an input and choose its action."
+                ),
+                keywords: [
+                    localization.string("settings.empty.title", defaultValue: "Create your first shortcut"),
+                    localization.string("settings.input.record", defaultValue: "Record input"),
+                    localization.string("settings.input.kind.keyboard", defaultValue: "Keyboard"),
+                    localization.string("settings.input.kind.mouse", defaultValue: "Mouse"),
+                    localization.string("settings.input.kind.trackpad", defaultValue: "Trackpad"),
+                    localization.string("settings.input.kind.scroll", defaultValue: "Scroll"),
+                    localization.string("settings.trackpadGesture", defaultValue: "Trackpad Gesture"),
+                    localization.string("action.shortcut", defaultValue: "Shortcut"),
+                    localization.string("action.singleKey", defaultValue: "Single Key"),
+                ],
+                systemImage: "plus.circle"
+            )
+        ]
+
+        if !store.rules.isEmpty {
+            var keywords = [
+                localization.string("settings.column.input", defaultValue: "Input"),
+                localization.string("settings.column.output", defaultValue: "Output"),
+                localization.string("settings.column.context", defaultValue: "Context"),
+                localization.string("settings.action", defaultValue: "Action"),
+                localization.string("settings.enabled", defaultValue: "Enabled"),
+                localization.string("settings.deleteMapping", defaultValue: "Delete shortcut"),
+                localization.string("settings.mouseInteraction", defaultValue: "Mouse interaction"),
+                localization.string("settings.mouseInteraction.click", defaultValue: "Click"),
+                localization.string("settings.mouseInteraction.doubleClick", defaultValue: "Double-click"),
+                localization.string("settings.mouseInteraction.longPress", defaultValue: "Long Press"),
+                localization.string("settings.trackpadGesture", defaultValue: "Trackpad Gesture"),
+                localization.string("settings.shortcut.record", defaultValue: "Record shortcut"),
+                localization.string("action.shortcut", defaultValue: "Shortcut"),
+                localization.string("action.singleKey", defaultValue: "Single Key"),
+                localization.string("action.mouseBack", defaultValue: "Mouse Back"),
+                localization.string("action.mouseForward", defaultValue: "Mouse Forward"),
+                localization.string("action.mouseMiddle", defaultValue: "Middle Click"),
+                localization.string("action.missionControl", defaultValue: "Mission Control"),
+                localization.string("action.spaceLeft", defaultValue: "Space Left"),
+                localization.string("action.spaceRight", defaultValue: "Space Right"),
+                localization.string("action.mediaPlayPause", defaultValue: "Play/Pause"),
+                localization.string("action.volumeDown", defaultValue: "Volume Down"),
+                localization.string("action.volumeUp", defaultValue: "Volume Up"),
+            ]
+            var seen = Set(keywords)
+            for rule in store.rules {
+                for term in InputRemappingRuleSearchMatcher.searchableStrings(
+                    for: rule,
+                    localization: localization
+                ) where seen.insert(term).inserted {
+                    keywords.append(term)
+                }
+            }
+
+            entries.append(
+                PluginSettingsSearchEntry(
+                    id: InputRemappingSettingsSearchEntryID.rules,
+                    title: localization.string(
+                        "settings.rules.title",
+                        defaultValue: "Custom Shortcuts: Keyboard, Trackpad, Mouse"
+                    ),
+                    description: localization.string(
+                        "settings.rules.subtitle",
+                        defaultValue: "Map inputs to actions"
+                    ),
+                    keywords: keywords,
+                    systemImage: metadata.iconName
+                )
+            )
+        }
+
+        return entries
+    }
+
+    var isSettingsSearchAvailable: Bool {
+        !store.rules.isEmpty
+    }
+
+    var settingsSearchFocusTarget: PluginSettingsSearchTarget? {
+        guard isSettingsSearchAvailable else { return nil }
+        return PluginSettingsSearchTarget(
+            pluginID: metadata.id,
+            entryID: InputRemappingSettingsSearchEntryID.rules
+        )
+    }
+
+    func focusSettingsSearch() {
+        guard isSettingsSearchAvailable else { return }
+        settingsSearchFocusController.requestFocus()
+    }
+
     var settingsPage: PluginSettingsPage? {
         .workspace(description: metadata.defaultDescription, scrolling: .host) { [weak self] _ in
             if let self {
                 InputRemappingSettingsView(
+                    pluginID: self.metadata.id,
                     store: self.store,
                     localization: self.localization,
                     buttonCapture: self.buttonCapture,
+                    searchFocusController: self.settingsSearchFocusController,
                     recordingPermissionGuidance: { self.recordingPermissionGuidance() },
                     requestRecordingPermission: { self.requestRecordingPermission($0) },
                     requestTrackpadGestureOwnership: self.requestTrackpadGestureOwnership,
@@ -473,6 +792,7 @@ final class InputRemappingPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
         .onVisibilityChange { [weak self] visible in
             guard !visible else { return }
             self?.buttonCapture.cancel()
+            self?.settingsSearchFocusController.clearPendingFocusRequest()
         }
     }
 
@@ -640,19 +960,38 @@ final class InputRemappingPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
 
 private struct InputRemappingSettingsView: View {
 
+    let pluginID: String
     @ObservedObject var store: InputRemappingStore
     let localization: PluginLocalization
     @ObservedObject var buttonCapture: InputRemappingButtonCaptureCoordinator
+    @ObservedObject var searchFocusController: InputRemappingSettingsSearchFocusController
     let recordingPermissionGuidance: () -> InputRemappingRecordingPermissionGuidance?
     let requestRecordingPermission: (InputRemappingRecordingPermissionIssue) -> Void
     let requestTrackpadGestureOwnership: ((TrackpadGesture) -> Void)?
     let isTrackpadGestureOwned: (TrackpadGesture) -> Bool
+
+    @State private var searchQuery = ""
+    @State private var stickyVisibleRuleIDs: Set<UUID> = []
+    @State private var focusTask: Task<Void, Never>?
+    @FocusState private var isSearchFocused: Bool
+
+    private var filteredRules: [InputRemappingRule] {
+        InputRemappingRuleSearchMatcher.visibleRules(
+            in: store.rules,
+            query: searchQuery,
+            stickyRuleIDs: stickyVisibleRuleIDs,
+            activeCaptureRuleID: buttonCapture.activeRuleID,
+            localization: localization
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.section) {
             HStack {
                 Spacer()
                 Button {
+                    searchQuery = ""
+                    stickyVisibleRuleIDs = []
                     store.addRule()
                 } label: {
                     Label(
@@ -663,6 +1002,11 @@ private struct InputRemappingSettingsView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
+            .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
+            .pluginSettingsSearchAnchor(
+                pluginID: pluginID,
+                entryID: InputRemappingSettingsSearchEntryID.addRule
+            )
 
             if store.rules.isEmpty {
                 VStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
@@ -686,23 +1030,138 @@ private struct InputRemappingSettingsView: View {
                 .frame(maxWidth: .infinity, minHeight: 260)
                 .padding(.vertical, PluginSettingsTheme.Spacing.pagePadding)
             } else {
-                ForEach(store.rules) { rule in
-                    InputRemappingRuleEditor(
-                        rule: rule,
-                        store: store,
-                        localization: localization,
-                        buttonCapture: buttonCapture,
-                        recordingPermissionGuidance: recordingPermissionGuidance,
-                        requestRecordingPermission: requestRecordingPermission,
-                        requestTrackpadGestureOwnership: requestTrackpadGestureOwnership,
-                        isTrackpadGestureOwned: isTrackpadGestureOwned
-                    )
+                VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.section) {
+                    ruleSearchField
+                        .pluginSettingsSearchAnchor(
+                            pluginID: pluginID,
+                            entryID: InputRemappingSettingsSearchEntryID.rules
+                        )
+
+                    if filteredRules.isEmpty {
+                        ContentUnavailableView.search(text: searchQuery)
+                            .frame(maxWidth: .infinity, minHeight: 180)
+                            .pluginSettingsCardBackground(.standard)
+                            .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
+                    } else {
+                        ForEach(filteredRules) { rule in
+                            InputRemappingRuleEditor(
+                                rule: rule,
+                                store: store,
+                                localization: localization,
+                                buttonCapture: buttonCapture,
+                                recordingPermissionGuidance: recordingPermissionGuidance,
+                                requestRecordingPermission: requestRecordingPermission,
+                                requestTrackpadGestureOwnership: requestTrackpadGestureOwnership,
+                                isTrackpadGestureOwned: isTrackpadGestureOwned
+                            )
+                        }
+                        .id(store.portableRestoreRevision)
+                    }
                 }
-                .id(store.portableRestoreRevision)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, PluginSettingsTheme.Spacing.rowVertical)
+        .onAppear {
+            focusSearchIfRequested()
+        }
+        .onDisappear {
+            focusTask?.cancel()
+            focusTask = nil
+        }
+        .onChange(of: searchFocusController.requestID) {
+            focusSearchIfRequested()
+        }
+        .onChange(of: searchQuery) { _, newQuery in
+            stickyVisibleRuleIDs = matchedRuleIDs(for: newQuery)
+        }
+        .onChange(of: store.portableRestoreRevision) {
+            stickyVisibleRuleIDs = matchedRuleIDs(for: searchQuery)
+        }
+        .onChange(of: store.rules) { _, newRules in
+            let validIDs = Set(newRules.map(\.id))
+            stickyVisibleRuleIDs.formIntersection(validIDs)
+            guard newRules.isEmpty else { return }
+            searchQuery = ""
+            stickyVisibleRuleIDs = []
+            isSearchFocused = false
+            focusTask?.cancel()
+            focusTask = nil
+        }
+    }
+
+    private func matchedRuleIDs(for query: String) -> Set<UUID> {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        return Set(
+            InputRemappingRuleSearchMatcher.filter(
+                rules: store.rules,
+                query: trimmed,
+                localization: localization
+            ).map(\.id)
+        )
+    }
+
+    private var ruleSearchField: some View {
+        HStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField(
+                localization.string(
+                    "settings.search.placeholder",
+                    defaultValue: "Search shortcuts"
+                ),
+                text: $searchQuery
+            )
+            .textFieldStyle(.plain)
+            .focused($isSearchFocused)
+            .accessibilityIdentifier("mactools.input-remapping.rule-search")
+
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                    isSearchFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(localization.string(
+                    "settings.search.clear",
+                    defaultValue: "Clear Search"
+                ))
+                .accessibilityLabel(Text(localization.string(
+                    "settings.search.clear",
+                    defaultValue: "Clear Search"
+                )))
+            }
+        }
+        .pluginSettingsListRowPadding(interactive: true)
+        .background(
+            PluginSettingsTheme.Palette.fieldBackground,
+            in: RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.control, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.control, style: .continuous)
+                .strokeBorder(
+                    PluginSettingsTheme.Palette.separator,
+                    lineWidth: PluginSettingsTheme.Stroke.hairline
+                )
+                .allowsHitTesting(false)
+        }
+        .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
+    }
+
+    private func focusSearchIfRequested() {
+        guard searchFocusController.consumePendingFocusRequest() else {
+            return
+        }
+        focusTask?.cancel()
+        focusTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, !store.rules.isEmpty else { return }
+            isSearchFocused = true
+        }
     }
 }
 
@@ -1399,40 +1858,15 @@ private struct InputRemappingRuleEditor: View {
     }
 
     private var triggerTitle: String {
-        switch draft.trigger {
-        case let .keyboard(keyCode, modifiers):
-            return localization.format("settings.trigger.keyboard.format", defaultValue: "Key %@%d", modifiers.symbolString, keyCode)
-        case let .mouseButton(number, modifiers, _):
-            return localization.format("settings.trigger.mouse.format", defaultValue: "Mouse button %@%d", modifiers.symbolString, number)
-        case let .scroll(direction, modifiers):
-            return localization.format("settings.trigger.scroll.format", defaultValue: "Scroll %@%@", modifiers.symbolString, scrollTitle(direction))
-        case let .trackpadGesture(gesture):
-            return localization.format("settings.trigger.trackpad.format", defaultValue: "Trackpad %@", trackpadGestureTitle(gesture))
-        }
+        InputRemappingRuleSearchMatcher.triggerTitle(for: draft.trigger, localization: localization)
     }
 
     private func trackpadGestureTitle(_ gesture: TrackpadGesture) -> String {
-        localization.string(
-            "settings.trackpadGesture.\(gesture.rawValue)",
-            defaultValue: gesture.displayTitle
-        )
+        InputRemappingRuleSearchMatcher.trackpadGestureTitle(gesture, localization: localization)
     }
 
     private func mouseInteractionTitle(_ interaction: InputRemappingMouseInteraction) -> String {
-        switch interaction {
-        case .click: localization.string("settings.mouseInteraction.click", defaultValue: "Click")
-        case .doubleClick: localization.string("settings.mouseInteraction.doubleClick", defaultValue: "Double-click")
-        case .longPress: localization.string("settings.mouseInteraction.longPress", defaultValue: "Long press")
-        }
-    }
-
-    private func scrollTitle(_ direction: InputRemappingScrollDirection) -> String {
-        switch direction {
-        case .up: localization.string("settings.scroll.up", defaultValue: "up")
-        case .down: localization.string("settings.scroll.down", defaultValue: "down")
-        case .left: localization.string("settings.scroll.left", defaultValue: "left")
-        case .right: localization.string("settings.scroll.right", defaultValue: "right")
-        }
+        InputRemappingRuleSearchMatcher.mouseInteractionTitle(interaction, localization: localization)
     }
 
     private func deleteRule() {

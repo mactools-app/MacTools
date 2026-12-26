@@ -615,4 +615,257 @@ final class InputRemappingModelsTests: XCTestCase {
         XCTAssertNil(coordinator.recordingError)
     }
 
+    @MainActor
+    func testSettingsSearchEntriesAndFocusMetadataGateConditionalRulesSectionOnRulePresence() throws {
+        let storage = InputRemappingMemoryStorage()
+        let plugin = InputRemappingPlugin(
+            context: PluginRuntimeContext(pluginID: "input-remapping", storage: storage),
+            tap: InputRemappingTapSpy(),
+            accessibilityTrusted: { true },
+            inputMonitoringStatus: { .granted },
+            openURL: { _ in }
+        )
+
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.map(\.id),
+            [InputRemappingSettingsSearchEntryID.addRule]
+        )
+        XCTAssertFalse(plugin.isSettingsSearchAvailable)
+        XCTAssertNil(plugin.settingsSearchFocusTarget)
+
+        plugin.focusSettingsSearch()
+        XCTAssertEqual(plugin.settingsSearchFocusController.requestID, 0)
+        XCTAssertFalse(plugin.settingsSearchFocusController.consumePendingFocusRequest())
+
+        plugin.store.addRule()
+        var rule = try XCTUnwrap(plugin.store.rules.first)
+        rule.replaceTrigger(.mouseButton(number: 4, modifiers: [.command], interaction: .doubleClick))
+        rule.action = .volumeUp
+        rule.isInputConfigured = true
+        rule.isOutputConfigured = true
+        rule.isEnabled = true
+        plugin.store.replace(rule)
+
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.map(\.id),
+            [
+                InputRemappingSettingsSearchEntryID.addRule,
+                InputRemappingSettingsSearchEntryID.rules,
+            ]
+        )
+        let rulesEntry = try XCTUnwrap(
+            plugin.settingsSearchEntries.first { $0.id == InputRemappingSettingsSearchEntryID.rules }
+        )
+        XCTAssertEqual(rulesEntry.keywords.count, Set(rulesEntry.keywords).count)
+        XCTAssertTrue(plugin.isSettingsSearchAvailable)
+        XCTAssertEqual(
+            plugin.settingsSearchFocusTarget,
+            PluginSettingsSearchTarget(
+                pluginID: plugin.metadata.id,
+                entryID: InputRemappingSettingsSearchEntryID.rules
+            )
+        )
+
+        plugin.focusSettingsSearch()
+        XCTAssertEqual(plugin.settingsSearchFocusController.requestID, 1)
+        XCTAssertTrue(plugin.settingsSearchFocusController.consumePendingFocusRequest())
+        XCTAssertFalse(plugin.settingsSearchFocusController.consumePendingFocusRequest())
+
+        plugin.focusSettingsSearch()
+        plugin.store.delete(rule)
+        XCTAssertEqual(
+            plugin.settingsSearchEntries.map(\.id),
+            [InputRemappingSettingsSearchEntryID.addRule]
+        )
+        XCTAssertFalse(plugin.isSettingsSearchAvailable)
+        XCTAssertNil(plugin.settingsSearchFocusTarget)
+        XCTAssertFalse(plugin.settingsSearchFocusController.consumePendingFocusRequest())
+    }
+
+    @MainActor
+    func testSettingsSearchHostIntegrationTracksConditionalRulesTarget() throws {
+        let storage = InputRemappingMemoryStorage()
+        let plugin = InputRemappingPlugin(
+            context: PluginRuntimeContext(pluginID: "input-remapping", storage: storage),
+            tap: InputRemappingTapSpy(),
+            accessibilityTrusted: { true },
+            inputMonitoringStatus: { .granted },
+            openURL: { _ in }
+        )
+        let suite = "InputRemappingSettingsSearchHostTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = PluginHost(
+            plugins: [plugin],
+            shortcutStore: .init(userDefaults: defaults),
+            pluginOrderingStore: .init(userDefaults: defaults),
+            preferencesBackupStore: PreferencesBackupStore(userDefaults: defaults),
+            globalShortcutManager: .init(registrar: FakeCarbonHotKeyRegistrar()),
+            loadDynamicPluginsOnInit: false
+        )
+        defer { host.deactivateAllPlugins() }
+
+        let addRuleTarget = PluginSettingsSearchTarget(
+            pluginID: plugin.metadata.id,
+            entryID: InputRemappingSettingsSearchEntryID.addRule
+        )
+        let rulesTarget = PluginSettingsSearchTarget(
+            pluginID: plugin.metadata.id,
+            entryID: InputRemappingSettingsSearchEntryID.rules
+        )
+
+        XCTAssertTrue(host.hasPluginSettingsSearchTarget(addRuleTarget))
+        XCTAssertFalse(host.hasPluginSettingsSearchTarget(rulesTarget))
+        XCTAssertFalse(host.hasPluginSettingsSearchField(pluginID: plugin.metadata.id))
+        XCTAssertNil(host.pluginSettingsSearchFocusTarget(pluginID: plugin.metadata.id))
+        XCTAssertFalse(host.focusPluginSettingsSearch(pluginID: plugin.metadata.id))
+
+        plugin.store.addRule()
+        let rule = try XCTUnwrap(plugin.store.rules.first)
+
+        XCTAssertTrue(host.hasPluginSettingsSearchTarget(addRuleTarget))
+        XCTAssertTrue(host.hasPluginSettingsSearchTarget(rulesTarget))
+        XCTAssertTrue(host.hasPluginSettingsSearchField(pluginID: plugin.metadata.id))
+        XCTAssertEqual(host.pluginSettingsSearchFocusTarget(pluginID: plugin.metadata.id), rulesTarget)
+        XCTAssertTrue(host.focusPluginSettingsSearch(pluginID: plugin.metadata.id))
+        XCTAssertTrue(plugin.settingsSearchFocusController.consumePendingFocusRequest())
+
+        plugin.store.delete(rule)
+        XCTAssertFalse(host.hasPluginSettingsSearchTarget(rulesTarget))
+        XCTAssertFalse(host.hasPluginSettingsSearchField(pluginID: plugin.metadata.id))
+    }
+
+    func testRuleSearchMatcherFiltersAcrossTriggerActionAndDraftStates() {
+        let localization = PluginLocalization(bundle: Bundle(for: InputRemappingPluginFactory.self))
+        let mouseVolumeRule = InputRemappingRule(
+            trigger: .mouseButton(number: 4, modifiers: [.command], interaction: .doubleClick),
+            action: .volumeUp
+        )
+        let trackpadBackRule = InputRemappingRule(
+            trigger: .trackpadGesture(.threeFingerTap),
+            action: .mouseBack
+        )
+        let scrollShortcutRule = InputRemappingRule(
+            trigger: .scroll(direction: .up, modifiers: [.option]),
+            action: .shortcut(ShortcutBinding(keyCode: 12, modifiers: [.command]))
+        )
+        let draftRule = InputRemappingRule.newDraft()
+        let rules = [mouseVolumeRule, trackpadBackRule, scrollShortcutRule, draftRule]
+
+        let mouseKind = InputRemappingRuleSearchMatcher.inputKindTitle(
+            for: mouseVolumeRule.trigger,
+            localization: localization
+        )
+        let volumeTitle = InputRemappingRule.Action.volumeUp.title(localization: localization)
+        let trackpadTitle = InputRemappingRuleSearchMatcher.trackpadGestureTitle(
+            .threeFingerTap,
+            localization: localization
+        )
+        let scrollKind = InputRemappingRuleSearchMatcher.inputKindTitle(
+            for: scrollShortcutRule.trigger,
+            localization: localization
+        )
+        let recordPrompt = localization.string("settings.input.record", defaultValue: "Record input")
+
+        XCTAssertEqual(
+            InputRemappingRuleSearchMatcher.filter(
+                rules: rules,
+                query: "   ",
+                localization: localization
+            ).map(\.id),
+            rules.map(\.id)
+        )
+        XCTAssertEqual(
+            InputRemappingRuleSearchMatcher.filter(
+                rules: rules,
+                query: volumeTitle,
+                localization: localization
+            ).map(\.id),
+            [mouseVolumeRule.id]
+        )
+        XCTAssertEqual(
+            InputRemappingRuleSearchMatcher.filter(
+                rules: rules,
+                query: "\(mouseKind) \(volumeTitle)",
+                localization: localization
+            ).map(\.id),
+            [mouseVolumeRule.id]
+        )
+        XCTAssertEqual(
+            InputRemappingRuleSearchMatcher.filter(
+                rules: rules,
+                query: trackpadTitle,
+                localization: localization
+            ).map(\.id),
+            [trackpadBackRule.id]
+        )
+        XCTAssertEqual(
+            InputRemappingRuleSearchMatcher.filter(
+                rules: rules,
+                query: "\(scrollKind) ⌘12",
+                localization: localization
+            ).map(\.id),
+            [scrollShortcutRule.id]
+        )
+        XCTAssertFalse(
+            InputRemappingRuleSearchMatcher.matches(
+                rule: draftRule,
+                query: mouseKind,
+                localization: localization
+            )
+        )
+        XCTAssertTrue(
+            InputRemappingRuleSearchMatcher.matches(
+                rule: draftRule,
+                query: recordPrompt,
+                localization: localization
+            )
+        )
+        XCTAssertTrue(
+            InputRemappingRuleSearchMatcher.filter(
+                rules: rules,
+                query: "nonexistent-term-xyz",
+                localization: localization
+            ).isEmpty
+        )
+    }
+
+    func testVisibleRulesRetainStickyEditedRulesAndActiveCaptureRules() {
+        let localization = PluginLocalization(bundle: Bundle(for: InputRemappingPluginFactory.self))
+        let editedRule = InputRemappingRule(
+            isEnabled: false,
+            trigger: .mouseButton(number: 4, modifiers: [.command], interaction: .click),
+            action: .shortcut(ShortcutBinding(keyCode: 12, modifiers: [.command])),
+            isInputConfigured: true,
+            outputConfigurationState: .needsSelection
+        )
+        let capturingRule = InputRemappingRule(
+            trigger: .trackpadGesture(.threeFingerTap),
+            action: .mouseBack
+        )
+        let unrelatedRule = InputRemappingRule(
+            trigger: .scroll(direction: .up, modifiers: [.option]),
+            action: .volumeUp
+        )
+        let rules = [editedRule, capturingRule, unrelatedRule]
+
+        let visible = InputRemappingRuleSearchMatcher.visibleRules(
+            in: rules,
+            query: "nonexistent-term-xyz",
+            stickyRuleIDs: [editedRule.id],
+            activeCaptureRuleID: capturingRule.id,
+            localization: localization
+        )
+        XCTAssertEqual(visible.map(\.id), [editedRule.id, capturingRule.id])
+
+        let afterCaptureAndQueryReset = InputRemappingRuleSearchMatcher.visibleRules(
+            in: rules,
+            query: "nonexistent-term-xyz",
+            stickyRuleIDs: [],
+            activeCaptureRuleID: nil,
+            localization: localization
+        )
+        XCTAssertTrue(afterCaptureAndQueryReset.isEmpty)
+    }
+
 }
