@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import XCTest
 @testable import MacTools
 @testable import DiskCleanPlugin
@@ -212,6 +213,42 @@ final class DiskCleanPurgeScannerTests: XCTestCase {
         XCTAssertFalse(candidate.isSelectedByDefault)
     }
 
+    func testInspectsDistinctRepositoriesConcurrentlyWhilePreservingCandidateOrder() async throws {
+        for index in 0..<6 {
+            let repoName = "root/repo-\(index)"
+            try temporaryDirectory.makeDirectory("\(repoName)/.git")
+            try temporaryDirectory.makeFile("\(repoName)/package.json", bytes: 10)
+            try temporaryDirectory.makeDirectory("\(repoName)/node_modules")
+            try temporaryDirectory.makeFile("\(repoName)/sub/package.json", bytes: 10)
+            try temporaryDirectory.makeDirectory("\(repoName)/sub/node_modules")
+        }
+
+        let runner = ConcurrentGitSubprocessRunner(
+            dirtyRepositories: [path("root/repo-1"), path("root/repo-4")]
+        )
+        let scanner = DiskCleanPurgeScanner(
+            discovery: discovery,
+            inspector: DiskCleanGitStatusInspector(runner: runner),
+            maxConcurrentInspections: 4
+        )
+
+        let result = await scanner.scan(roots: [path("root")])
+        let expectedPaths = (0..<6).flatMap { index in
+            [path("root/repo-\(index)/node_modules"), path("root/repo-\(index)/sub/node_modules")]
+        }
+
+        XCTAssertEqual(result.candidates.map(\.path), expectedPaths)
+        XCTAssertGreaterThan(runner.peakConcurrency, 1)
+        XCTAssertLessThanOrEqual(runner.peakConcurrency, 4)
+        XCTAssertEqual(runner.statusInvocationCountByRepo.count, 6)
+        XCTAssertTrue(runner.statusInvocationCountByRepo.values.allSatisfy { $0 == 1 })
+        for candidate in result.candidates {
+            let isExpectedDirty = candidate.item.repositoryPath == path("root/repo-1")
+                || candidate.item.repositoryPath == path("root/repo-4")
+            XCTAssertEqual(candidate.gitState.isDirty, isExpectedDirty)
+        }
+    }
+
     /// A repo often has dozens of `node_modules`; inspecting each multiplies the 2s timeout.
 
     // MARK: - Scanner aggregation
@@ -421,5 +458,48 @@ final class ScriptedDiskCleanSubprocessRunner: DiskCleanSubprocessRunning, @unch
         XCTAssertEqual(executablePath, DiskCleanGitStatusInspector.executablePath)
         XCTAssertEqual(timeout, .seconds(2))
         return try (arguments.contains("status") ? statusResult : logResult).get()
+    }
+}
+
+private final class ConcurrentGitSubprocessRunner: DiskCleanSubprocessRunning, @unchecked Sendable {
+    private struct State: Sendable {
+        var active = 0
+        var peak = 0
+        var statusCounts: [String: Int] = [:]
+    }
+
+    private let dirtyRepositories: Set<String>
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(dirtyRepositories: Set<String>) {
+        self.dirtyRepositories = dirtyRepositories
+    }
+
+    var peakConcurrency: Int { state.withLock(\.peak) }
+    var statusInvocationCountByRepo: [String: Int] { state.withLock(\.statusCounts) }
+
+    func run(
+        executablePath: String,
+        arguments: [String],
+        timeout: Duration
+    ) async throws -> DiskCleanSubprocessResult {
+        let repoPath = arguments.count > 1 ? arguments[1] : ""
+        let isStatus = arguments.contains("status")
+        state.withLock { state in
+            state.active += 1
+            state.peak = max(state.peak, state.active)
+            if isStatus {
+                state.statusCounts[repoPath, default: 0] += 1
+            }
+        }
+        defer {
+            state.withLock { $0.active -= 1 }
+        }
+
+        try? await Task.sleep(for: .milliseconds(40))
+        if isStatus && dirtyRepositories.contains(repoPath) {
+            return DiskCleanSubprocessResult(exitCode: 0, standardOutput: Data(" M file.txt\n".utf8))
+        }
+        return DiskCleanSubprocessResult(exitCode: 0, standardOutput: Data())
     }
 }

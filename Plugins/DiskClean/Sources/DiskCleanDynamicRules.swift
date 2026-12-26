@@ -62,7 +62,7 @@ struct LocalDiskCleanSubprocessRunner: DiskCleanSubprocessRunning {
     ) {
         self.onOutputDrained = onOutputDrained
         self.waitForLeaderExitWithoutReaping = waitForLeaderExitWithoutReaping
-            ?? Self.waitForLeaderExitWithoutReaping(processID:)
+            ?? { Self.waitForLeaderExitWithoutReaping(processID: $0) }
     }
 
     func run(
@@ -213,6 +213,12 @@ struct LocalDiskCleanSubprocessRunner: DiskCleanSubprocessRunning {
     private static func spawn(executablePath: String, arguments: [String]) throws -> LaunchResult {
         var outputPipe: [Int32] = [-1, -1]
         guard pipe(&outputPipe) == 0 else { throw POSIXError(.EIO) }
+        guard fcntl(outputPipe[0], F_SETFD, FD_CLOEXEC) == 0,
+              fcntl(outputPipe[1], F_SETFD, FD_CLOEXEC) == 0 else {
+            close(outputPipe[0])
+            close(outputPipe[1])
+            throw POSIXError(.EIO)
+        }
 
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
@@ -232,7 +238,7 @@ struct LocalDiskCleanSubprocessRunner: DiskCleanSubprocessRunning {
               posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
               posix_spawn_file_actions_addclose(&actions, outputPipe[0]) == 0,
               posix_spawn_file_actions_addclose(&actions, outputPipe[1]) == 0,
-              posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP)) == 0,
+              posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
               posix_spawnattr_setpgroup(&attributes, 0) == 0 else {
             close(outputPipe[0])
             close(outputPipe[1])
@@ -350,17 +356,20 @@ final class DiskCleanSubprocessLifecycle: @unchecked Sendable {
 final class DiskCleanProcessGroupBox: @unchecked Sendable {
     typealias SignalGroup = @Sendable (_ processID: pid_t, _ signal: Int32) -> Void
     typealias WaitForGrace = @Sendable () async -> Void
+    typealias RemainingDescendants = @Sendable (_ processID: pid_t) -> [pid_t]?
 
     private struct State: Sendable {
         var escalationTask: Task<Void, Never>?
         var ownsGroupSignals = true
         var ownershipReleased = false
+        var cleanupCompleted = false
     }
 
     private let processID: pid_t
     private let lifecycle: DiskCleanSubprocessLifecycle
     private let signalGroup: SignalGroup
     private let waitForGrace: WaitForGrace
+    private let remainingDescendants: RemainingDescendants
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(
@@ -371,26 +380,101 @@ final class DiskCleanProcessGroupBox: @unchecked Sendable {
         },
         waitForGrace: @escaping WaitForGrace = {
             try? await Task.sleep(for: .milliseconds(250))
+        },
+        remainingDescendants: @escaping RemainingDescendants = {
+            DiskCleanProcessGroupBox.liveRemainingDescendants(processGroupID: $0)
         }
     ) {
         self.processID = processID
         self.lifecycle = lifecycle
         self.signalGroup = signalGroup
         self.waitForGrace = waitForGrace
+        self.remainingDescendants = remainingDescendants
+    }
+
+    static func liveRemainingDescendants(processGroupID: pid_t) -> [pid_t]? {
+        errno = 0
+        let estimatedCount = proc_listpgrppids(processGroupID, nil, 0)
+        guard estimatedCount >= 0 else { return nil }
+        guard estimatedCount > 0 else {
+            return errno == 0 ? [] : nil
+        }
+
+        var capacity = Int(estimatedCount) + 8
+        for _ in 0..<4 {
+            var processIDs = [pid_t](repeating: 0, count: capacity)
+            errno = 0
+            let actualCount = processIDs.withUnsafeMutableBytes { buffer in
+                proc_listpgrppids(processGroupID, buffer.baseAddress, Int32(buffer.count))
+            }
+            guard actualCount >= 0 else { return nil }
+            guard actualCount > 0 || errno == 0 else { return nil }
+
+            let count = Int(actualCount)
+            guard count < capacity else {
+                capacity = max(capacity * 2, count + 8)
+                continue
+            }
+            return processIDs.prefix(count).filter { $0 > 0 && $0 != processGroupID }
+        }
+        return nil
     }
 
     func requestTimeout() {
         guard lifecycle.claimTimeout() else { return }
-        _ = escalationTask()
+        _ = startEscalationIfOwned()
     }
 
     func requestCancellation() {
         guard lifecycle.claimCancellation() else { return }
-        _ = escalationTask()
+        _ = startEscalationIfOwned()
     }
 
     func finishAndTerminateRemainingDescendants() async {
-        await escalationTask().value
+        enum InitialDecision {
+            case awaitTask(Task<Void, Never>)
+            case done
+            case inspectGroup
+        }
+
+        let initialDecision: InitialDecision = state.withLock { state in
+            if let escalationTask = state.escalationTask {
+                return .awaitTask(escalationTask)
+            }
+            if !state.ownsGroupSignals || state.ownershipReleased || state.cleanupCompleted {
+                state.ownsGroupSignals = false
+                state.cleanupCompleted = true
+                return .done
+            }
+            return .inspectGroup
+        }
+
+        switch initialDecision {
+        case let .awaitTask(task):
+            await task.value
+            return
+        case .done:
+            return
+        case .inspectGroup:
+            break
+        }
+
+        let descendants = remainingDescendants(processID)
+        let taskToAwait: Task<Void, Never>? = state.withLock { state in
+            if let escalationTask = state.escalationTask {
+                return escalationTask
+            }
+            if !state.ownsGroupSignals || state.ownershipReleased || state.cleanupCompleted || descendants?.isEmpty == true {
+                state.ownsGroupSignals = false
+                state.cleanupCompleted = true
+                return nil
+            }
+            return makeEscalationTaskLocked(&state)
+        }
+
+        if let taskToAwait {
+            await taskToAwait.value
+        }
     }
 
     func revokeGroupSignalOwnership() {
@@ -401,27 +485,33 @@ final class DiskCleanProcessGroupBox: @unchecked Sendable {
 
     func releaseOwnership() {
         state.withLock { state in
-            precondition(state.escalationTask != nil)
+            precondition(state.escalationTask != nil || state.cleanupCompleted)
             state.ownsGroupSignals = false
             state.ownershipReleased = true
         }
     }
 
-    private func escalationTask() -> Task<Void, Never> {
+    private func startEscalationIfOwned() -> Task<Void, Never>? {
         state.withLock { state in
             if let escalationTask = state.escalationTask {
                 return escalationTask
             }
-            precondition(!state.ownershipReleased)
-            let waitForGrace = self.waitForGrace
-            let escalationTask = Task.detached(priority: .utility) { [weak self] in
-                self?.signalIfOwned(SIGTERM)
-                await waitForGrace()
-                self?.signalIfOwned(SIGKILL)
+            guard !state.ownershipReleased, !state.cleanupCompleted else {
+                return nil
             }
-            state.escalationTask = escalationTask
-            return escalationTask
+            return makeEscalationTaskLocked(&state)
         }
+    }
+
+    private func makeEscalationTaskLocked(_ state: inout State) -> Task<Void, Never> {
+        let waitForGrace = self.waitForGrace
+        let escalationTask = Task.detached(priority: .utility) { [weak self] in
+            self?.signalIfOwned(SIGTERM)
+            await waitForGrace()
+            self?.signalIfOwned(SIGKILL)
+        }
+        state.escalationTask = escalationTask
+        return escalationTask
     }
 
     private func signalIfOwned(_ signal: Int32) {
