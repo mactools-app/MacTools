@@ -99,8 +99,16 @@ private struct CloudflareR2PluginProvider: PluginProvider {
     }
 }
 
+enum R2SettingsSearchEntryID {
+    static let guide = "guide"
+    static let credentials = "credentials"
+    static let uploadOptions = "upload-options"
+}
+
 @MainActor
-final class CloudflareR2Plugin: ObservableObject, MacToolsPlugin, PluginSettingsPresenting, PluginActionProviding {
+final class CloudflareR2Plugin: ObservableObject, MacToolsPlugin, PluginSettingsPresenting,
+    PluginSettingsSearchProviding, PluginSettingsSearchFocusing,
+    PluginSettingsSearchFocusMetadataProviding, PluginActionProviding {
     var panelItems: [PluginPanelItem] {
         let state = rowState
         let descriptor = rowDescriptor
@@ -150,6 +158,7 @@ final class CloudflareR2Plugin: ObservableObject, MacToolsPlugin, PluginSettings
     }
     let rowDescriptor: PluginPanelRowDescriptor
     let configurationStore: R2ConfigurationStore
+    let settingsSearchFocusController = R2SettingsSearchFocusController()
     @Published private(set) var status = R2UploadStatus.idle
 
     var onStateChange: (() -> Void)?
@@ -314,6 +323,112 @@ final class CloudflareR2Plugin: ObservableObject, MacToolsPlugin, PluginSettings
                 EmptyView()
             }
         }
+    }
+
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        [
+            PluginSettingsSearchEntry(
+                id: R2SettingsSearchEntryID.guide,
+                title: localization.string(
+                    "settings.guide.section",
+                    defaultValue: "配置指引"
+                ),
+                description: localization.string(
+                    "settings.guide.bucket.detail",
+                    defaultValue: "Cloudflare 控制台 → R2 对象存储；Bucket 名称来自存储桶列表，Account ID 位于 R2 概览的账户信息中。"
+                ),
+                keywords: [
+                    localization.string(
+                        "settings.guide.bucket.title",
+                        defaultValue: "创建或选择 Bucket"
+                    ),
+                    localization.string(
+                        "settings.guide.credentials.title",
+                        defaultValue: "创建 S3 API 凭据"
+                    ),
+                    localization.string(
+                        "settings.guide.publicURL.title",
+                        defaultValue: "配置公开访问地址（可选）"
+                    ),
+                    localization.string(
+                        "settings.guide.openDashboard",
+                        defaultValue: "打开 R2 控制台"
+                    ),
+                    "Cloudflare",
+                    "R2",
+                ],
+                systemImage: "questionmark.circle.fill"
+            ),
+            PluginSettingsSearchEntry(
+                id: R2SettingsSearchEntryID.credentials,
+                title: localization.string(
+                    "settings.credentials.section",
+                    defaultValue: "R2 凭据"
+                ),
+                description: localization.string(
+                    "settings.secret.keychainNotice",
+                    defaultValue: "Secret Access Key 仅保存在 macOS 钥匙串中。"
+                ),
+                keywords: [
+                    "Account ID",
+                    "Bucket",
+                    "Access Key ID",
+                    "Secret Access Key",
+                    "Endpoint",
+                    "S3",
+                    "R2",
+                    "Cloudflare",
+                    localization.string(
+                        "settings.credentials.bucket.placeholder",
+                        defaultValue: "Bucket 名称"
+                    ),
+                    localization.string(
+                        "settings.guide.credentials.title",
+                        defaultValue: "创建 S3 API 凭据"
+                    ),
+                ],
+                systemImage: "key.fill"
+            ),
+            PluginSettingsSearchEntry(
+                id: R2SettingsSearchEntryID.uploadOptions,
+                title: localization.string(
+                    "settings.options.section",
+                    defaultValue: "上传选项"
+                ),
+                description: localization.string(
+                    "settings.guide.publicURL.detail",
+                    defaultValue: "Bucket → 设置 → 自定义域，或启用 r2.dev 开发地址；填写包含 https:// 的根地址。"
+                ),
+                keywords: [
+                    localization.string(
+                        "settings.options.objectPrefix",
+                        defaultValue: "对象前缀"
+                    ),
+                    localization.string(
+                        "settings.options.publicURL",
+                        defaultValue: "公开访问地址"
+                    ),
+                    "r2.dev",
+                    "CDN",
+                    "Domain",
+                    "URL",
+                    "Prefix",
+                    "R2",
+                ],
+                systemImage: "slider.horizontal.3"
+            ),
+        ]
+    }
+
+    func focusSettingsSearch() {
+        settingsSearchFocusController.requestFocus()
+    }
+
+    var settingsSearchFocusTarget: PluginSettingsSearchTarget? {
+        PluginSettingsSearchTarget(
+            pluginID: metadata.id,
+            entryID: R2SettingsSearchEntryID.credentials
+        )
     }
 
     func deactivate(reason: PluginDeactivationReason) {

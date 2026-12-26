@@ -1,9 +1,27 @@
 import MacToolsPluginKit
 import SwiftUI
 
+@MainActor
+final class R2SettingsSearchFocusController: ObservableObject {
+    @Published private(set) var requestID: UInt = 0
+    private var consumedRequestID: UInt = 0
+
+    func requestFocus() {
+        requestID &+= 1
+    }
+
+    func consumePendingFocusRequest() -> Bool {
+        guard consumedRequestID != requestID else { return false }
+        consumedRequestID = requestID
+        return true
+    }
+}
+
 struct R2SettingsView: View {
     @ObservedObject var plugin: CloudflareR2Plugin
     @ObservedObject private var store: R2ConfigurationStore
+    @ObservedObject private var searchFocusController: R2SettingsSearchFocusController
+    @FocusState private var isAccountIDFocused: Bool
     private let localization: PluginLocalization
 
     init(
@@ -12,6 +30,7 @@ struct R2SettingsView: View {
     ) {
         self.plugin = plugin
         store = plugin.configurationStore
+        searchFocusController = plugin.settingsSearchFocusController
         self.localization = localization
     }
 
@@ -22,13 +41,22 @@ struct R2SettingsView: View {
                 defaultValue: "配置指引"
             ), icon: "questionmark.circle.fill")
             configurationGuide
+                .pluginSettingsSearchAnchor(
+                    pluginID: plugin.metadata.id,
+                    entryID: R2SettingsSearchEntryID.guide
+                )
 
             sectionHeader(localization.string(
                 "settings.credentials.section",
                 defaultValue: "R2 凭据"
             ), icon: "key.fill")
             VStack(spacing: 0) {
-                fieldRow("Account ID", text: $store.accountID, prompt: "Cloudflare Account ID")
+                fieldRow(
+                    "Account ID",
+                    text: $store.accountID,
+                    prompt: "Cloudflare Account ID",
+                    focusBinding: $isAccountIDFocused
+                )
                 PluginSettingsListDivider()
                 fieldRow(
                     "Bucket",
@@ -44,6 +72,10 @@ struct R2SettingsView: View {
                 secureFieldRow
             }
             .pluginSettingsCardBackground(.standard)
+            .pluginSettingsSearchAnchor(
+                pluginID: plugin.metadata.id,
+                entryID: R2SettingsSearchEntryID.credentials
+            )
 
             sectionHeader(localization.string(
                 "settings.options.section",
@@ -91,6 +123,10 @@ struct R2SettingsView: View {
                 }
             }
             .pluginSettingsCardBackground(.standard)
+            .pluginSettingsSearchAnchor(
+                pluginID: plugin.metadata.id,
+                entryID: R2SettingsSearchEntryID.uploadOptions
+            )
 
             if let message = store.errorMessage {
                 Text(message).font(PluginSettingsTheme.Typography.rowDescription).foregroundStyle(.red)
@@ -127,6 +163,17 @@ struct R2SettingsView: View {
                 }
             }
         }
+        .onAppear {
+            applyPendingSearchFocus()
+        }
+        .onChange(of: searchFocusController.requestID) { _, _ in
+            applyPendingSearchFocus()
+        }
+    }
+
+    private func applyPendingSearchFocus() {
+        guard searchFocusController.consumePendingFocusRequest() else { return }
+        isAccountIDFocused = true
     }
 
     private var configurationGuide: some View {
@@ -260,13 +307,25 @@ struct R2SettingsView: View {
         .pluginSettingsListRowPadding(interactive: true)
     }
 
-    private func fieldRow(_ title: String, text: Binding<String>, prompt: String) -> some View {
+    private func fieldRow(
+        _ title: String,
+        text: Binding<String>,
+        prompt: String,
+        focusBinding: FocusState<Bool>.Binding? = nil
+    ) -> some View {
         HStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
             Text(title).font(PluginSettingsTheme.Typography.rowTitle)
             Spacer()
-            TextField(prompt, text: text)
-                .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 220, idealWidth: 280, maxWidth: 340)
+            if let focusBinding {
+                TextField(prompt, text: text)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 220, idealWidth: 280, maxWidth: 340)
+                    .focused(focusBinding)
+            } else {
+                TextField(prompt, text: text)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 220, idealWidth: 280, maxWidth: 340)
+            }
         }
         .pluginSettingsListRowPadding(interactive: true)
     }
