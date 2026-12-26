@@ -14,6 +14,7 @@ struct LaunchpadSettingsView: View {
         case hiddenApps
     }
 
+    let pluginID: String
     @ObservedObject var preferences: LaunchpadPreferences
     /// Observed so the sorting group appears / disappears as the custom layout is created or reset.
     @ObservedObject var layoutStore: LaunchpadLayoutStore
@@ -56,6 +57,7 @@ struct LaunchpadSettingsView: View {
                 icon: "arrow.up.arrow.down"
             ) {
                 row(
+                    searchEntryID: LaunchpadSettingsSearchEntryID.customOrder,
                     title: localization.string("settings.sorting.customOrder.title", defaultValue: "自定义排序"),
                     description: localization.string(
                         "settings.sorting.customOrder.description",
@@ -113,6 +115,10 @@ struct LaunchpadSettingsView: View {
                     }
                 }
             }
+            .pluginSettingsSearchAnchor(
+                pluginID: pluginID,
+                entryID: LaunchpadSettingsSearchEntryID.hiddenApps
+            )
         }
     }
 
@@ -120,16 +126,9 @@ struct LaunchpadSettingsView: View {
         section(title: localization.string("settings.window.title", defaultValue: "窗口"), icon: "macwindow") {
             VStack(spacing: PluginSettingsTheme.Spacing.rowVertical) {
                 row(
+                    searchEntryID: LaunchpadSettingsSearchEntryID.windowMode,
                     title: localization.string("settings.window.mode.title", defaultValue: "唤出方式"),
-                    description: preferences.windowMode == .fullscreen
-                        ? localization.string(
-                            "settings.window.mode.fullscreenDescription",
-                            defaultValue: "铺满当前屏幕，点击空白处关闭"
-                        )
-                        : localization.string(
-                            "settings.window.mode.compactDescription",
-                            defaultValue: "屏幕中央的浮窗，点击窗外关闭"
-                        )
+                    description: preferences.windowMode.description(localization: localization)
                 ) {
                     Picker("", selection: $preferences.windowMode) {
                         ForEach(LaunchpadPreferences.WindowMode.allCases) { mode in
@@ -144,6 +143,7 @@ struct LaunchpadSettingsView: View {
                 }
                 Divider()
                 row(
+                    searchEntryID: LaunchpadSettingsSearchEntryID.hotCorner,
                     title: localization.string("settings.hotCorner.title", defaultValue: "热区唤起"),
                     description: localization.string(
                         "settings.hotCorner.description",
@@ -163,6 +163,7 @@ struct LaunchpadSettingsView: View {
                 if preferences.windowMode == .compact {
                     Divider()
                     row(
+                        searchEntryID: LaunchpadSettingsSearchEntryID.windowSize,
                         title: localization.string("settings.window.size.title", defaultValue: "窗口大小"),
                         description: localization.string(
                             "settings.window.size.description",
@@ -228,6 +229,7 @@ struct LaunchpadSettingsView: View {
                 LaunchpadLayoutPreviewView(preferences: preferences, localization: localization)
                 Divider()
                 row(
+                    searchEntryID: LaunchpadSettingsSearchEntryID.showNames,
                     title: localization.string(
                         "settings.appearance.showNames.title",
                         defaultValue: "显示应用名称"
@@ -243,6 +245,7 @@ struct LaunchpadSettingsView: View {
                 }
                 Divider()
                 row(
+                    searchEntryID: LaunchpadSettingsSearchEntryID.iconSize,
                     title: localization.string(
                         "settings.appearance.iconSize.title",
                         defaultValue: "图标大小"
@@ -273,6 +276,7 @@ struct LaunchpadSettingsView: View {
                 }
                 Divider()
                 row(
+                    searchEntryID: LaunchpadSettingsSearchEntryID.labelSize,
                     title: localization.string(
                         "settings.appearance.labelSize.title",
                         defaultValue: "标签字号"
@@ -295,6 +299,7 @@ struct LaunchpadSettingsView: View {
                 }
                 Divider()
                 row(
+                    searchEntryID: LaunchpadSettingsSearchEntryID.labelWeight,
                     title: localization.string(
                         "settings.appearance.labelWeight.title",
                         defaultValue: "标签字重"
@@ -315,6 +320,7 @@ struct LaunchpadSettingsView: View {
                 }
                 Divider()
                 row(
+                    searchEntryID: LaunchpadSettingsSearchEntryID.labelColor,
                     title: localization.string(
                         "settings.appearance.labelColor.title",
                         defaultValue: "标签颜色"
@@ -346,31 +352,6 @@ struct LaunchpadSettingsView: View {
         )
     }
 
-    private var backgroundStyleDescription: String {
-        switch preferences.backgroundStyle {
-        case .clear:
-            localization.string(
-                "settings.background.style.clearDescription",
-                defaultValue: "更通透，桌面清晰可见"
-            )
-        case .standard:
-            localization.string(
-                "settings.background.style.standardDescription",
-                defaultValue: "默认观感，均衡的玻璃质感"
-            )
-        case .deep:
-            localization.string(
-                "settings.background.style.deepDescription",
-                defaultValue: "更暗更沉浸，聚焦图标"
-            )
-        case .custom:
-            localization.string(
-                "settings.background.style.customDescription",
-                defaultValue: "自选材质与暗化程度"
-            )
-        }
-    }
-
     private var backgroundSection: some View {
         section(
             title: localization.string("settings.background.title", defaultValue: "背景"),
@@ -380,8 +361,9 @@ struct LaunchpadSettingsView: View {
                 backgroundPreviewCard
                 Divider()
                 row(
+                    searchEntryID: LaunchpadSettingsSearchEntryID.backgroundStyle,
                     title: localization.string("settings.background.style.title", defaultValue: "玻璃风格"),
-                    description: backgroundStyleDescription
+                    description: preferences.backgroundStyle.description(localization: localization)
                 ) {
                     Picker("", selection: $preferences.backgroundStyle) {
                         ForEach(LaunchpadBackgroundStyle.allCases) { style in
@@ -401,6 +383,7 @@ struct LaunchpadSettingsView: View {
                 if preferences.backgroundStyle == .custom {
                     Divider()
                     row(
+                        searchEntryID: LaunchpadSettingsSearchEntryID.backgroundMaterial,
                         title: localization.string("settings.background.material.title", defaultValue: "玻璃材质"),
                         description: localization.string(
                             "settings.background.material.description",
@@ -417,6 +400,7 @@ struct LaunchpadSettingsView: View {
                     }
                     Divider()
                     row(
+                        searchEntryID: LaunchpadSettingsSearchEntryID.backgroundDim,
                         title: localization.string("settings.background.dim.title", defaultValue: "背景暗化"),
                         description: localization.string(
                             "settings.background.dim.description",
@@ -483,6 +467,7 @@ struct LaunchpadSettingsView: View {
         section(title: localization.string("settings.grid.title", defaultValue: "网格"), icon: "square.grid.3x3") {
             VStack(spacing: PluginSettingsTheme.Spacing.rowVertical) {
                 row(
+                    searchEntryID: LaunchpadSettingsSearchEntryID.autoColumns,
                     title: localization.string("settings.grid.autoColumns.title", defaultValue: "自动列数"),
                     description: localization.string(
                         "settings.grid.autoColumns.description",
@@ -496,6 +481,7 @@ struct LaunchpadSettingsView: View {
                 if preferences.columns != LaunchpadPreferences.autoColumns {
                     Divider()
                     row(
+                        searchEntryID: LaunchpadSettingsSearchEntryID.columns,
                         title: localization.string("settings.grid.columns.title", defaultValue: "每行图标"),
                         description: localization.string(
                             "settings.grid.columns.description",
@@ -535,6 +521,7 @@ struct LaunchpadSettingsView: View {
     }
 
     private func row<Control: View>(
+        searchEntryID: String,
         title: String,
         description: String,
         @ViewBuilder control: () -> Control
@@ -549,5 +536,6 @@ struct LaunchpadSettingsView: View {
             Spacer(minLength: PluginSettingsTheme.Spacing.rowContentControl)
             control()
         }
+        .pluginSettingsSearchAnchor(pluginID: pluginID, entryID: searchEntryID)
     }
 }
