@@ -64,6 +64,14 @@ final class QuitAppsPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActio
         )
     }
 
+    private var chooseAppsActionKey: ActionKey {
+        ActionKey(providerID: metadata.id, actionID: ActionID.chooseApps)
+    }
+
+    private var noRunningAppsMessage: String {
+        localization.string("panel.subtitle.none", defaultValue: "无正在运行的应用")
+    }
+
     let rowDescriptor: PluginPanelRowDescriptor
 
     // MARK: DropZoneAnchorProviding
@@ -84,9 +92,11 @@ final class QuitAppsPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActio
     )
     private let localization: PluginLocalization
     private let runningAppCountProvider: () -> Int
-    private let selectionPresenter: (() -> Void)?
+    private let selectionPresenter: (() -> Bool)?
     private var selectionWindow: QuitAppsSelectionWindow?
     private var runningAppCount: Int = 0
+    private var isDeactivated = false
+    private var lastErrorMessage: String?
     private var appObservers: [NSObjectProtocol] = []
 
     init(
@@ -94,7 +104,7 @@ final class QuitAppsPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActio
         runningAppCountProvider: @escaping () -> Int = {
             QuitAppsApplicationCatalog.currentApplicationCount()
         },
-        selectionPresenter: (() -> Void)? = nil
+        selectionPresenter: (() -> Bool)? = nil
     ) {
         self.localization = localization
         self.runningAppCountProvider = runningAppCountProvider
@@ -116,12 +126,12 @@ final class QuitAppsPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActio
                     defaultValue: "正在运行 %d 个应用",
                     runningAppCount
                 )
-                : localization.string("panel.subtitle.none", defaultValue: "无正在运行的应用"),
+                : noRunningAppsMessage,
             isOn: false,
-            isEnabled: runningAppCount > 0,
-            isAvailable: true,
+            isEnabled: !isDeactivated && runningAppCount > 0,
+            isAvailable: !isDeactivated,
             detail: nil,
-            errorMessage: nil
+            errorMessage: lastErrorMessage
         )
     }
 
@@ -131,7 +141,7 @@ final class QuitAppsPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActio
     var actionDefinitions: [ActionDefinition] {
         [
             ActionDefinition(
-                key: ActionKey(providerID: metadata.id, actionID: ActionID.chooseApps),
+                key: chooseAppsActionKey,
                 title: metadata.title,
                 description: metadata.defaultDescription,
                 keywords: [metadata.title, metadata.defaultDescription, "quit", "apps"],
@@ -143,24 +153,31 @@ final class QuitAppsPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActio
     }
 
     func actionAvailability(for reference: ActionReference) -> ActionAvailability {
-        guard reference.key.actionID == ActionID.chooseApps else {
+        guard !isDeactivated, reference.key == chooseAppsActionKey else {
             return .unavailable(PluginKitLocalization.actionUnavailable)
+        }
+        guard reference.schemaVersion == 1, reference.parameters == .empty else {
+            return .unavailable(PluginKitLocalization.actionInvalidParameters)
         }
         return runningAppCount > 0
             ? .available
-            : .unavailable(localization.string("panel.subtitle.none", defaultValue: "无正在运行的应用"))
+            : .unavailable(noRunningAppsMessage)
     }
 
     // MARK: Lifecycle
 
     func activate(context: PluginRuntimeContext) {
+        isDeactivated = false
         refreshRunningAppCount()
         setupAppObservers()
     }
 
     func deactivate(reason: PluginDeactivationReason) {
+        isDeactivated = true
+        lastErrorMessage = nil
         removeAppObservers()
         closeSelectionWindow()
+        onStateChange?()
     }
 
     func refresh() {
@@ -170,10 +187,11 @@ final class QuitAppsPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActio
     // MARK: Action
 
     func handleAction(_ action: PluginPanelAction) {
+        guard !isDeactivated else { return }
         switch action {
         case .invokeAction(let controlID):
             if controlID == "execute" {
-                showSelectionWindow()
+                _ = presentSelectionWindow()
             }
         default:
             break
@@ -185,24 +203,57 @@ final class QuitAppsPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActio
     }
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        let availability = actionAvailability(for: invocation.reference)
-        guard availability.isAvailable else {
-            return ActionExecutionHandle {
-                .failed(message: availability.reason ?? PluginKitLocalization.actionUnavailable)
-            }
+        guard invocation.reference.key == chooseAppsActionKey else {
+            return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionUnavailable) }
         }
-        showSelectionWindow()
-        return ActionExecutionHandle { .succeeded() }
+        guard invocation.reference.schemaVersion == 1, invocation.reference.parameters == .empty else {
+            return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
+        }
+        guard invocation.mode == .foreground,
+              ![.automaticRule, .runLink, .appIntent, .cli].contains(invocation.source)
+        else {
+            return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionUnavailable) }
+        }
+        return ActionExecutionHandle { [weak self] in
+            guard let self, !Task.isCancelled else { return .cancelled }
+            guard !self.isDeactivated else {
+                return .failed(message: PluginKitLocalization.actionUnavailable)
+            }
+            return self.presentSelectionWindow()
+        }
+    }
+
+    func handleQuitOutcome(_ outcome: QuitAppsQuitOutcome) {
+        if let errorMessage = outcome.errorMessage {
+            logger.error("Quit apps completed with error: \(errorMessage, privacy: .public)")
+        }
+        let nextCount = runningAppCountProvider()
+        let nextError = nextCount == 0 ? nil : outcome.errorMessage
+        let changed = runningAppCount != nextCount || lastErrorMessage != nextError
+        runningAppCount = nextCount
+        lastErrorMessage = nextError
+        if changed {
+            onStateChange?()
+        }
     }
 
     // MARK: Private – App Count
 
     private func refreshRunningAppCount() {
         let count = runningAppCountProvider()
-        if runningAppCount != count {
-            runningAppCount = count
-            onStateChange?()
+        let clearedError = count == 0 && lastErrorMessage != nil
+        guard runningAppCount != count || clearedError else { return }
+        runningAppCount = count
+        if count == 0 {
+            lastErrorMessage = nil
         }
+        onStateChange?()
+    }
+
+    private func setErrorMessage(_ message: String?) {
+        guard lastErrorMessage != message else { return }
+        lastErrorMessage = message
+        onStateChange?()
     }
 
     private func setupAppObservers() {
@@ -233,29 +284,51 @@ final class QuitAppsPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActio
 
     // MARK: Private – Window
 
-    private func showSelectionWindow() {
+    @discardableResult
+    private func presentSelectionWindow() -> ActionExecutionResult {
+        refreshRunningAppCount()
+        guard runningAppCount > 0 else {
+            return .failed(message: noRunningAppsMessage)
+        }
+        setErrorMessage(nil)
+
         if let selectionPresenter {
-            selectionPresenter()
-            return
+            guard selectionPresenter() else {
+                setErrorMessage(PluginKitLocalization.actionFailed)
+                return .failed(message: PluginKitLocalization.actionFailed)
+            }
+            return .succeeded()
         }
         if let existing = selectionWindow, existing.isVisible {
             PluginPresentationSafety.prepareForWindowOrdering(existing)
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
-            return
+            return .succeeded()
         }
 
         let window = QuitAppsSelectionWindow(
             localization: localization,
+            onQuitOutcome: { [weak self] outcome in
+                self?.handleQuitOutcome(outcome)
+            },
+            onErrorMessageChange: { [weak self] message in
+                self?.setErrorMessage(message)
+            },
             onDismiss: { [weak self] in
                 self?.closeSelectionWindow()
             }
         )
+        guard !window.isEmpty else {
+            window.dismiss(notifyingOwner: false)
+            refreshRunningAppCount()
+            return .failed(message: noRunningAppsMessage)
+        }
         positionWindow(window)
         PluginPresentationSafety.prepareForWindowOrdering(window)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         selectionWindow = window
+        return .succeeded()
     }
 
     private func closeSelectionWindow() {
