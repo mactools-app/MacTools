@@ -100,6 +100,83 @@ final class PhysicalCleanModePluginTests: XCTestCase {
         XCTAssertTrue(plugin.actionAvailability(for: reference).isAvailable)
     }
 
+    func testActionShortcutSettingsExposesCanonicalEnterActionAfterControlSection() throws {
+        let plugin = PhysicalCleanModePlugin(
+            accessibilityReader: { true },
+            accessibilityRequester: { _ in true }
+        )
+        let actionDefinition = try XCTUnwrap(plugin.actionDefinitions.first)
+        let shortcutConfig = plugin.actionShortcutSettingsConfiguration
+
+        XCTAssertEqual(shortcutConfig.actionIDs, [actionDefinition.key.actionID])
+        XCTAssertFalse(shortcutConfig.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse(shortcutConfig.systemImage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertEqual(shortcutConfig.placementAfterSectionID, "control")
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        try PluginSettingsValidator.validate(page)
+        guard case let .form(sections) = page.body else {
+            return XCTFail("Expected declarative form settings page")
+        }
+        XCTAssertTrue(sections.contains { $0.id == shortcutConfig.placementAfterSectionID && $0.isVisible })
+
+        let exitShortcut = try XCTUnwrap(plugin.shortcutDefinitions.first)
+        XCTAssertEqual(exitShortcut.id, "exit-physical-clean-mode")
+        XCTAssertTrue(exitShortcut.isRequired)
+    }
+
+    func testDeclarativeSettingsRowCarriesSearchKeywordsAndPreservesGuards() throws {
+        let deniedPlugin = PhysicalCleanModePlugin(
+            accessibilityReader: { false },
+            accessibilityRequester: { _ in false }
+        )
+        var guidance: [String] = []
+        deniedPlugin.requestPermissionGuidance = { guidance.append($0) }
+
+        let initialPage = try XCTUnwrap(deniedPlugin.settingsPage)
+        guard case let .form(sections) = initialPage.body,
+              let section = sections.first,
+              case let .rows(rows) = section.content,
+              let enterRow = rows.first else {
+            return XCTFail("Expected declarative control row")
+        }
+
+        XCTAssertEqual(enterRow.id, "enter")
+        XCTAssertEqual(enterRow.systemImage, deniedPlugin.metadata.iconName)
+        XCTAssertTrue(enterRow.isEnabled)
+        guard case let .action(buttonTitle, _) = enterRow.control else {
+            return XCTFail("Expected action control on enter row")
+        }
+        XCTAssertTrue(enterRow.keywords.contains(buttonTitle))
+        XCTAssertTrue(enterRow.keywords.contains(deniedPlugin.metadata.defaultDescription))
+        XCTAssertFalse(enterRow.keywords.contains(deniedPlugin.actionShortcutSettingsConfiguration.title))
+        XCTAssertFalse(enterRow.keywords.contains(where: { $0 == deniedPlugin.shortcutDefinitions.first?.settingsGroupTitle }))
+
+        deniedPlugin.handleSettingsAction(.invoke(controlID: "unknown"))
+        XCTAssertTrue(guidance.isEmpty)
+        XCTAssertNil(deniedPlugin.rowState.errorMessage)
+
+        deniedPlugin.handleSettingsAction(.invoke(controlID: enterRow.id))
+        XCTAssertEqual(guidance, ["accessibility"])
+        XCTAssertFalse(deniedPlugin.rowState.isOn)
+        XCTAssertNotNil(deniedPlugin.rowState.errorMessage)
+
+        guard case let .form(updatedSections) = try XCTUnwrap(deniedPlugin.settingsPage).body,
+              case let .rows(updatedRows) = updatedSections.first?.content,
+              let updatedEnterRow = updatedRows.first else {
+            return XCTFail("Expected updated declarative control row")
+        }
+        XCTAssertEqual(updatedEnterRow.error, deniedPlugin.rowState.errorMessage)
+
+        let missingExitShortcutPlugin = PhysicalCleanModePlugin(
+            accessibilityReader: { true },
+            accessibilityRequester: { _ in XCTFail("Should not request granted permission"); return true }
+        )
+        missingExitShortcutPlugin.handleSettingsAction(.invoke(controlID: enterRow.id))
+        XCTAssertFalse(missingExitShortcutPlugin.rowState.isOn)
+        XCTAssertNotNil(missingExitShortcutPlugin.rowState.errorMessage)
+    }
+
     func testSystemDefinedEventFilterSwallowsOnlyAllowlistedMediaKeys() throws {
         let systemDefinedBit = CGEventMask(1) << UInt64(PhysicalCleanModeSession.systemDefinedEventTypeRawValue)
         XCTAssertNotEqual(PhysicalCleanModeSession.interceptedEventMask & systemDefinedBit, 0)
