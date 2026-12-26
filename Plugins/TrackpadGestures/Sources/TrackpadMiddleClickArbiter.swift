@@ -82,7 +82,13 @@ final class TrackpadMiddleClickCandidateTimeline: @unchecked Sendable {
         let deadline: TimeInterval
     }
 
+    private struct ConfiguredTipTapEntry {
+        let gesture: TrackpadGesture
+        let groupIndex: Int
+    }
+
     private struct TipTapGroupUpdate {
+        var hasUpdate = false
         var hasQualifiedEpisode = false
         var hasRejectedEpisode = false
         var isAwaitingAddedContact = false
@@ -94,8 +100,10 @@ final class TrackpadMiddleClickCandidateTimeline: @unchecked Sendable {
     private let candidateWindow: TimeInterval
     private let lock = NSLock()
     private var contactCounts = Set<Int>()
-    private var tipTapGestures = Set<TrackpadGesture>()
-    private var tipTapRecognizersByDevice: [UInt64: [TrackpadGesture: TipTapRecognizer]] = [:]
+    private var tipTapFixedFingerCountsSorted: [Int] = []
+    private var tipTapEntries: [ConfiguredTipTapEntry] = []
+    private var initialTipTapRecognizers: [TipTapRecognizer] = []
+    private var tipTapRecognizersByDevice: [UInt64: [TipTapRecognizer]] = [:]
     private var tipTapSuppressionByDevice: [UInt64: TrackpadTipTapEpisodeID] = [:]
     private var tipTapRejectedDeviceIDs = Set<UInt64>()
     private var unsettledTipTapDeviceIDs = Set<UInt64>()
@@ -137,10 +145,32 @@ final class TrackpadMiddleClickCandidateTimeline: @unchecked Sendable {
             }
             return []
         })
-        let configuredTipTaps = Set(gestures.filter { $0.tipTapConfiguration != nil })
+        let configuredTipTaps = gestures
+            .compactMap { gesture in
+                gesture.tipTapConfiguration.map { (gesture: gesture, configuration: $0) }
+            }
+            .sorted { $0.gesture.rawValue < $1.gesture.rawValue }
+        let sortedFixedCounts = Array(Set(
+            configuredTipTaps.map(\.configuration.fixedFingerCount)
+        )).sorted()
+        var entries: [ConfiguredTipTapEntry] = []
+        var recognizersTemplate: [TipTapRecognizer] = []
+        entries.reserveCapacity(configuredTipTaps.count)
+        recognizersTemplate.reserveCapacity(configuredTipTaps.count)
+        for (groupIndex, fixedFingerCount) in sortedFixedCounts.enumerated() {
+            for item in configuredTipTaps where item.configuration.fixedFingerCount == fixedFingerCount {
+                entries.append(ConfiguredTipTapEntry(gesture: item.gesture, groupIndex: groupIndex))
+                recognizersTemplate.append(TipTapRecognizer(
+                    fixedFingerCount: fixedFingerCount,
+                    region: item.configuration.region
+                ))
+            }
+        }
         lock.withLock {
             contactCounts = counts
-            tipTapGestures = configuredTipTaps
+            tipTapFixedFingerCountsSorted = sortedFixedCounts
+            tipTapEntries = entries
+            initialTipTapRecognizers = recognizersTemplate
             clearState()
         }
     }
@@ -302,7 +332,7 @@ final class TrackpadMiddleClickCandidateTimeline: @unchecked Sendable {
             guard tipTapSuppressionByDevice[candidate.deviceID] == nil else {
                 return false
             }
-            return tipTapRecognizersByDevice[candidate.deviceID]?.values.contains {
+            return tipTapRecognizersByDevice[candidate.deviceID]?.contains {
                 $0.fixedFingerCount == candidate.contactCount && $0.isAwaitingAddedContact
             } == true
         }
@@ -504,9 +534,7 @@ final class TrackpadMiddleClickCandidateTimeline: @unchecked Sendable {
         if let deadline = untrustedNativeEventDeadline, deadline <= time {
             untrustedNativeEventDeadline = nil
         }
-        uncorrelatedDeadlinesByDevice = uncorrelatedDeadlinesByDevice.filter {
-            $0.value > time
-        }
+        uncorrelatedDeadlinesByDevice.pruneValues { $0 <= time }
     }
 
     private func clearState() {
@@ -538,28 +566,29 @@ final class TrackpadMiddleClickCandidateTimeline: @unchecked Sendable {
     }
 
     private func pruneEpisodes(at time: TimeInterval) {
-        episodesByDevice = episodesByDevice.filter {
-            $0.value.isActive || $0.value.observedAt + candidateWindow > time
-        }
-        rejectedEpisodeQuarantineByDevice = rejectedEpisodeQuarantineByDevice.reduce(
-            into: [:]
-        ) { result, entry in
-            let unexpired = entry.value.filter { $0.value.deadline > time }
-            if !unexpired.isEmpty {
-                result[entry.key] = unexpired
+        episodesByDevice.pruneValues { !$0.isActive && $0.observedAt + candidateWindow <= time }
+        pruneNestedDeadlines(&rejectedEpisodeQuarantineByDevice) { $0.deadline <= time }
+        pruneNestedDeadlines(&rejectedTipTapEpisodesByDevice) { $0.deadline <= time }
+        if completedTipTapEpisodesByDevice.values.contains(where: { entries in
+            entries.contains(where: { $0.deadline <= time })
+        }) {
+            completedTipTapEpisodesByDevice = completedTipTapEpisodesByDevice.reduce(into: [:]) {
+                result, entry in
+                let unexpired = entry.value.filter { $0.deadline > time }
+                if !unexpired.isEmpty {
+                    result[entry.key] = unexpired
+                }
             }
         }
-        rejectedTipTapEpisodesByDevice = rejectedTipTapEpisodesByDevice.reduce(
-            into: [:]
-        ) { result, entry in
-            let unexpired = entry.value.filter { $0.value.deadline > time }
-            if !unexpired.isEmpty {
-                result[entry.key] = unexpired
-            }
-        }
-        completedTipTapEpisodesByDevice = completedTipTapEpisodesByDevice.reduce(into: [:]) {
-            result, entry in
-            let unexpired = entry.value.filter { $0.deadline > time }
+    }
+
+    private func pruneNestedDeadlines<InnerKey: Hashable, Entry>(
+        _ map: inout [UInt64: [InnerKey: Entry]],
+        isExpired: (Entry) -> Bool
+    ) {
+        guard map.values.contains(where: { $0.values.contains(where: isExpired) }) else { return }
+        map = map.reduce(into: [:]) { result, entry in
+            let unexpired = entry.value.filter { !isExpired($0.value) }
             if !unexpired.isEmpty {
                 result[entry.key] = unexpired
             }
@@ -651,7 +680,7 @@ final class TrackpadMiddleClickCandidateTimeline: @unchecked Sendable {
         didEndRejected: Bool,
         recognitionIDs: [TrackpadGesture: TrackpadTipTapEpisodeID]
     ) {
-        guard !tipTapGestures.isEmpty else { return (false, false, false, [:]) }
+        guard !tipTapEntries.isEmpty else { return (false, false, false, [:]) }
         if frame.contacts.isEmpty {
             zeroContactDeviceIDs.insert(frame.deviceID)
         } else if zeroContactDeviceIDs.remove(frame.deviceID) != nil {
@@ -663,74 +692,45 @@ final class TrackpadMiddleClickCandidateTimeline: @unchecked Sendable {
             completedTipTapEpisodesByDevice.removeValue(forKey: frame.deviceID)
             rejectedEpisodeQuarantineByDevice.removeValue(forKey: frame.deviceID)
             rejectedTipTapEpisodesByDevice.removeValue(forKey: frame.deviceID)
-            resolvedRejectedNativeClickEpisodeIDs = resolvedRejectedNativeClickEpisodeIDs.filter {
-                $0.deviceID != frame.deviceID
+            if !resolvedRejectedNativeClickEpisodeIDs.isEmpty {
+                resolvedRejectedNativeClickEpisodeIDs = resolvedRejectedNativeClickEpisodeIDs.filter {
+                    $0.deviceID != frame.deviceID
+                }
             }
         }
 
-        var recognizers = tipTapRecognizersByDevice[frame.deviceID]
-            ?? Dictionary(uniqueKeysWithValues: tipTapGestures.compactMap { gesture in
-                gesture.tipTapConfiguration.map { configuration in
-                    (
-                        gesture,
-                        TipTapRecognizer(
-                            fixedFingerCount: configuration.fixedFingerCount,
-                            region: configuration.region
-                        )
-                    )
-                }
-            })
-        var groupUpdates: [Int: TipTapGroupUpdate] = [:]
-        for gesture in tipTapGestures {
-            guard var recognizer = recognizers[gesture] else { continue }
-            let wasAwaitingAddedContact = recognizer.isAwaitingAddedContact
-            let previousRejectionSequence = recognizer.rejectionSequence
-            let recognized = recognizer.process(frame)
-            if recognizer.isRejectingAddedContactEpisode,
-               recognizer.lastRejectionReason == .fixedFingersNotSettled {
-                // Contacts arriving in separate frames can still form one ordinary multi-finger
-                // tap. Until the fixed fingers settle, TipTap has no claim on its native click.
-                // Keep the recognizer's practice feedback, but do not create rejected ownership
-                // that would replay or pass through the ordinary tap's buffered native pair.
-                // Remember the unqualified contact session without rejecting ordinary taps.
-                // Its buffered click must not be adopted by a later, qualified TipTap retry.
-                if recognizer.rejectionSequence != previousRejectionSequence {
-                    unsettledTipTapDeviceIDs.insert(frame.deviceID)
-                    newUnsettledTipTapContacts.append((frame.deviceID, time))
-                }
-                recognizers[gesture] = recognizer
-                continue
-            }
-            var update = groupUpdates[recognizer.fixedFingerCount] ?? TipTapGroupUpdate()
-            if recognized {
-                update.recognizedGestures.append(gesture)
-            }
-            if recognizer.rejectionSequence != previousRejectionSequence {
-                update.didAddRejection = true
-            }
-            if wasAwaitingAddedContact,
-               recognizer.hasQualifiedAddedContact
-                || recognizer.rejectionSequence != previousRejectionSequence {
-                update.didStartEpisode = true
-            }
-            if recognizer.hasQualifiedAddedContact {
-                update.hasQualifiedEpisode = true
-            }
-            update.hasRejectedEpisode = update.hasRejectedEpisode
-                || recognizer.isRejectingAddedContactEpisode
-            update.isAwaitingAddedContact = update.isAwaitingAddedContact
-                || recognizer.isAwaitingAddedContact
-            groupUpdates[recognizer.fixedFingerCount] = update
-            recognizers[gesture] = recognizer
-        }
-        let hasQualifiedEpisode = groupUpdates.values.contains { $0.hasQualifiedEpisode }
-        let hasRejectedEpisode = groupUpdates.values.contains { $0.hasRejectedEpisode }
-        let hasViableGroup = groupUpdates.contains { fixedFingerCount, update in
-            update.hasQualifiedEpisode
+        let activeContacts = TrackpadContactSet(contacts: frame.contacts)
+        var groupUpdates = Array(
+            repeating: TipTapGroupUpdate(),
+            count: tipTapFixedFingerCountsSorted.count
+        )
+        processTipTapRecognizers(
+            frame: frame,
+            activeContacts: activeContacts,
+            at: time,
+            recognizers: &tipTapRecognizersByDevice[
+                frame.deviceID,
+                default: initialTipTapRecognizers
+            ],
+            groupUpdates: &groupUpdates
+        )
+
+        var hasQualifiedEpisode = false
+        var hasRejectedEpisode = false
+        var hasViableGroup = false
+        var didRecognize = false
+        for groupIndex in groupUpdates.indices {
+            let update = groupUpdates[groupIndex]
+            guard update.hasUpdate else { continue }
+            if update.hasQualifiedEpisode { hasQualifiedEpisode = true }
+            if update.hasRejectedEpisode { hasRejectedEpisode = true }
+            if update.hasQualifiedEpisode
                 || (update.isAwaitingAddedContact
-                    && frame.contacts.count == fixedFingerCount)
+                    && frame.contacts.count == tipTapFixedFingerCountsSorted[groupIndex]) {
+                hasViableGroup = true
+            }
+            if !update.recognizedGestures.isEmpty { didRecognize = true }
         }
-        let didRecognize = groupUpdates.values.contains { !$0.recognizedGestures.isEmpty }
         if hasRejectedEpisode,
            !hasQualifiedEpisode,
            !hasViableGroup,
@@ -745,8 +745,10 @@ final class TrackpadMiddleClickCandidateTimeline: @unchecked Sendable {
         var didStartEpisode = false
         var didRejectTipTap = false
         var didEndRejectedEpisode = false
-        for fixedFingerCount in groupUpdates.keys.sorted() {
-            guard let update = groupUpdates[fixedFingerCount] else { continue }
+        for groupIndex in groupUpdates.indices {
+            let update = groupUpdates[groupIndex]
+            guard update.hasUpdate else { continue }
+            let fixedFingerCount = tipTapFixedFingerCountsSorted[groupIndex]
             if update.didStartEpisode,
                episodesByFixedFingerCount[fixedFingerCount] == nil {
                 let sequence = (nextTipTapSequenceByDevice[frame.deviceID] ?? 0) &+ 1
@@ -846,8 +848,58 @@ final class TrackpadMiddleClickCandidateTimeline: @unchecked Sendable {
         }) {
             tipTapSuppressionByDevice[frame.deviceID] = qualifiedEpisodeID
         }
-        tipTapRecognizersByDevice[frame.deviceID] = recognizers
         return (didStartEpisode, didRejectTipTap, didEndRejectedEpisode, recognitionIDs)
+    }
+
+    private func processTipTapRecognizers(
+        frame: TrackpadContactFrame,
+        activeContacts: TrackpadContactSet,
+        at time: TimeInterval,
+        recognizers: inout [TipTapRecognizer],
+        groupUpdates: inout [TipTapGroupUpdate]
+    ) {
+        for index in tipTapEntries.indices {
+            let entry = tipTapEntries[index]
+            let wasAwaitingAddedContact = recognizers[index].isAwaitingAddedContact
+            let previousRejectionSequence = recognizers[index].rejectionSequence
+            let recognized = recognizers[index].process(frame, activeContacts: activeContacts)
+            if recognizers[index].isRejectingAddedContactEpisode,
+               recognizers[index].lastRejectionReason == .fixedFingersNotSettled {
+                // Contacts arriving in separate frames can still form one ordinary multi-finger
+                // tap. Until the fixed fingers settle, TipTap has no claim on its native click.
+                // Keep the recognizer's practice feedback, but do not create rejected ownership
+                // that would replay or pass through the ordinary tap's buffered native pair.
+                // Remember the unqualified contact session without rejecting ordinary taps.
+                // Its buffered click must not be adopted by a later, qualified TipTap retry.
+                if recognizers[index].rejectionSequence != previousRejectionSequence {
+                    unsettledTipTapDeviceIDs.insert(frame.deviceID)
+                    newUnsettledTipTapContacts.append((frame.deviceID, time))
+                }
+                continue
+            }
+            let groupIndex = entry.groupIndex
+            groupUpdates[groupIndex].hasUpdate = true
+            if recognized {
+                groupUpdates[groupIndex].recognizedGestures.append(entry.gesture)
+            }
+            if recognizers[index].rejectionSequence != previousRejectionSequence {
+                groupUpdates[groupIndex].didAddRejection = true
+            }
+            if wasAwaitingAddedContact,
+               recognizers[index].hasQualifiedAddedContact
+                || recognizers[index].rejectionSequence != previousRejectionSequence {
+                groupUpdates[groupIndex].didStartEpisode = true
+            }
+            if recognizers[index].hasQualifiedAddedContact {
+                groupUpdates[groupIndex].hasQualifiedEpisode = true
+            }
+            if recognizers[index].isRejectingAddedContactEpisode {
+                groupUpdates[groupIndex].hasRejectedEpisode = true
+            }
+            if recognizers[index].isAwaitingAddedContact {
+                groupUpdates[groupIndex].isAwaitingAddedContact = true
+            }
+        }
     }
 }
 
@@ -1528,23 +1580,34 @@ struct TrackpadMiddleClickArbiter: Sendable {
     }
 
     mutating func expire(at time: TimeInterval) -> [DeferredAction] {
-        passedThroughContactEpisodeDeadlines = passedThroughContactEpisodeDeadlines.filter {
-            $0.value > time
+        passedThroughContactEpisodeDeadlines.pruneValues { $0 <= time }
+        let previousCandidateCount = candidateDeadlinesByDevice.count
+        candidateDeadlinesByDevice.pruneValues { $0 <= time }
+        if candidateDeadlinesByDevice.count != previousCandidateCount,
+           !candidateEpisodeIDsByDevice.isEmpty {
+            candidateEpisodeIDsByDevice = candidateEpisodeIDsByDevice.filter {
+                candidateDeadlinesByDevice[$0.key] != nil
+            }
         }
-        candidateDeadlinesByDevice = candidateDeadlinesByDevice.filter { $0.value > time }
-        candidateEpisodeIDsByDevice = candidateEpisodeIDsByDevice.filter {
-            candidateDeadlinesByDevice[$0.key] != nil
-        }
-        ambiguousDeadlinesByDevice = ambiguousDeadlinesByDevice.filter { $0.value > time }
-        uncorrelatedTrackpadDeadlinesByDevice = uncorrelatedTrackpadDeadlinesByDevice.filter {
-            $0.value > time
-        }
+        ambiguousDeadlinesByDevice.pruneValues { $0 <= time }
+        uncorrelatedTrackpadDeadlinesByDevice.pruneValues { $0 <= time }
         if let deadline = uncorrelatableNativeEventDeadline, deadline <= time {
             uncorrelatableNativeEventDeadline = nil
         }
         var actions: [DeferredAction] = []
 
-        let expiredRecognitions = pendingRecognitions.filter { $0.deadline <= time }
+        var expiredRecognitions: [PendingRecognition] = []
+        if let firstExpiredIndex = pendingRecognitions.firstIndex(where: { $0.deadline <= time }) {
+            var remaining = Array(pendingRecognitions[..<firstExpiredIndex])
+            for recognition in pendingRecognitions[firstExpiredIndex...] {
+                if recognition.deadline <= time {
+                    expiredRecognitions.append(recognition)
+                } else {
+                    remaining.append(recognition)
+                }
+            }
+            pendingRecognitions = remaining
+        }
         var resolvedBufferedRecognition: PendingRecognition?
         if let bufferedDeadline, bufferedDeadline <= time, !bufferedEvents.isEmpty {
             resolvedBufferedRecognition = expiredRecognitions.first {
@@ -1583,7 +1646,6 @@ struct TrackpadMiddleClickArbiter: Sendable {
                 actions.append(.abandonTipTapRecognition(episodeID))
             }
         }
-        pendingRecognitions.removeAll { $0.deadline <= time }
         if let convertedReleaseDeadline, convertedReleaseDeadline <= time, convertedButton != nil {
             actions.append(.releaseConvertedMiddleButton)
             clearConvertedState()
@@ -2541,16 +2603,13 @@ final class TrackpadMiddleClickCoordinator: @unchecked Sendable {
     }
 
     private func pruneNativeClickOwnership(at time: TimeInterval) {
-        nativeOriginsByClick = nativeOriginsByClick.filter {
-            if $0.value.terminalDisposition != nil {
-                // Exact terminal pairs are bounded by the per-button capacity and must
-                // outlive watchdog balancing and resets until their matching Up arrives.
-                return true
-            }
-            return time - $0.value.beganAt <= Self.nativeClickOwnershipWindow
+        // Exact terminal pairs are bounded by the per-button capacity and must
+        // outlive watchdog balancing and resets until their matching Up arrives.
+        nativeOriginsByClick.pruneValues {
+            $0.terminalDisposition == nil && time - $0.beganAt > Self.nativeClickOwnershipWindow
         }
-        ambiguousNativeDownDepthByButton = ambiguousNativeDownDepthByButton.filter {
-            time - $0.value.beganAt <= Self.nativeClickOwnershipWindow
+        ambiguousNativeDownDepthByButton.pruneValues {
+            time - $0.beganAt > Self.nativeClickOwnershipWindow
         }
     }
 
@@ -2778,6 +2837,13 @@ final class TrackpadMiddleClickCoordinator: @unchecked Sendable {
             pendingPhysicalClick.gesture,
             pendingPhysicalClick.deviceID
         )
+    }
+}
+
+extension Dictionary {
+    mutating func pruneValues(where shouldRemove: (Value) -> Bool) {
+        guard values.contains(where: shouldRemove) else { return }
+        self = filter { !shouldRemove($0.value) }
     }
 }
 

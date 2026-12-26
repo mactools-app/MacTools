@@ -396,6 +396,83 @@ final class TrackpadGestureStoreTests: XCTestCase {
         XCTAssertFalse(reloaded.didPersistPortablePreferencesDuringInitialization)
     }
 
+    func testIndexedLookupsStayInParityAcrossMutationsReassignmentsAndRestore() throws {
+        let storage = TrackpadGestureMemoryStorage()
+        let store = TrackpadGestureStore(storage: storage, legacyMiddleClick: nil)
+
+        func assertIndexParity() {
+            for (index, gesture) in TrackpadGesture.configurableCases.enumerated() {
+                XCTAssertEqual(gesture.settingsOrder, index)
+                let expected = store.mappings.first { $0.gesture == gesture }
+                XCTAssertEqual(store.mapping(for: gesture), expected)
+                XCTAssertEqual(store.conflictingMapping(for: gesture), expected)
+                if let expected {
+                    XCTAssertNil(store.conflictingMapping(for: gesture, excludingID: expected.id))
+                }
+            }
+            let expectedEnabled = Set(store.mappings.filter(\.isEnabled).map(\.gesture))
+            XCTAssertEqual(store.enabledGestures, expectedEnabled)
+            let expectedAvailable = TrackpadGesture.configurableCases.filter { gesture in
+                !store.mappings.contains { $0.gesture == gesture }
+            }
+            XCTAssertEqual(store.availableGestures(), expectedAvailable)
+        }
+
+        let first = TrackpadGestureMapping(
+            gesture: .tipTapLeftOneFixed,
+            action: .middleClick,
+            isEnabled: false
+        )
+        let second = TrackpadGestureMapping(
+            gesture: .threeFingerTap,
+            action: .keyboardShortcut(ShortcutBinding(keyCode: 1, modifiers: [.command])),
+            isEnabled: true
+        )
+        let third = TrackpadGestureMapping(
+            gesture: .fourFingerLongTouch,
+            action: .keyboardShortcut(ShortcutBinding(keyCode: 2, modifiers: [.command])),
+            isEnabled: true
+        )
+
+        XCTAssertTrue(store.save(first))
+        XCTAssertTrue(store.save(second))
+        XCTAssertTrue(store.save(third))
+        assertIndexParity()
+
+        XCTAssertTrue(store.setEnabled(true, id: first.id))
+        XCTAssertTrue(store.setEnabled(false, id: second.id))
+        assertIndexParity()
+
+        XCTAssertTrue(store.delete(id: second.id))
+        var reassigned = first
+        reassigned.isEnabled = true
+        reassigned.gesture = .threeFingerTap
+        XCTAssertTrue(store.save(reassigned))
+        assertIndexParity()
+
+        storage.blockedSetKeys = ["mappings"]
+        var blocked = reassigned
+        blocked.action = .action(ActionReference(
+            key: ActionKey(providerID: "test", actionID: "blocked")
+        ))
+        XCTAssertFalse(store.save(blocked))
+        XCTAssertFalse(store.setEnabled(false, id: reassigned.id))
+        XCTAssertFalse(store.delete(id: reassigned.id))
+        assertIndexParity()
+        storage.blockedSetKeys = []
+
+        let backup = try XCTUnwrap(store.portableBackup())
+        let restored = TrackpadGestureStore(
+            storage: TrackpadGestureMemoryStorage(),
+            legacyMiddleClick: nil
+        )
+        XCTAssertTrue(restored.restorePortableBackup(backup))
+        XCTAssertEqual(restored.mappings, store.mappings)
+        XCTAssertEqual(restored.enabledGestures, store.enabledGestures)
+        XCTAssertEqual(restored.mapping(for: .threeFingerTap), reassigned)
+        XCTAssertNil(restored.mapping(for: .tipTapLeftOneFixed))
+    }
+
 }
 
 @MainActor
@@ -705,6 +782,125 @@ final class TrackpadGesturesPluginTests: XCTestCase {
         up.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
         XCTAssertTrue(session.handleNativeEventForTests(type: .leftMouseUp, event: up))
         XCTAssertFalse(reported.value)
+    }
+
+    func testIndexedEngineAndRuleDispatchPreservePriorityAndDuplicateContactSemantics() {
+        var engine = TrackpadGestureEngine(gestures: [
+            .tipTapLeftTwoFixed,
+            .threeFingerTap,
+            .twoFingerClick,
+        ])
+        _ = engine.process(TrackpadContactFrame(deviceID: 1, timestamp: 0.0, contacts: []))
+        _ = engine.process(TrackpadContactFrame(deviceID: 1, timestamp: 0.01, contacts: [
+            .init(identifier: 1, x: 0.4, y: 0.5),
+            .init(identifier: 2, x: 0.7, y: 0.5),
+        ]))
+        _ = engine.process(TrackpadContactFrame(deviceID: 1, timestamp: 0.10, contacts: [
+            .init(identifier: 1, x: 0.4, y: 0.5),
+            .init(identifier: 2, x: 0.7, y: 0.5),
+        ]))
+        _ = engine.process(TrackpadContactFrame(deviceID: 1, timestamp: 0.11, contacts: [
+            .init(identifier: 1, x: 0.4, y: 0.5),
+            .init(identifier: 2, x: 0.7, y: 0.5),
+            .init(identifier: 3, x: 0.1, y: 0.5),
+        ]))
+        XCTAssertEqual(
+            engine.process(TrackpadContactFrame(deviceID: 1, timestamp: 0.15, contacts: [
+                .init(identifier: 1, x: 0.4, y: 0.5),
+                .init(identifier: 2, x: 0.7, y: 0.5),
+            ])).recognized,
+            [.tipTapLeftTwoFixed]
+        )
+        XCTAssertTrue(
+            engine.process(TrackpadContactFrame(deviceID: 1, timestamp: 0.18, contacts: []))
+                .recognized.isEmpty
+        )
+        XCTAssertEqual(
+            engine.testingSnapshot(for: .twoFingerClick, deviceID: 1)?.phase,
+            .physicalClick
+        )
+
+        var duplicateContactEngine = TrackpadGestureEngine(gestures: [.threeFingerTap])
+        _ = duplicateContactEngine.process(
+            TrackpadContactFrame(deviceID: 1, timestamp: 0.0, contacts: [])
+        )
+        _ = duplicateContactEngine.process(
+            TrackpadContactFrame(deviceID: 1, timestamp: 0.01, contacts: [
+                .init(identifier: 1, x: 0.9, y: 0.9),
+                .init(identifier: 2, x: 0.5, y: 0.5),
+                .init(identifier: 3, x: 0.8, y: 0.5),
+                .init(identifier: 1, x: 0.2, y: 0.5),
+            ])
+        )
+        _ = duplicateContactEngine.process(
+            TrackpadContactFrame(deviceID: 1, timestamp: 0.03, contacts: [
+                .init(identifier: 1, x: 0.201, y: 0.5),
+                .init(identifier: 2, x: 0.5, y: 0.5),
+                .init(identifier: 3, x: 0.8, y: 0.5),
+            ])
+        )
+        XCTAssertEqual(
+            duplicateContactEngine.process(
+                TrackpadContactFrame(deviceID: 1, timestamp: 0.06, contacts: [])
+            ).recognized,
+            [.threeFingerTap]
+        )
+
+        let fixture = makePlugin()
+        let firstAction = TrackpadGestureAction.keyboardShortcut(
+            ShortcutBinding(keyCode: UInt16(kVK_ANSI_A), modifiers: [.command])
+        )
+        let secondAction = TrackpadGestureAction.keyboardShortcut(
+            ShortcutBinding(keyCode: UInt16(kVK_ANSI_B), modifiers: [.command])
+        )
+        let enabledMapping = TrackpadGestureMapping(
+            gesture: .threeFingerLongTouch,
+            action: firstAction,
+            isEnabled: true
+        )
+        let disabledMapping = TrackpadGestureMapping(
+            gesture: .fourFingerLongTouch,
+            action: secondAction,
+            isEnabled: false
+        )
+        XCTAssertTrue(fixture.plugin.store.save(enabledMapping))
+        XCTAssertTrue(fixture.plugin.store.save(disabledMapping))
+        fixture.plugin.configurationDidChange()
+
+        fixture.session.recognize(.fourFingerLongTouch)
+        XCTAssertTrue(fixture.executor.actions.isEmpty)
+        fixture.session.recognize(.threeFingerLongTouch)
+        XCTAssertEqual(fixture.executor.actions, [firstAction])
+
+        XCTAssertTrue(fixture.plugin.store.setEnabled(true, id: disabledMapping.id))
+        XCTAssertTrue(fixture.plugin.store.setEnabled(false, id: enabledMapping.id))
+        fixture.plugin.configurationDidChange()
+
+        fixture.session.recognize(.threeFingerLongTouch)
+        fixture.session.recognize(.fourFingerLongTouch)
+        XCTAssertEqual(fixture.executor.actions, [firstAction, secondAction])
+    }
+
+    func testPhysicalClickOnlySuppressionPreservesFirstTouchGestureAfterUpdate() {
+        var engine = TrackpadGestureEngine(gestures: [.twoFingerClick])
+        _ = engine.process(TrackpadContactFrame(deviceID: 1, timestamp: 0.0, contacts: []))
+        engine.beginSuppression(activeDeviceIDs: [])
+        engine.updateGestures([.twoFingerClick, .threeFingerTap])
+
+        let threeContacts = [
+            TrackpadContactSnapshot(identifier: 1, x: 0.2, y: 0.5),
+            TrackpadContactSnapshot(identifier: 2, x: 0.5, y: 0.5),
+            TrackpadContactSnapshot(identifier: 3, x: 0.8, y: 0.5),
+        ]
+        XCTAssertTrue(
+            engine.process(TrackpadContactFrame(deviceID: 1, timestamp: 1.0, contacts: threeContacts))
+                .recognized.isEmpty
+        )
+        XCTAssertEqual(
+            engine.process(TrackpadContactFrame(deviceID: 1, timestamp: 1.05, contacts: []))
+                .recognized,
+            [.threeFingerTap]
+        )
     }
 
     private func makeMiddleClickSession(
