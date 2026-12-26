@@ -21,17 +21,22 @@ struct AutoInputHUDPresentationRequest: Sendable {
     let reason: AutoInputHUDTriggerReason
 }
 
+enum AutoInputHUDApplicationIdentifier: Equatable, Sendable {
+    case process(pid_t)
+    case fallback(String)
+}
+
 struct AutoInputHUDTriggerPolicy {
-    private var applicationID: String?
+    private var applicationID: AutoInputHUDApplicationIdentifier?
     private var sourceID: String?
     private var focusedElementID: AutoInputEditableFocusIdentity?
-    private var pendingPresentation: AutoInputHUDPresentationRequest?
+    private var pendingReason: AutoInputHUDTriggerReason?
 
     init(currentSourceID: String?) {
         sourceID = currentSourceID
     }
 
-    mutating func applicationDidActivate(_ applicationID: String) -> Bool {
+    mutating func applicationDidActivate(_ applicationID: AutoInputHUDApplicationIdentifier) -> Bool {
         guard self.applicationID != applicationID else { return false }
         self.applicationID = applicationID
         schedulePresentation(reason: .applicationActivation)
@@ -50,8 +55,8 @@ struct AutoInputHUDTriggerPolicy {
     ) {
         guard let focusedElementID else {
             self.focusedElementID = nil
-            if pendingPresentation?.reason == .editableFocus {
-                pendingPresentation = nil
+            if pendingReason == .editableFocus {
+                pendingReason = nil
             }
             return
         }
@@ -61,26 +66,27 @@ struct AutoInputHUDTriggerPolicy {
     }
 
     mutating func consumePresentation() -> AutoInputHUDPresentationRequest? {
-        defer { pendingPresentation = nil }
-        return pendingPresentation
+        guard let pendingReason else { return nil }
+        self.pendingReason = nil
+        return AutoInputHUDPresentationRequest(
+            id: AutoInputHUDPresentationID(),
+            reason: pendingReason
+        )
     }
 
     mutating func reset(currentSourceID: String?) {
         applicationID = nil
         sourceID = currentSourceID
         focusedElementID = nil
-        pendingPresentation = nil
+        pendingReason = nil
     }
 
     private mutating func schedulePresentation(reason: AutoInputHUDTriggerReason) {
-        if let pendingPresentation,
-           pendingPresentation.reason.rawValue > reason.rawValue {
+        if let pendingReason,
+           pendingReason.rawValue > reason.rawValue {
             return
         }
-        pendingPresentation = AutoInputHUDPresentationRequest(
-            id: AutoInputHUDPresentationID(),
-            reason: reason
-        )
+        pendingReason = reason
     }
 }
 
@@ -88,10 +94,10 @@ struct AutoInputHUDFrequencyPolicy {
     private var wasReducingFrequentPresentations = false
     private var lastPresentedSourceID: String?
     private var lastPresentationTime: TimeInterval?
-    private var lastObservedApplicationID: String?
+    private var lastObservedApplicationID: AutoInputHUDApplicationIdentifier?
     private var appSwitchCount = 0
 
-    mutating func applicationDidChange(to applicationID: String) {
+    mutating func applicationDidChange(to applicationID: AutoInputHUDApplicationIdentifier) {
         guard let lastObservedApplicationID else {
             self.lastObservedApplicationID = applicationID
             return
@@ -140,7 +146,7 @@ struct AutoInputHUDFrequencyPolicy {
         return true
     }
 
-    mutating func reset(currentApplicationID: String? = nil) {
+    mutating func reset(currentApplicationID: AutoInputHUDApplicationIdentifier? = nil) {
         wasReducingFrequentPresentations = false
         lastPresentedSourceID = nil
         lastPresentationTime = nil
@@ -190,6 +196,7 @@ final class AutoInputController: ObservableObject {
         category: "AutoInputPlugin"
     )
 
+    private var sourcesByID: [String: AutoInputSource] = [:]
     private var currentApplication: AutoInputApplication?
     private var focusedElement: AutoInputEditableFocus?
     private var isStarted = false
@@ -250,7 +257,9 @@ final class AutoInputController: ObservableObject {
         self.switchErrorMessage = switchErrorMessage
         self.keyboardModeErrorMessage = keyboardModeErrorMessage
         self.keyboardModeRetryDelays = keyboardModeRetryDelays
-        self.sources = sourceController.sources
+        let initialSources = sourceController.sources
+        self.sources = initialSources
+        self.sourcesByID = Self.makeSourceIndex(from: initialSources)
         self.isAccessibilityGranted = accessibilityCheck.isTrusted
         self.appliedHUDReminderPreferences = AutoInputHUDReminderPreferences(
             reducesFrequency: store.reducesFrequentHUDPresentations,
@@ -348,7 +357,7 @@ final class AutoInputController: ObservableObject {
         hudTriggerPolicy.reset(currentSourceID: sourceController.currentSourceID)
         hudFrequencyPolicy.reset()
         sourceController.refresh()
-        sources = sourceController.sources
+        syncSources(sourceController.sources)
         synchronizeHUDReminderPreferences()
         refreshAccessibilityPermission(prompt: false)
         reconcilePermissionObservation()
@@ -360,7 +369,7 @@ final class AutoInputController: ObservableObject {
         refreshAccessibilityPermission(prompt: false)
         reconcilePermissionObservation()
         sourceController.refresh()
-        sources = sourceController.sources
+        syncSources(sourceController.sources)
         reconcileActiveServices()
         onStateChange?()
     }
@@ -375,7 +384,7 @@ final class AutoInputController: ObservableObject {
     func settingsVisibilityDidChange(_ isVisible: Bool) {
         guard isVisible else { return }
         sourceController.refresh()
-        sources = sourceController.sources
+        syncSources(sourceController.sources)
         onStateChange?()
     }
 
@@ -383,8 +392,8 @@ final class AutoInputController: ObservableObject {
         guard sourceController.currentSourceID != id else { return }
 
         sourceController.refresh()
-        sources = sourceController.sources
-        guard sources.contains(where: { $0.id == id }) else {
+        syncSources(sourceController.sources)
+        guard containsSource(id: id) else {
             throw AutoInputSourceError.sourceUnavailable
         }
 
@@ -400,22 +409,36 @@ final class AutoInputController: ObservableObject {
         return isAccessibilityGranted
     }
 
+    func source(for id: String) -> AutoInputSource? {
+        sourcesByID[id]
+    }
+
+    func containsSource(id: String) -> Bool {
+        sourcesByID[id] != nil
+    }
+
     func target(for bundleIdentifier: String) -> AutoInputTarget? {
-        let availableSources = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
-        if let rule = store.rule(for: bundleIdentifier),
-           let source = availableSources[rule.inputSourceID] {
+        target(for: bundleIdentifier, rule: store.rule(for: bundleIdentifier))
+    }
+
+    private func target(
+        for bundleIdentifier: String,
+        rule: AutoInputRule?
+    ) -> AutoInputTarget? {
+        if let rule,
+           let source = sourcesByID[rule.inputSourceID] {
             return AutoInputTarget(source: source, reason: .fixedRule)
         }
         if store.remembersLastInputSource,
            let rememberedID = store.rememberedInputSourceID(for: bundleIdentifier),
-           let source = availableSources[rememberedID] {
+           let source = sourcesByID[rememberedID] {
             return AutoInputTarget(source: source, reason: .remembered)
         }
         return nil
     }
 
     private func handleSourcesChanged() {
-        sources = sourceController.sources
+        syncSources(sourceController.sources)
         rememberCurrentSourceIfNeeded()
         let sourceChanged = hudTriggerPolicy.inputSourceDidChange(
             to: sourceController.currentSourceID
@@ -434,7 +457,14 @@ final class AutoInputController: ObservableObject {
         // A fresh activation supersedes a pending retry: the desired mode is derived again
         // right below, so the retry would only duplicate this work.
         cancelKeyboardModeRetry()
-        applyKeyboardMode(for: application.bundleIdentifier)
+        let shouldApplyKeyboardMode = keyboardModeActive
+        let shouldAutoSwitch = autoSwitchActive
+        let rule = (shouldApplyKeyboardMode || shouldAutoSwitch)
+            ? store.rule(for: application.bundleIdentifier)
+            : nil
+        if shouldApplyKeyboardMode {
+            applyKeyboardMode(rule?.keyboardMode ?? .system)
+        }
         let applicationIdentifier = hudApplicationIdentifier(
             processIdentifier: application.processIdentifier,
             fallback: application.bundleIdentifier
@@ -459,14 +489,13 @@ final class AutoInputController: ObservableObject {
                 hudTriggerPolicy.editableFocusDidChange(to: nil)
             }
         }
-        if let inputSourceOwnerBeforeActivation,
-           inputSourceOwnerBeforeActivation != application.bundleIdentifier {
-            rememberCurrentSourceIfNeeded(for: inputSourceOwnerBeforeActivation)
-        } else if inputSourceOwnerBeforeActivation == nil,
-                  let previousApplication = currentApplication,
-                  previousApplication.bundleIdentifier != application.bundleIdentifier {
-            rememberCurrentSourceIfNeeded(for: previousApplication.bundleIdentifier)
-        }
+        let cachedCurrentSourceID = rememberCurrentSourceIfPossible(
+            for: previousInputSourceOwnerBundleIdentifier(
+                inputSourceOwnerBeforeActivation: inputSourceOwnerBeforeActivation,
+                activatingBundleIdentifier: application.bundleIdentifier
+            ),
+            autoSwitchActive: shouldAutoSwitch
+        )
         currentApplication = application
         inputSourceOwnerBundleIdentifier = application.bundleIdentifier
         operationGeneration += 1
@@ -478,12 +507,13 @@ final class AutoInputController: ObservableObject {
             }
         }
 
-        guard autoSwitchActive else { return }
-        guard let target = target(for: application.bundleIdentifier) else {
+        guard shouldAutoSwitch else { return }
+        guard let target = target(for: application.bundleIdentifier, rule: rule) else {
             clearErrorIfNeeded()
             return
         }
-        guard target.source.id != sourceController.currentSourceID else {
+        let activeSourceID = cachedCurrentSourceID ?? sourceController.currentSourceID
+        guard target.source.id != activeSourceID else {
             clearErrorIfNeeded()
             return
         }
@@ -496,7 +526,9 @@ final class AutoInputController: ObservableObject {
 
             shouldRefreshHUD = hudTriggerPolicy.inputSourceDidChange(to: target.source.id)
                 || shouldRefreshHUD
-            errorMessage = nil
+            if errorMessage != nil {
+                errorMessage = nil
+            }
             if store.remembersLastInputSource {
                 store.remember(inputSourceID: target.source.id, for: application.bundleIdentifier)
             }
@@ -507,6 +539,37 @@ final class AutoInputController: ObservableObject {
             errorMessage = switchErrorMessage()
             onStateChange?()
         }
+    }
+
+    private func previousInputSourceOwnerBundleIdentifier(
+        inputSourceOwnerBeforeActivation: String?,
+        activatingBundleIdentifier: String
+    ) -> String? {
+        if let inputSourceOwnerBeforeActivation {
+            return inputSourceOwnerBeforeActivation != activatingBundleIdentifier
+                ? inputSourceOwnerBeforeActivation
+                : nil
+        }
+        if let previousApplication = currentApplication,
+           previousApplication.bundleIdentifier != activatingBundleIdentifier {
+            return previousApplication.bundleIdentifier
+        }
+        return nil
+    }
+
+    private func rememberCurrentSourceIfPossible(
+        for bundleIdentifier: String?,
+        autoSwitchActive: Bool
+    ) -> String?? {
+        guard autoSwitchActive,
+              store.remembersLastInputSource,
+              let bundleIdentifier
+        else { return nil }
+        let sourceID = sourceController.currentSourceID
+        if let sourceID, sourcesByID[sourceID] != nil {
+            store.remember(inputSourceID: sourceID, for: bundleIdentifier)
+        }
+        return .some(sourceID)
     }
 
     private func rememberCurrentSourceIfNeeded() {
@@ -521,17 +584,9 @@ final class AutoInputController: ObservableObject {
         store.remember(inputSourceID: sourceID, for: bundleIdentifier)
     }
 
-    private func rememberCurrentSourceIfNeeded(for bundleIdentifier: String) {
-        guard !defersAutomaticActionsUntilApplicationActivation, autoSwitchActive, store.remembersLastInputSource,
-              let sourceID = validCurrentSourceID
-        else { return }
-
-        store.remember(inputSourceID: sourceID, for: bundleIdentifier)
-    }
-
     private var validCurrentSourceID: String? {
         guard let sourceID = sourceController.currentSourceID,
-              sources.contains(where: { $0.id == sourceID })
+              sourcesByID[sourceID] != nil
         else { return nil }
         return sourceID
     }
@@ -591,10 +646,29 @@ final class AutoInputController: ObservableObject {
         if active {
             sourceController.start()
             sourceController.refresh()
-            sources = sourceController.sources
+            syncSources(sourceController.sources)
         } else {
             sourceController.stop()
         }
+    }
+
+    private func syncSources(_ updatedSources: [AutoInputSource]) {
+        let sourcesChanged = sources != updatedSources
+        sources = updatedSources
+        if sourcesChanged {
+            sourcesByID = Self.makeSourceIndex(from: updatedSources)
+        }
+    }
+
+    private static func makeSourceIndex(
+        from sources: [AutoInputSource]
+    ) -> [String: AutoInputSource] {
+        var index: [String: AutoInputSource] = [:]
+        index.reserveCapacity(sources.count)
+        for source in sources where index[source.id] == nil {
+            index[source.id] = source
+        }
+        return index
     }
 
     private func setApplicationMonitoring(active: Bool) {
@@ -638,11 +712,6 @@ final class AutoInputController: ObservableObject {
         isFocusMonitoringActive = false
         focusedElement = nil
         hudPresenter.dismiss()
-    }
-
-    private func applyKeyboardMode(for bundleIdentifier: String) {
-        guard isStarted, isInteractive, store.hasKeyboardModeRules else { return }
-        applyKeyboardMode(store.rule(for: bundleIdentifier)?.keyboardMode ?? .system)
     }
 
     private func applyKeyboardMode(_ mode: AutoInputKeyboardMode) {
@@ -748,7 +817,7 @@ final class AutoInputController: ObservableObject {
         }
         guard let application = applicationMonitor.frontmostApplication ?? currentApplication
         else { return }
-        applyKeyboardMode(for: application.bundleIdentifier)
+        applyKeyboardMode(store.rule(for: application.bundleIdentifier)?.keyboardMode ?? .system)
     }
 
     /// Waking up or unlocking can reset the top row without an application activation, so
@@ -804,14 +873,20 @@ final class AutoInputController: ObservableObject {
     private func transitionInputSourceOwnerIfNeeded(to bundleIdentifier: String) {
         guard !defersAutomaticActionsUntilApplicationActivation else { return }
         guard inputSourceOwnerBundleIdentifier != bundleIdentifier else { return }
-        if let previousBundleIdentifier = inputSourceOwnerBundleIdentifier {
-            rememberCurrentSourceIfNeeded(for: previousBundleIdentifier)
-        }
+        let shouldAutoSwitch = autoSwitchActive
+        let cachedCurrentSourceID = rememberCurrentSourceIfPossible(
+            for: inputSourceOwnerBundleIdentifier,
+            autoSwitchActive: shouldAutoSwitch
+        )
         inputSourceOwnerBundleIdentifier = bundleIdentifier
 
-        guard autoSwitchActive,
-              let target = target(for: bundleIdentifier),
-              target.source.id != sourceController.currentSourceID else {
+        guard shouldAutoSwitch,
+              let target = target(for: bundleIdentifier) else {
+            clearErrorIfNeeded()
+            return
+        }
+        let activeSourceID = cachedCurrentSourceID ?? sourceController.currentSourceID
+        guard target.source.id != activeSourceID else {
             clearErrorIfNeeded()
             return
         }
@@ -819,7 +894,9 @@ final class AutoInputController: ObservableObject {
         do {
             try sourceController.selectSource(id: target.source.id)
             _ = hudTriggerPolicy.inputSourceDidChange(to: target.source.id)
-            errorMessage = nil
+            if errorMessage != nil {
+                errorMessage = nil
+            }
             if store.remembersLastInputSource {
                 store.remember(inputSourceID: target.source.id, for: bundleIdentifier)
             }
@@ -837,7 +914,7 @@ final class AutoInputController: ObservableObject {
         guard hudActive,
               let focusedElement,
               let sourceID = sourceController.currentSourceID,
-              let source = sources.first(where: { $0.id == sourceID }),
+              let source = sourcesByID[sourceID],
               let presentation = hudTriggerPolicy.consumePresentation()
         else { return }
         guard hudFrequencyPolicy.shouldPresent(
@@ -873,7 +950,7 @@ final class AutoInputController: ObservableObject {
 
     private func cycleToNextInputSourceFromHUD() {
         sourceController.refresh()
-        sources = sourceController.sources
+        syncSources(sourceController.sources)
         guard sources.count > 1,
               let currentSourceID = validCurrentSourceID,
               let currentIndex = sources.firstIndex(where: { $0.id == currentSourceID })
@@ -934,7 +1011,7 @@ final class AutoInputController: ObservableObject {
         return focusProcessIdentifier == applicationProcessIdentifier
     }
 
-    private func hudApplicationIdentifier(for focus: AutoInputEditableFocus) -> String {
+    private func hudApplicationIdentifier(for focus: AutoInputEditableFocus) -> AutoInputHUDApplicationIdentifier {
         hudApplicationIdentifier(
             processIdentifier: focus.applicationProcessIdentifier,
             fallback: focus.applicationBundleIdentifier
@@ -955,8 +1032,9 @@ final class AutoInputController: ObservableObject {
     private func hudApplicationIdentifier(
         processIdentifier: pid_t?,
         fallback: String
-    ) -> String {
-        processIdentifier.map { "pid:\($0)" } ?? fallback
+    ) -> AutoInputHUDApplicationIdentifier {
+        processIdentifier.map(AutoInputHUDApplicationIdentifier.process)
+            ?? .fallback(fallback)
     }
 
     private func refreshAccessibilityPermission(prompt: Bool) {
@@ -1018,7 +1096,7 @@ final class AutoInputController: ObservableObject {
         hudFrequencyPolicy.reset(currentApplicationID: currentHUDApplicationIdentifier)
     }
 
-    private var currentHUDApplicationIdentifier: String? {
+    private var currentHUDApplicationIdentifier: AutoInputHUDApplicationIdentifier? {
         if let focusedElement {
             return hudApplicationIdentifier(for: focusedElement)
         }
