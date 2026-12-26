@@ -156,6 +156,63 @@ final class DockLockPluginTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(monitor.stopCallCount, 1)
     }
 
+    func testActionShortcutSettingsConfigurationCoversCanonicalActionsAfterMainSection() throws {
+        let plugin = DockLockPlugin(
+            context: makeContext(),
+            monitor: MockDockLockMonitor(),
+            accessibilityTrusted: { true }
+        )
+
+        let configuration = plugin.actionShortcutSettingsConfiguration
+        let definedActionIDs = Set(plugin.actionDefinitions.map(\.key.actionID))
+        let catalogActionIDs = Set(plugin.actionCatalogEntries.map(\.reference.key.actionID))
+
+        XCTAssertFalse(configuration.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse(
+            (configuration.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        )
+        XCTAssertEqual(configuration.systemImage, "command")
+        XCTAssertEqual(configuration.actionIDs, definedActionIDs)
+        XCTAssertEqual(configuration.actionIDs, catalogActionIDs)
+
+        let settingsPage = try XCTUnwrap(plugin.settingsPage)
+        guard case let .form(sections) = settingsPage.body else {
+            XCTFail("Expected declarative form settings page")
+            return
+        }
+        let mainSection = try XCTUnwrap(sections.first)
+        XCTAssertEqual(configuration.placementAfterSectionID, mainSection.id)
+    }
+
+    func testSettingsRowIncludesLocalizedSearchKeywords() throws {
+        let plugin = DockLockPlugin(
+            context: makeContext(),
+            monitor: MockDockLockMonitor(),
+            accessibilityTrusted: { true }
+        )
+
+        let settingsPage = try XCTUnwrap(plugin.settingsPage)
+        guard case let .form(sections) = settingsPage.body else {
+            XCTFail("Expected declarative form settings page")
+            return
+        }
+        let mainSection = try XCTUnwrap(sections.first)
+        guard case let .rows(rows) = mainSection.content else {
+            XCTFail("Expected declarative rows in main settings section")
+            return
+        }
+        let enableRow = try XCTUnwrap(rows.first)
+        let keywordSet = Set(enableRow.keywords)
+
+        XCTAssertTrue(keywordSet.contains(plugin.metadata.title))
+        XCTAssertTrue(keywordSet.contains("Dock"))
+        for entry in plugin.actionCatalogEntries {
+            XCTAssertTrue(keywordSet.contains(entry.title))
+        }
+        let accessibilityTitle = try XCTUnwrap(plugin.permissionRequirements.first?.title)
+        XCTAssertTrue(keywordSet.contains(accessibilityTitle))
+    }
+
     private func makeContext(isEnabled: Bool? = nil) -> PluginRuntimeContext {
         let storage = DockLockMemoryStorage()
         if let isEnabled {

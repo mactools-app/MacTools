@@ -249,7 +249,11 @@ private struct DockLockPluginProvider: PluginProvider {
 
 @MainActor
 final class DockLockPlugin:
-    MacToolsPlugin, AccessibilityPermissionRefreshing, PluginActionProviding, PluginActionPermissionProviding {
+    MacToolsPlugin,
+    AccessibilityPermissionRefreshing,
+    PluginActionProviding,
+    PluginActionPermissionProviding,
+    PluginActionShortcutSettingsProviding {
     var panelItems: [PluginPanelItem] {
         let state = rowState
         let descriptor = rowDescriptor
@@ -391,7 +395,7 @@ final class DockLockPlugin:
             PluginPermissionRequirement(
                 id: PermissionID.accessibility,
                 kind: .accessibility,
-                title: localization.string("permission.accessibility.title", defaultValue: "辅助功能"),
+                title: accessibilityPermissionTitle,
                 description: localization.string(
                     "permission.accessibility.description",
                     defaultValue: "用于在屏幕底部拦截鼠标移动，防止程序坞跳到其他显示器。"
@@ -401,6 +405,19 @@ final class DockLockPlugin:
     }
 
     var shortcutDefinitions: [PluginShortcutDefinition] { [] }
+
+    var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
+        PluginActionShortcutSettingsConfiguration(
+            title: localization.string("settings.shortcuts.title", defaultValue: "快捷键"),
+            description: localization.string(
+                "settings.shortcuts.description",
+                defaultValue: "为切换、开启或关闭程序坞锁定设置全局快捷键。"
+            ),
+            systemImage: "command",
+            actionIDs: [ActionID.toggle, ActionID.setEnabled],
+            placementAfterSectionID: SettingsID.section
+        )
+    }
 
     var actionDefinitions: [ActionDefinition] {
         [
@@ -445,7 +462,7 @@ final class DockLockPlugin:
         [
             ActionCatalogEntry(
                 reference: toggleActionReference,
-                title: localization.string("action.toggle.title", defaultValue: "切换程序坞锁定"),
+                title: toggleActionTitle,
                 subtitle: panelSubtitle,
                 presentationState: isEnabled && isAccessibilityGranted && lastErrorMessage == nil
                     ? .active
@@ -453,11 +470,11 @@ final class DockLockPlugin:
             ),
             ActionCatalogEntry(
                 reference: actionReference(enabled: true),
-                title: localization.string("action.enable.title", defaultValue: "开启程序坞锁定")
+                title: enableActionTitle
             ),
             ActionCatalogEntry(
                 reference: actionReference(enabled: false),
-                title: localization.string("action.disable.title", defaultValue: "关闭程序坞锁定")
+                title: disableActionTitle
             ),
         ]
     }
@@ -533,6 +550,14 @@ final class DockLockPlugin:
                                 defaultValue: "开启后防止程序坞在多显示器之间意外移动。"
                             ),
                             systemImage: "power",
+                            keywords: [
+                                metadata.title,
+                                toggleActionTitle,
+                                enableActionTitle,
+                                disableActionTitle,
+                                accessibilityPermissionTitle,
+                                "Dock",
+                            ],
                             error: lastErrorMessage,
                             control: .toggle(isOn: isEnabled)
                         ),
@@ -599,6 +624,22 @@ final class DockLockPlugin:
             runtimeError = .accessibilityRevoked
         }
         onStateChange?()
+    }
+
+    private var accessibilityPermissionTitle: String {
+        localization.string("permission.accessibility.title", defaultValue: "辅助功能")
+    }
+
+    private var toggleActionTitle: String {
+        localization.string("action.toggle.title", defaultValue: "切换程序坞锁定")
+    }
+
+    private var enableActionTitle: String {
+        localization.string("action.enable.title", defaultValue: "开启程序坞锁定")
+    }
+
+    private var disableActionTitle: String {
+        localization.string("action.disable.title", defaultValue: "关闭程序坞锁定")
     }
 
     private var panelSubtitle: String {
