@@ -33,7 +33,9 @@ public final class SystemDataPlugin: MacToolsPlugin, PluginSettingsPresenting {
     public var shortcutBindingResolver: ((String) -> ShortcutBinding?)?
     public var requestSettingsPresentation: (() -> Void)?
 
+    private var isActivated = false
     private var isExpanded = false
+    private var visibleSurfaceIDs: Set<String> = []
 
     private enum ControlID {
         static let rescan = "system-data-rescan"
@@ -75,7 +77,10 @@ public final class SystemDataPlugin: MacToolsPlugin, PluginSettingsPresenting {
                 descriptor: rowDescriptor,
                 state: rowState,
                 action: { [weak self] in self?.handleAction($0) }
-            ),
+            )
+            .onVisibilityChange { [weak self] visible in
+                self?.updateSurfaceVisibility(ItemID.row, isVisible: visible)
+            },
             .widget(
                 id: ItemID.widget,
                 initialPlacement: .dashboard,
@@ -95,7 +100,10 @@ public final class SystemDataPlugin: MacToolsPlugin, PluginSettingsPresenting {
                         )
                     )
                 }
-            ),
+            )
+            .onVisibilityChange { [weak self] visible in
+                self?.updateSurfaceVisibility(ItemID.widget, isVisible: visible)
+            },
         ]
     }
 
@@ -218,6 +226,7 @@ public final class SystemDataPlugin: MacToolsPlugin, PluginSettingsPresenting {
         dismiss: @escaping () -> Void
     ) -> PluginPanelDetailContent? {
         guard detailID == ItemID.widget else { return nil }
+        controller.scanIfIdle()
         return PluginPanelDetailContent(
             id: ItemID.widget,
             title: localization.string("widget.detail.title", defaultValue: "分类占用"),
@@ -311,12 +320,33 @@ public final class SystemDataPlugin: MacToolsPlugin, PluginSettingsPresenting {
     // MARK: - Lifecycle
 
     public func activate(context: PluginRuntimeContext) {
+        isActivated = true
         preferences.attach(storage: context.storage)
-        controller.scan()
+        if !visibleSurfaceIDs.isEmpty {
+            controller.scanIfIdle()
+        }
     }
 
     public func deactivate(reason: PluginDeactivationReason) {
-        controller.cancel()
+        isActivated = false
+        visibleSurfaceIDs.removeAll()
+        controller.cancelForDeactivation()
+    }
+
+    public func refresh() {
+        guard isActivated, !visibleSurfaceIDs.isEmpty else { return }
+        controller.scanIfIdle()
+    }
+
+    private func updateSurfaceVisibility(_ surfaceID: String, isVisible: Bool) {
+        if isVisible {
+            visibleSurfaceIDs.insert(surfaceID)
+            if isActivated {
+                controller.scanIfIdle()
+            }
+        } else {
+            visibleSurfaceIDs.remove(surfaceID)
+        }
     }
 }
 

@@ -684,7 +684,7 @@ enum PowerStatusLayout {
             + (snapshot.fullChargeCapacityMAH != nil || snapshot.designCapacityMAH != nil ? 1 : 0)
             + (snapshot.batteryHealthPercent != nil ? 1 : 0)
             + (snapshot.cycleCount != nil ? 1 : 0)
-            + (snapshot.estimatedTimeRemainingMinutes != nil || snapshot.showFullyCharged ? 1 : 0)
+            + (snapshot.showFullyCharged || snapshot.estimatedTimeRemainingMinutes != nil ? 1 : 0)
             + (snapshot.batteryTemperatureC != nil ? 1 : 0)
     }
 

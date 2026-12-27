@@ -499,47 +499,102 @@ struct DiskCleanGitStatusInspector: Sendable {
 /// repository (a single repo often has dozens of `node_modules`; spawning per item would multiply
 /// the 2s timeout by dozens).
 struct DiskCleanPurgeScanner: Sendable {
+    static let defaultMaxConcurrentInspections = 4
+
     private let discovery: DiskCleanPurgeDiscovery
     private let inspector: DiskCleanGitStatusInspector
+    private let maxConcurrentInspections: Int
 
     init(
         discovery: DiskCleanPurgeDiscovery = DiskCleanPurgeDiscovery(),
-        inspector: DiskCleanGitStatusInspector = DiskCleanGitStatusInspector()
+        inspector: DiskCleanGitStatusInspector = DiskCleanGitStatusInspector(),
+        maxConcurrentInspections: Int = defaultMaxConcurrentInspections
     ) {
         self.discovery = discovery
         self.inspector = inspector
+        self.maxConcurrentInspections = max(maxConcurrentInspections, 1)
     }
 
     func scan(roots: [String]) async -> DiskCleanPurgeScanResult {
         var reports: [DiskCleanPurgeRootReport] = []
+        reports.reserveCapacity(roots.count)
         var inspectedRepositories: [String: DiskCleanPurgeGitState] = [:]
 
         for root in roots {
             let discovered = await discoverInBackground(root: root)
-            var candidates: [DiskCleanPurgeCandidate] = []
-            candidates.reserveCapacity(discovered.items.count)
 
+            var pendingRepositories: [String] = []
+            var seenPending: Set<String> = []
             for item in discovered.items {
-                guard let repository = item.repositoryPath else {
-                    candidates.append(DiskCleanPurgeCandidate(item: item, gitState: .notInRepository))
-                    continue
+                if let repository = item.repositoryPath,
+                   inspectedRepositories[repository] == nil,
+                   seenPending.insert(repository).inserted {
+                    pendingRepositories.append(repository)
                 }
-                let state: DiskCleanPurgeGitState
-                if let cached = inspectedRepositories[repository] {
-                    state = cached
-                } else {
-                    state = await inspector.inspect(repositoryPath: repository)
+            }
+
+            if !pendingRepositories.isEmpty {
+                let newlyInspected = await inspectRepositories(pendingRepositories)
+                for (repository, state) in newlyInspected {
                     inspectedRepositories[repository] = state
                 }
-                candidates.append(DiskCleanPurgeCandidate(item: item, gitState: state))
+            }
+
+            let candidates = discovered.items.map { item -> DiskCleanPurgeCandidate in
+                guard let repository = item.repositoryPath else {
+                    return DiskCleanPurgeCandidate(item: item, gitState: .notInRepository)
+                }
+                let state = inspectedRepositories[repository]
+                    ?? .dirty(repositoryPath: repository, reason: .inspectionFailed("git 检查失败"))
+                return DiskCleanPurgeCandidate(item: item, gitState: state)
             }
 
             reports.append(
-                DiskCleanPurgeRootReport(root: root, status: discovered.status, candidates: candidates)
+                DiskCleanPurgeRootReport(
+                    root: discovered.root,
+                    status: discovered.status,
+                    candidates: candidates
+                )
             )
         }
 
         return DiskCleanPurgeScanResult(reports: reports)
+    }
+
+    private func inspectRepositories(
+        _ repositories: [String]
+    ) async -> [String: DiskCleanPurgeGitState] {
+        guard !repositories.isEmpty, !Task.isCancelled else { return [:] }
+        let inspector = self.inspector
+        let limit = min(maxConcurrentInspections, repositories.count)
+
+        return await withTaskGroup(
+            of: (String, DiskCleanPurgeGitState).self,
+            returning: [String: DiskCleanPurgeGitState].self
+        ) { group in
+            var nextIndex = 0
+            while nextIndex < limit, !Task.isCancelled {
+                let repository = repositories[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    (repository, await inspector.inspect(repositoryPath: repository))
+                }
+            }
+
+            var results: [String: DiskCleanPurgeGitState] = [:]
+            results.reserveCapacity(repositories.count)
+            while let (repository, state) = await group.next() {
+                results[repository] = state
+                if nextIndex < repositories.count, !Task.isCancelled {
+                    let nextRepository = repositories[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        (nextRepository, await inspector.inspect(repositoryPath: nextRepository))
+                    }
+                }
+            }
+            return results
+        }
     }
 
     /// Traversal blocks in `readdir`/`openat` and must not occupy Swift concurrency's cooperative

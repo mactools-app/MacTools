@@ -104,6 +104,48 @@ final class XcodeCleanScannerTests: XCTestCase {
         }
         do { _ = try await task.value; XCTFail("Cancelled directory sizing must stop") }
         catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertThrowsError(
+            try LocalXcodeCleanFileSystem().sizeOfItem(at: temp.path, isCancelled: { true })
+        ) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
+    func testCancellingScanInterruptsInFlightSizing() async throws {
+        let enteredSizing = DispatchSemaphore(value: 0)
+        let fileSystem = CancellableStubFileSystem(
+            paths: ["/allowed/item-0"],
+            onEnterSizing: { enteredSizing.signal() }
+        )
+        let catalog = XcodeCleanRuleCatalog(rules: [
+            XcodeCleanRule(id: "test.cancel", category: .derivedData, pathPatterns: ["/allowed/*"])
+        ])
+        let scanner = XcodeCleanScanner(
+            ruleCatalog: catalog,
+            fileSystem: fileSystem,
+            allowedRoots: ["/allowed"],
+            now: { Date(timeIntervalSince1970: 0) }
+        )
+
+        let scanTask = Task {
+            try await scanner.scan(categories: [.derivedData])
+        }
+
+        let started = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: enteredSizing.wait(timeout: .now() + 2) == .success)
+            }
+        }
+        XCTAssertTrue(started)
+        scanTask.cancel()
+
+        do {
+            _ = try await scanTask.value
+            XCTFail("Cancelling scan must throw CancellationError")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertTrue(fileSystem.observedCancellation)
     }
 
     func testSkipsCategoriesNotInRequest() async throws {
@@ -158,6 +200,103 @@ final class XcodeCleanScannerTests: XCTestCase {
         XCTAssertTrue(messages.contains { $0.text.contains("可清理") })
     }
 
+    func testConcurrentSizingPreservesCandidateOrderAndToleratesSingleItemError() async throws {
+        let paths = (0..<8).map { "/allowed/item-\($0)" }
+        let fileSystem = ConcurrentStubFileSystem(paths: paths, failingIndex: 2)
+        let catalog = XcodeCleanRuleCatalog(rules: [
+            XcodeCleanRule(id: "test.rule", category: .derivedData, pathPatterns: ["/allowed/*"])
+        ])
+        let scanner = XcodeCleanScanner(
+            ruleCatalog: catalog,
+            fileSystem: fileSystem,
+            allowedRoots: ["/allowed"],
+            now: { Date(timeIntervalSince1970: 0) }
+        )
+        let recorder = LogRecorder()
+        let result = try await scanner.scan(categories: [.derivedData]) { message in
+            await recorder.append(message)
+        }
+
+        let expectedSizes: [Int64] = [100, 200, 0, 400, 500, 600, 700, 800]
+        XCTAssertEqual(result.candidates.map(\.path), paths)
+        XCTAssertEqual(result.candidates.map(\.sizeBytes), expectedSizes)
+        let peak = fileSystem.peakConcurrency
+        XCTAssertGreaterThan(peak, 1)
+        XCTAssertLessThanOrEqual(peak, 4)
+
+        let candidateLogs = await recorder.snapshot().filter { $0.text.contains("可清理：") }
+        XCTAssertEqual(candidateLogs.map(\.text), paths.map { "可清理：\($0)" })
+
+        let singleFS = ConcurrentStubFileSystem(paths: ["/allowed/only"], failingIndex: 0)
+        let singleScanner = XcodeCleanScanner(
+            ruleCatalog: catalog,
+            fileSystem: singleFS,
+            allowedRoots: ["/allowed"],
+            now: { Date(timeIntervalSince1970: 0) }
+        )
+        let singleResult = try await singleScanner.scan(categories: [.derivedData])
+        XCTAssertEqual(singleResult.candidates.map(\.sizeBytes), [0])
+    }
+
+    func testStreamsProgressProgressivelyInDeterministicOrderWithMixedSafety() async throws {
+        let paths = [
+            "/outside/item-0",
+            "/allowed/item-1",
+            "/allowed/item-2",
+            "/outside/item-3",
+            "/allowed/item-4"
+        ]
+        let item1Logged = DispatchSemaphore(value: 0)
+        let fileSystem = StreamingStubFileSystem(
+            paths: paths,
+            sizesByPath: [
+                "/allowed/item-1": 100,
+                "/allowed/item-2": 200,
+                "/allowed/item-4": 400
+            ],
+            blockedPath: "/allowed/item-2",
+            unblockSignal: item1Logged
+        )
+        let catalog = XcodeCleanRuleCatalog(rules: [
+            XcodeCleanRule(id: "test.stream", category: .derivedData, pathPatterns: ["/mixed/*"])
+        ])
+        let scanner = XcodeCleanScanner(
+            ruleCatalog: catalog,
+            fileSystem: fileSystem,
+            allowedRoots: ["/allowed"],
+            now: { Date(timeIntervalSince1970: 0) }
+        )
+        let recorder = LogRecorder()
+        let result = try await scanner.scan(categories: [.derivedData]) { message in
+            await recorder.append(message)
+            if message.text == "可清理：/allowed/item-1" {
+                item1Logged.signal()
+            }
+        }
+
+        XCTAssertTrue(fileSystem.blockedItemUnblockedBySignal)
+        XCTAssertEqual(result.candidates.map(\.path), paths)
+        XCTAssertEqual(result.candidates.map(\.sizeBytes), [0, 100, 200, 0, 400])
+        XCTAssertEqual(
+            result.candidates.map(\.safety),
+            [.outsideAllowedRoot, .allowed, .allowed, .outsideAllowedRoot, .allowed]
+        )
+
+        let candidateLogs = await recorder.snapshot().filter {
+            $0.text.hasPrefix("可清理：") || $0.text.hasPrefix("越界拒绝：")
+        }
+        XCTAssertEqual(
+            candidateLogs.map(\.text),
+            [
+                "越界拒绝：/outside/item-0",
+                "可清理：/allowed/item-1",
+                "可清理：/allowed/item-2",
+                "越界拒绝：/outside/item-3",
+                "可清理：/allowed/item-4"
+            ]
+        )
+    }
+
     // MARK: - Helpers
 
     private func makeTempDirectory() throws -> URL {
@@ -167,6 +306,123 @@ final class XcodeCleanScannerTests: XCTestCase {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
+}
+
+private final class ConcurrentStubFileSystem: XcodeCleanFileSystemProviding, @unchecked Sendable {
+    private let paths: [String]
+    private let failingIndex: Int?
+    private let lock = NSLock()
+    private let enteredTwo = DispatchSemaphore(value: 0)
+    private var released = false
+    private var active = 0
+    private var peak = 0
+
+    init(paths: [String], failingIndex: Int? = nil) {
+        self.paths = paths
+        self.failingIndex = failingIndex
+    }
+
+    var peakConcurrency: Int { lock.withLock { peak } }
+
+    func expandPathPattern(_ pattern: String) throws -> [String] { paths }
+
+    func sizeOfItem(at path: String) throws -> Int64 {
+        let shouldWait = lock.withLock { () -> Bool in
+            active += 1
+            peak = max(peak, active)
+            if active >= 2 && !released {
+                released = true
+                enteredTwo.signal()
+                enteredTwo.signal()
+                return false
+            }
+            return !released
+        }
+        if shouldWait {
+            _ = enteredTwo.wait(timeout: .now() + 0.2)
+        }
+        defer {
+            lock.withLock { active -= 1 }
+        }
+        guard let index = paths.firstIndex(of: path) else { return 0 }
+        if index == failingIndex {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        return Int64((index + 1) * 100)
+    }
+
+    func itemExists(at path: String) -> Bool { paths.contains(path) }
+    func removeItem(at path: String) throws {}
+}
+
+private final class StreamingStubFileSystem: XcodeCleanFileSystemProviding, @unchecked Sendable {
+    private let paths: [String]
+    private let sizesByPath: [String: Int64]
+    private let blockedPath: String
+    private let unblockSignal: DispatchSemaphore
+    private let lock = NSLock()
+    private var unblockedBySignal = false
+
+    init(
+        paths: [String],
+        sizesByPath: [String: Int64],
+        blockedPath: String,
+        unblockSignal: DispatchSemaphore
+    ) {
+        self.paths = paths
+        self.sizesByPath = sizesByPath
+        self.blockedPath = blockedPath
+        self.unblockSignal = unblockSignal
+    }
+
+    var blockedItemUnblockedBySignal: Bool { lock.withLock { unblockedBySignal } }
+
+    func expandPathPattern(_ pattern: String) throws -> [String] { paths }
+
+    func sizeOfItem(at path: String) throws -> Int64 {
+        if path == blockedPath {
+            let result = unblockSignal.wait(timeout: .now() + 2)
+            lock.withLock { unblockedBySignal = (result == .success) }
+        }
+        return sizesByPath[path] ?? 0
+    }
+
+    func itemExists(at path: String) -> Bool { paths.contains(path) }
+    func removeItem(at path: String) throws {}
+}
+
+private final class CancellableStubFileSystem: XcodeCleanFileSystemProviding, @unchecked Sendable {
+    private let paths: [String]
+    private let onEnterSizing: @Sendable () -> Void
+    private let lock = NSLock()
+    private var sawCancellation = false
+
+    init(paths: [String], onEnterSizing: @escaping @Sendable () -> Void) {
+        self.paths = paths
+        self.onEnterSizing = onEnterSizing
+    }
+
+    var observedCancellation: Bool { lock.withLock { sawCancellation } }
+
+    func expandPathPattern(_ pattern: String) throws -> [String] { paths }
+
+    func sizeOfItem(at path: String) throws -> Int64 { 0 }
+
+    func sizeOfItem(at path: String, isCancelled: @Sendable () -> Bool) throws -> Int64 {
+        onEnterSizing()
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            if isCancelled() {
+                lock.withLock { sawCancellation = true }
+                throw CancellationError()
+            }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        return 100
+    }
+
+    func itemExists(at path: String) -> Bool { paths.contains(path) }
+    func removeItem(at path: String) throws {}
 }
 
 private actor LogRecorder {

@@ -237,6 +237,48 @@ final class IPOverviewPluginTests: XCTestCase {
         XCTAssertEqual(assessment.reason, .dnsDifferentEgressRegion)
         XCTAssertEqual(assessment.issueEndpoint?.countryCode, "JP")
     }
+
+    func testActivateAndRefreshSkipNetworkFetchWhileHiddenAndRefreshWhenVisible() async throws {
+        let provider = IPOverviewProviderSpy(
+            publicSnapshot: testSnapshot(ip: "203.0.113.8", lastUpdated: Date())
+        )
+        let viewModel = IPOverviewViewModel(
+            provider: provider,
+            storage: IPOverviewPluginTestStorage()
+        )
+        let plugin = IPOverviewPlugin(viewModel: viewModel)
+
+        plugin.panelItemDidBecomeVisible("control")
+        try await Task.sleep(for: .milliseconds(30))
+        let preActivateCounts = await provider.callCounts()
+        XCTAssertEqual(preActivateCounts.addresses, 0)
+        plugin.panelItemDidBecomeHidden("control")
+
+        plugin.activate(context: PluginRuntimeContext(pluginID: "ip-overview"))
+        plugin.refresh()
+        try await Task.sleep(for: .milliseconds(30))
+        let hiddenCounts = await provider.callCounts()
+        XCTAssertEqual(hiddenCounts.addresses, 0)
+        XCTAssertEqual(hiddenCounts.full, 0)
+
+        plugin.panelItemDidBecomeVisible("control")
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            let counts = await provider.callCounts()
+            if counts.addresses == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let visibleCounts = await provider.callCounts()
+        XCTAssertEqual(visibleCounts.addresses, 1)
+        XCTAssertEqual(visibleCounts.full, 0)
+
+        plugin.panelItemDidBecomeHidden("control")
+        plugin.deactivate(reason: .hostShutdown)
+        plugin.panelItemDidBecomeVisible("control")
+        try await Task.sleep(for: .milliseconds(30))
+        let postDeactivateCounts = await provider.callCounts()
+        XCTAssertEqual(postDeactivateCounts.addresses, 1)
+    }
 }
 
 private func leakResult(

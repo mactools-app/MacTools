@@ -21,8 +21,16 @@ extension XcodeCleanScanning {
 protocol XcodeCleanFileSystemProviding: Sendable {
     func expandPathPattern(_ pattern: String) throws -> [String]
     func sizeOfItem(at path: String) throws -> Int64
+    func sizeOfItem(at path: String, isCancelled: @Sendable () -> Bool) throws -> Int64
     func itemExists(at path: String) -> Bool
     func removeItem(at path: String) throws
+}
+
+extension XcodeCleanFileSystemProviding {
+    func sizeOfItem(at path: String, isCancelled: @Sendable () -> Bool) throws -> Int64 {
+        if isCancelled() { throw CancellationError() }
+        return try sizeOfItem(at: path)
+    }
 }
 
 struct LocalXcodeCleanFileSystem: XcodeCleanFileSystemProviding, @unchecked Sendable {
@@ -46,6 +54,11 @@ struct LocalXcodeCleanFileSystem: XcodeCleanFileSystemProviding, @unchecked Send
     }
 
     func sizeOfItem(at path: String) throws -> Int64 {
+        try sizeOfItem(at: path, isCancelled: { Task.isCancelled })
+    }
+
+    func sizeOfItem(at path: String, isCancelled: @Sendable () -> Bool) throws -> Int64 {
+        if isCancelled() || Task.isCancelled { throw CancellationError() }
         var isDir: ObjCBool = false
         guard fileManager.fileExists(atPath: path, isDirectory: &isDir) else { return 0 }
         if !isDir.boolValue {
@@ -69,9 +82,12 @@ struct LocalXcodeCleanFileSystem: XcodeCleanFileSystemProviding, @unchecked Send
         var total: Int64 = 0
         var directories = [root]
         while let directory = directories.popLast() {
-            try Task.checkCancellation()
+            if isCancelled() || Task.isCancelled { throw CancellationError() }
             do {
-                try FileSystemDirectoryReader.readBatches(path: directory, cancelled: { Task.isCancelled }) { batch in
+                try FileSystemDirectoryReader.readBatches(
+                    path: directory,
+                    cancelled: { isCancelled() || Task.isCancelled }
+                ) { batch in
                     for entry in batch.entries {
                         if entry.fileType == .symlink { continue }
                         if entry.fileType == .directory {
@@ -166,6 +182,7 @@ enum XcodeCleanFileSystemError: LocalizedError {
 }
 
 struct XcodeCleanScanner: XcodeCleanScanning {
+    private static let maxConcurrentSizing = 4
     let ruleCatalog: XcodeCleanRuleCatalog
     let fileSystem: XcodeCleanFileSystemProviding
     let allowedRoots: [String]
@@ -224,21 +241,15 @@ struct XcodeCleanScanner: XcodeCleanScanning {
                         )
                     )
 
-                    for path in matches {
-                        try Task.checkCancellation()
-                        let safety = safetyStatus(for: path)
-                        let size = safety.isCleanable ? ((try? fileSystem.sizeOfItem(at: path)) ?? 0) : 0
-                        try Task.checkCancellation()
-                        let candidate = XcodeCleanCandidate(
-                            id: "\(rule.id)::\(path)",
-                            category: category,
-                            path: path,
-                            sizeBytes: size,
-                            safety: safety
-                        )
-                        candidates.append(candidate)
-                        await progress(logMessage(for: candidate))
-                    }
+                    let statuses = matches.map { safetyStatus(for: $0) }
+                    let patternCandidates = try await collectCandidates(
+                        matches: matches,
+                        statuses: statuses,
+                        ruleID: rule.id,
+                        category: category,
+                        progress: progress
+                    )
+                    candidates.append(contentsOf: patternCandidates)
                 }
             }
         }
@@ -261,6 +272,138 @@ struct XcodeCleanScanner: XcodeCleanScanning {
             candidates: candidates,
             scannedAt: now()
         )
+    }
+
+    private func collectCandidates(
+        matches: [String],
+        statuses: [XcodeCleanSafetyStatus],
+        ruleID: String,
+        category: XcodeCleanCategory,
+        progress: XcodeCleanScanProgressHandler
+    ) async throws -> [XcodeCleanCandidate] {
+        var readySizes: [Int64?] = Array(repeating: nil, count: matches.count)
+        var cleanableIndices: [Int] = []
+        for index in matches.indices {
+            if statuses[index].isCleanable {
+                cleanableIndices.append(index)
+            } else {
+                readySizes[index] = 0
+            }
+        }
+
+        var candidates: [XcodeCleanCandidate] = []
+        candidates.reserveCapacity(matches.count)
+        var nextEmitIndex = 0
+
+        try await emitReadyCandidates(
+            from: &nextEmitIndex,
+            matches: matches,
+            statuses: statuses,
+            readySizes: readySizes,
+            ruleID: ruleID,
+            category: category,
+            into: &candidates,
+            progress: progress
+        )
+        guard !cleanableIndices.isEmpty else { return candidates }
+
+        try Task.checkCancellation()
+        let fs = fileSystem
+        try await withThrowingTaskGroup(of: (Int, Int64).self) { group in
+            var nextCursor = 0
+            let initialCount = min(Self.maxConcurrentSizing, cleanableIndices.count)
+            while nextCursor < initialCount {
+                try Task.checkCancellation()
+                let idx = cleanableIndices[nextCursor]
+                nextCursor += 1
+                Self.addSizingTask(to: &group, index: idx, path: matches[idx], fileSystem: fs)
+            }
+
+            while let (idx, size) = try await group.next() {
+                readySizes[idx] = size
+                if nextCursor < cleanableIndices.count {
+                    try Task.checkCancellation()
+                    let nextIdx = cleanableIndices[nextCursor]
+                    nextCursor += 1
+                    Self.addSizingTask(to: &group, index: nextIdx, path: matches[nextIdx], fileSystem: fs)
+                }
+                try await emitReadyCandidates(
+                    from: &nextEmitIndex,
+                    matches: matches,
+                    statuses: statuses,
+                    readySizes: readySizes,
+                    ruleID: ruleID,
+                    category: category,
+                    into: &candidates,
+                    progress: progress
+                )
+            }
+        }
+        try Task.checkCancellation()
+        return candidates
+    }
+
+    private func emitReadyCandidates(
+        from nextEmitIndex: inout Int,
+        matches: [String],
+        statuses: [XcodeCleanSafetyStatus],
+        readySizes: [Int64?],
+        ruleID: String,
+        category: XcodeCleanCategory,
+        into candidates: inout [XcodeCleanCandidate],
+        progress: XcodeCleanScanProgressHandler
+    ) async throws {
+        while nextEmitIndex < matches.count, let size = readySizes[nextEmitIndex] {
+            try Task.checkCancellation()
+            let candidate = XcodeCleanCandidate(
+                id: "\(ruleID)::\(matches[nextEmitIndex])",
+                category: category,
+                path: matches[nextEmitIndex],
+                sizeBytes: size,
+                safety: statuses[nextEmitIndex]
+            )
+            candidates.append(candidate)
+            await progress(logMessage(for: candidate))
+            nextEmitIndex += 1
+        }
+    }
+
+    private static func addSizingTask(
+        to group: inout ThrowingTaskGroup<(Int, Int64), Error>,
+        index: Int,
+        path: String,
+        fileSystem: XcodeCleanFileSystemProviding
+    ) {
+        group.addTask {
+            if Task.isCancelled { throw CancellationError() }
+            let cancellation = SizingCancellationFlag()
+            let size = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int64, Error>) in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        if cancellation.isCancelled {
+                            continuation.resume(throwing: CancellationError())
+                            return
+                        }
+                        do {
+                            let measured = try fileSystem.sizeOfItem(at: path, isCancelled: { cancellation.isCancelled })
+                            continuation.resume(returning: measured)
+                        } catch is CancellationError {
+                            continuation.resume(throwing: CancellationError())
+                        } catch {
+                            if cancellation.isCancelled {
+                                continuation.resume(throwing: CancellationError())
+                            } else {
+                                continuation.resume(returning: 0)
+                            }
+                        }
+                    }
+                }
+            } onCancel: {
+                cancellation.cancel()
+            }
+            if Task.isCancelled { throw CancellationError() }
+            return (index, size)
+        }
     }
 
     private func safetyStatus(for path: String) -> XcodeCleanSafetyStatus {
@@ -316,5 +459,18 @@ struct XcodeCleanScanner: XcodeCleanScanning {
 
     private static func ensureTrailingSlash(_ path: String) -> String {
         path.hasSuffix("/") ? path : path + "/"
+    }
+}
+
+private final class SizingCancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    func cancel() {
+        lock.withLock { cancelled = true }
     }
 }

@@ -61,14 +61,18 @@ final class PowerStatusSMCReader {
         )
     }
 
-    private struct Value {
-        let key: String
-        var dataSize: UInt32 = 0
-        var dataType = ""
-        var bytes = [UInt8](repeating: 0, count: 32)
+    private enum DataType {
+        static let ui8 = PowerStatusSMCReader.fourCharCode("ui8 ")
+        static let ui16 = PowerStatusSMCReader.fourCharCode("ui16")
+        static let ui32 = PowerStatusSMCReader.fourCharCode("ui32")
+        static let sp78 = PowerStatusSMCReader.fourCharCode("sp78")
+        static let flt = PowerStatusSMCReader.fourCharCode("flt ")
+        static let fpe2 = PowerStatusSMCReader.fourCharCode("fpe2")
     }
 
     private var connection: io_connect_t = 0
+    // AppleSMC key metadata (dataSize, dataType) is static per key.
+    private var keyInfoCache: [UInt32: KeyData.KeyInfo] = [:]
 
     init?() {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
@@ -89,67 +93,83 @@ final class PowerStatusSMCReader {
         }
     }
 
-    /// Every four-character key whose name starts with `T`, which is the SMC
-    /// temperature family on both Intel and Apple silicon.
-    func temperatureKeys() -> [String] {
-        guard let count = value(for: "#KEY"), count > 0, count <= 10_000 else {
+    func temperatureKeyCodes() -> [UInt32] {
+        guard let count = value(forFourCharCode: Self.fourCharCode("#KEY")),
+              count > 0, count <= 10_000 else {
             return []
         }
 
-        var keys: [String] = []
-        keys.reserveCapacity(Int(count))
+        var codes: [UInt32] = []
+        codes.reserveCapacity(min(Int(count), 256))
         for index in 0..<UInt32(count) {
-            guard let key = key(at: index) else { continue }
-            guard key.count == 4, key.hasPrefix("T") else { continue }
-            keys.append(key)
+            guard let code = keyCode(at: index),
+                  (code & 0x8080_8080) == 0,
+                  ((code >> 24) & 0xFF) == UInt32(UInt8(ascii: "T")) else {
+                continue
+            }
+            codes.append(code)
         }
-        return keys
+        return codes
     }
 
-    func value(for key: String) -> Double? {
-        guard key.count == 4 else {
+    func value(forFourCharCode keyCode: UInt32) -> Double? {
+        guard let keyInfo = readKeyInfo(for: keyCode), keyInfo.dataSize > 0 else {
             return nil
         }
 
-        var value = Value(key: key)
-        guard read(&value) == kIOReturnSuccess, value.dataSize > 0 else {
-            return nil
-        }
-        guard value.bytes.contains(where: { $0 != 0 }) else {
+        var input = KeyData()
+        var output = KeyData()
+        input.key = keyCode
+        input.keyInfo.dataSize = keyInfo.dataSize
+        input.data8 = Selector.readBytes.rawValue
+
+        guard call(Selector.kernelIndex.rawValue, input: &input, output: &output) == kIOReturnSuccess else {
             return nil
         }
 
-        switch value.dataType {
-        case "ui8 ":
-            return Double(value.bytes[0])
-        case "ui16":
-            return Double(UInt16(value.bytes[0]) << 8 | UInt16(value.bytes[1]))
-        case "ui32":
-            return Double(
-                UInt32(value.bytes[0]) << 24 |
-                UInt32(value.bytes[1]) << 16 |
-                UInt32(value.bytes[2]) << 8 |
-                UInt32(value.bytes[3])
-            )
-        case "sp78":
-            let rawValue = Double(Int(Int8(bitPattern: value.bytes[0])) * 256 + Int(value.bytes[1]))
-            return rawValue / 256
-        case "flt ":
-            var floatValue: Float = 0
-            withUnsafeMutableBytes(of: &floatValue) { pointer in
-                pointer.copyBytes(from: value.bytes.prefix(4))
+        return withUnsafeBytes(of: output.bytes) { rawBuffer in
+            let count = min(Int(keyInfo.dataSize), rawBuffer.count)
+            var hasNonZero = false
+            for index in 0..<count where rawBuffer[index] != 0 {
+                hasNonZero = true
+                break
             }
-            return Double(floatValue)
-        case "fpe2":
-            return Double((Int(value.bytes[0]) << 6) + (Int(value.bytes[1]) >> 2))
-        default:
-            return nil
+            guard hasNonZero else { return nil }
+
+            let b0: UInt8 = count > 0 ? rawBuffer[0] : 0
+            let b1: UInt8 = count > 1 ? rawBuffer[1] : 0
+            let b2: UInt8 = count > 2 ? rawBuffer[2] : 0
+            let b3: UInt8 = count > 3 ? rawBuffer[3] : 0
+
+            switch keyInfo.dataType {
+            case DataType.ui8:
+                return Double(b0)
+            case DataType.ui16:
+                return Double(UInt16(b0) << 8 | UInt16(b1))
+            case DataType.ui32:
+                return Double(
+                    UInt32(b0) << 24 |
+                    UInt32(b1) << 16 |
+                    UInt32(b2) << 8 |
+                    UInt32(b3)
+                )
+            case DataType.sp78:
+                let rawValue = Double(Int(Int8(bitPattern: b0)) * 256 + Int(b1))
+                return rawValue / 256
+            case DataType.flt:
+                let bits = UInt32(b0) | (UInt32(b1) << 8) | (UInt32(b2) << 16) | (UInt32(b3) << 24)
+                return Double(Float(bitPattern: bits))
+            case DataType.fpe2:
+                return Double((Int(b0) << 6) + (Int(b1) >> 2))
+            default:
+                return nil
+            }
         }
     }
 
     // MARK: - SMC calls
 
-    private func key(at index: UInt32) -> String? {
+    private func keyCode(at index: UInt32) -> UInt32? {
         var input = KeyData()
         input.data8 = Selector.readKeyByIndex.rawValue
         input.data32 = index
@@ -158,37 +178,24 @@ final class PowerStatusSMCReader {
               output.key != 0 else {
             return nil
         }
-        return Self.string(from: output.key)
+        return output.key
     }
 
-    private func read(_ value: inout Value) -> kern_return_t {
+    private func readKeyInfo(for keyCode: UInt32) -> KeyData.KeyInfo? {
+        if let cached = keyInfoCache[keyCode] {
+            return cached
+        }
+
         var input = KeyData()
         var output = KeyData()
-
-        input.key = Self.fourCharCode(value.key)
+        input.key = keyCode
         input.data8 = Selector.readKeyInfo.rawValue
 
-        var result = call(Selector.kernelIndex.rawValue, input: &input, output: &output)
-        guard result == kIOReturnSuccess else {
-            return result
+        guard call(Selector.kernelIndex.rawValue, input: &input, output: &output) == kIOReturnSuccess else {
+            return nil
         }
-
-        value.dataSize = UInt32(output.keyInfo.dataSize)
-        value.dataType = Self.string(from: output.keyInfo.dataType)
-        input.keyInfo.dataSize = output.keyInfo.dataSize
-        input.data8 = Selector.readBytes.rawValue
-
-        result = call(Selector.kernelIndex.rawValue, input: &input, output: &output)
-        guard result == kIOReturnSuccess else {
-            return result
-        }
-
-        withUnsafeBytes(of: output.bytes) { rawBuffer in
-            let count = min(Int(value.dataSize), rawBuffer.count, value.bytes.count)
-            value.bytes.replaceSubrange(0..<count, with: rawBuffer.prefix(count))
-        }
-
-        return kIOReturnSuccess
+        keyInfoCache[keyCode] = output.keyInfo
+        return output.keyInfo
     }
 
     private func call(_ selector: UInt8, input: inout KeyData, output: inout KeyData) -> kern_return_t {
@@ -197,19 +204,9 @@ final class PowerStatusSMCReader {
         return IOConnectCallStructMethod(connection, UInt32(selector), &input, inputSize, &output, &outputSize)
     }
 
-    private static func fourCharCode(_ value: String) -> UInt32 {
+    static func fourCharCode(_ value: String) -> UInt32 {
         value.utf8.reduce(UInt32(0)) { result, character in
             result << 8 | UInt32(character)
         }
-    }
-
-    private static func string(from value: UInt32) -> String {
-        let bytes = [
-            UInt8((value >> 24) & 0xff),
-            UInt8((value >> 16) & 0xff),
-            UInt8((value >> 8) & 0xff),
-            UInt8(value & 0xff)
-        ]
-        return String(bytes: bytes, encoding: .ascii) ?? ""
     }
 }

@@ -49,72 +49,122 @@ struct DiskCleanWhitelistStore: Sendable {
         finderMetadataSentinel
     ]
 
+    private struct CompiledRule: Sendable {
+        enum Kind: Sendable {
+            case finderMetadata
+            case path(pattern: String, patternPrefix: String, hasGlob: Bool, needsFnmatch: Bool)
+        }
+
+        let rule: DiskCleanWhitelistRule
+        let kind: Kind
+    }
+
+    private static let globCharacters = CharacterSet(charactersIn: "*?[")
+
     let homeDirectory: String
 
-    private let includeDefaults: Bool
-    private let customRules: [String]
+    private let cachedExpandedRules: [DiskCleanWhitelistRule]
+    private let compiledRules: [CompiledRule]
 
     init(
         homeDirectory: String = NSHomeDirectory(),
         includeDefaults: Bool = true,
         customRules: [String] = []
     ) {
-        self.homeDirectory = Self.normalizeSlashes(homeDirectory)
-        self.includeDefaults = includeDefaults
-        self.customRules = customRules
-    }
+        let normalizedHome = Self.normalizeSlashes(homeDirectory)
+        self.homeDirectory = normalizedHome
 
-    func expandedRules() -> [DiskCleanWhitelistRule] {
         let defaultRules = includeDefaults ? Self.defaultRulePatterns : []
         var seenPatterns = Set<String>()
-        var rules: [DiskCleanWhitelistRule] = []
+        var expanded: [DiskCleanWhitelistRule] = []
+        expanded.reserveCapacity(defaultRules.count + customRules.count)
 
         for rawPattern in defaultRules {
-            guard let rule = try? makeRule(rawPattern, source: .defaultRule, validate: true) else {
+            guard let rule = try? Self.makeRule(
+                rawPattern,
+                homeDirectory: normalizedHome,
+                source: .defaultRule,
+                validate: true
+            ) else {
                 continue
             }
-            append(rule, to: &rules, seenPatterns: &seenPatterns)
+            Self.append(rule, to: &expanded, seenPatterns: &seenPatterns)
         }
 
         for rawPattern in customRules {
-            guard let rule = try? makeRule(rawPattern, source: .custom, validate: true) else {
+            guard let rule = try? Self.makeRule(
+                rawPattern,
+                homeDirectory: normalizedHome,
+                source: .custom,
+                validate: true
+            ) else {
                 continue
             }
-            append(rule, to: &rules, seenPatterns: &seenPatterns)
+            Self.append(rule, to: &expanded, seenPatterns: &seenPatterns)
         }
 
-        return rules
+        self.cachedExpandedRules = expanded
+        self.compiledRules = expanded.map { rule in
+            let pattern = Self.normalizeSlashes(Self.stripTrailingSlash(rule.expandedPattern))
+            if pattern == Self.finderMetadataSentinel {
+                return CompiledRule(rule: rule, kind: .finderMetadata)
+            }
+            let hasGlob = Self.containsGlob(pattern)
+            let needsFnmatch = hasGlob || pattern.utf8.contains(UInt8(ascii: "\\"))
+            return CompiledRule(
+                rule: rule,
+                kind: .path(
+                    pattern: pattern,
+                    patternPrefix: pattern + "/",
+                    hasGlob: hasGlob,
+                    needsFnmatch: needsFnmatch
+                )
+            )
+        }
+    }
+
+    func expandedRules() -> [DiskCleanWhitelistRule] {
+        cachedExpandedRules
     }
 
     func validateCustomRule(_ rawPattern: String) throws -> DiskCleanWhitelistRule {
-        try makeRule(rawPattern, source: .custom, validate: true)
+        try Self.makeRule(
+            rawPattern,
+            homeDirectory: homeDirectory,
+            source: .custom,
+            validate: true
+        )
     }
 
     func matchingRule(for path: String) -> DiskCleanWhitelistRule? {
-        let normalizedPath = Self.normalizeSlashes(Self.stripTrailingSlash(expandHome(in: path)))
+        let normalizedPath = Self.normalizeSlashes(
+            Self.stripTrailingSlash(Self.expandHome(in: path, homeDirectory: homeDirectory))
+        )
         guard !normalizedPath.isEmpty else { return nil }
 
-        for rule in expandedRules() {
-            let pattern = Self.normalizeSlashes(Self.stripTrailingSlash(rule.expandedPattern))
+        let pathPrefix = normalizedPath + "/"
+        let pathHasEmbeddedNul = normalizedPath.utf8.contains(0)
 
-            if pattern == Self.finderMetadataSentinel {
-                if URL(fileURLWithPath: normalizedPath).lastPathComponent == ".DS_Store" {
-                    return rule
+        for compiled in compiledRules {
+            switch compiled.kind {
+            case .finderMetadata:
+                if Self.isFinderMetadataPath(normalizedPath) {
+                    return compiled.rule
                 }
-                continue
-            }
 
-            let hasGlob = Self.containsGlob(pattern)
-            if normalizedPath == pattern || Self.fnmatch(pattern: pattern, path: normalizedPath) {
-                return rule
-            }
-
-            if pattern.hasPrefix(normalizedPath + "/") {
-                return rule
-            }
-
-            if !hasGlob && normalizedPath.hasPrefix(pattern + "/") {
-                return rule
+            case let .path(pattern, patternPrefix, hasGlob, needsFnmatch):
+                if normalizedPath == pattern {
+                    return compiled.rule
+                }
+                if (needsFnmatch || pathHasEmbeddedNul) && Self.fnmatch(pattern: pattern, path: normalizedPath) {
+                    return compiled.rule
+                }
+                if pattern.hasPrefix(pathPrefix) {
+                    return compiled.rule
+                }
+                if !hasGlob && normalizedPath.hasPrefix(patternPrefix) {
+                    return compiled.rule
+                }
             }
         }
 
@@ -125,8 +175,9 @@ struct DiskCleanWhitelistStore: Sendable {
         matchingRule(for: path) != nil
     }
 
-    private func makeRule(
+    private static func makeRule(
         _ rawPattern: String,
+        homeDirectory: String,
         source: DiskCleanWhitelistRule.Source,
         validate: Bool
     ) throws -> DiskCleanWhitelistRule {
@@ -147,7 +198,9 @@ struct DiskCleanWhitelistStore: Sendable {
             )
         }
 
-        let expanded = Self.normalizeSlashes(Self.stripTrailingSlash(expandHome(in: trimmed)))
+        let expanded = Self.normalizeSlashes(
+            Self.stripTrailingSlash(Self.expandHome(in: trimmed, homeDirectory: homeDirectory))
+        )
 
         guard expanded.hasPrefix("/") else {
             throw DiskCleanWhitelistValidationError.relativePath
@@ -168,7 +221,7 @@ struct DiskCleanWhitelistStore: Sendable {
         )
     }
 
-    private func expandHome(in pattern: String) -> String {
+    private static func expandHome(in pattern: String, homeDirectory: String) -> String {
         if pattern == "~" || pattern == "$HOME" || pattern == "${HOME}" {
             return homeDirectory
         }
@@ -184,7 +237,7 @@ struct DiskCleanWhitelistStore: Sendable {
         return pattern
     }
 
-    private func append(
+    private static func append(
         _ rule: DiskCleanWhitelistRule,
         to rules: inout [DiskCleanWhitelistRule],
         seenPatterns: inout Set<String>
@@ -195,7 +248,21 @@ struct DiskCleanWhitelistStore: Sendable {
         rules.append(rule)
     }
 
+    private static func isFinderMetadataPath(_ normalizedPath: String) -> Bool {
+        if !normalizedPath.hasSuffix("/.")
+            && !normalizedPath.hasSuffix("/..")
+            && !normalizedPath.contains("/./")
+            && !normalizedPath.contains("/../") {
+            let trimmed = normalizedPath.hasSuffix("/")
+                ? normalizedPath.dropLast()
+                : normalizedPath[...]
+            return trimmed == ".DS_Store" || trimmed.hasSuffix("/.DS_Store")
+        }
+        return URL(fileURLWithPath: normalizedPath).lastPathComponent == ".DS_Store"
+    }
+
     private static func normalizeSlashes(_ path: String) -> String {
+        guard path.contains("//") else { return path }
         var normalized = path
         while normalized.contains("//") {
             normalized = normalized.replacingOccurrences(of: "//", with: "/")
@@ -219,7 +286,7 @@ struct DiskCleanWhitelistStore: Sendable {
     }
 
     private static func containsGlob(_ pattern: String) -> Bool {
-        pattern.rangeOfCharacter(from: CharacterSet(charactersIn: "*?[")) != nil
+        pattern.rangeOfCharacter(from: globCharacters) != nil
     }
 
     private static func fnmatch(pattern: String, path: String) -> Bool {
@@ -253,7 +320,7 @@ struct DiskCleanWhitelistStore: Sendable {
     }
 
     private static func stripTrailingGlob(from pattern: String) -> String {
-        guard let globRange = pattern.rangeOfCharacter(from: CharacterSet(charactersIn: "*?[")) else {
+        guard let globRange = pattern.rangeOfCharacter(from: globCharacters) else {
             return pattern
         }
         return stripTrailingSlash(String(pattern[..<globRange.lowerBound]))

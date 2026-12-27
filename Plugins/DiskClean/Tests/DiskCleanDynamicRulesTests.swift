@@ -1,4 +1,5 @@
 import Darwin
+import os
 import XCTest
 @testable import MacTools
 @testable import DiskCleanPlugin
@@ -171,6 +172,96 @@ final class DiskCleanDynamicRulesTests: XCTestCase {
             3,
             "SIGKILL escalation must close inherited pipe writers promptly"
         )
+    }
+
+    func testProcessGroupBoxSkipsGraceWaitWhenNoDescendantsRemain() async {
+        let lifecycle = DiskCleanSubprocessLifecycle()
+        lifecycle.recordDrainFinished()
+        lifecycle.recordLeaderExited()
+
+        let state = OSAllocatedUnfairLock(initialState: (signals: [Int32](), graceCalled: false))
+        let box = DiskCleanProcessGroupBox(
+            processID: 4242,
+            lifecycle: lifecycle,
+            signalGroup: { _, signal in
+                state.withLock { $0.signals.append(signal) }
+            },
+            waitForGrace: {
+                state.withLock { $0.graceCalled = true }
+            },
+            remainingDescendants: { _ in [] }
+        )
+
+        await box.finishAndTerminateRemainingDescendants()
+        box.releaseOwnership()
+
+        let observed = state.withLock { $0 }
+        XCTAssertFalse(observed.graceCalled)
+        XCTAssertTrue(observed.signals.isEmpty)
+
+        box.requestTimeout()
+        box.requestCancellation()
+        XCTAssertTrue(state.withLock(\.signals).isEmpty)
+    }
+
+    func testConcurrentSubprocessSpawnsDoNotInheritSiblingOutputPipes() async throws {
+        let runner = LocalDiskCleanSubprocessRunner()
+        let started = Date()
+
+        try await withThrowingTaskGroup(of: (Int, DiskCleanSubprocessResult).self) { group in
+            group.addTask {
+                let result = try await runner.run(
+                    executablePath: "/bin/sleep",
+                    arguments: ["1.2"],
+                    timeout: .seconds(5)
+                )
+                return (-1, result)
+            }
+            for index in 0..<4 {
+                group.addTask {
+                    let result = try await runner.run(
+                        executablePath: "/bin/echo",
+                        arguments: ["fast-\(index)"],
+                        timeout: .milliseconds(500)
+                    )
+                    return (index, result)
+                }
+            }
+
+            var fastCompleted = 0
+            for try await (index, result) in group {
+                XCTAssertEqual(result.exitCode, 0)
+                if index >= 0 {
+                    fastCompleted += 1
+                    XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
+                }
+            }
+            XCTAssertEqual(fastCompleted, 4)
+        }
+    }
+
+    func testLocalSubprocessRunnerTerminatesSilentDetachedDescendantInProcessGroup() async throws {
+        let result = try await LocalDiskCleanSubprocessRunner().run(
+            executablePath: "/bin/sh",
+            arguments: ["-c", #"sleep 30 >/dev/null 2>&1 </dev/null & echo $!; exit 0"#],
+            timeout: .seconds(5)
+        )
+
+        XCTAssertEqual(result.exitCode, 0)
+        let rawPID = String(decoding: result.standardOutput, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let childPID = try XCTUnwrap(pid_t(rawPID))
+        defer { _ = Darwin.kill(childPID, SIGKILL) }
+
+        var exited = false
+        for _ in 0..<20 {
+            if Darwin.kill(childPID, 0) != 0 && errno == ESRCH {
+                exited = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(exited, "detached descendant \(childPID) must be terminated before runner returns")
     }
 
     // MARK: - Helpers

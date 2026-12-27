@@ -83,45 +83,68 @@ struct PowerStatusSensorSnapshot: Equatable, Sendable {
 /// Pure classification and conversion helpers, kept separate from the live
 /// readers so they can be verified without hardware access.
 enum PowerStatusSensorMath {
-    /// Maps an SMC temperature key to the component it belongs to.
+    /// Maps an SMC temperature key four-character code to the component it belongs to.
     ///
     /// The prefixes cover the common Intel names (TC0*, TG0*, TB0*, TA0*,
     /// TH0*, TM0*) and the Apple silicon families (Tp/Te/TCM for CPU, Tg for
     /// GPU, TRD for unified memory, TH/TN for storage, TPD/Ts for board and
     /// skin, Ta for ambient, TW for wireless).
-    static func component(forTemperatureKey key: String) -> PowerStatusSensorComponent? {
-        guard key.count == 4, key.hasPrefix("T") else { return nil }
-
-        if key.hasPrefix("Tp") || key.hasPrefix("Te") || key.hasPrefix("TCM")
-            || key.hasPrefix("TC0") || key.hasPrefix("TCAD") {
+    static func component(forFourCharCode code: UInt32) -> PowerStatusSensorComponent? {
+        let b0 = UInt8((code >> 24) & 0xFF)
+        let b1 = UInt8((code >> 16) & 0xFF)
+        let b2 = UInt8((code >> 8) & 0xFF)
+        let b3 = UInt8(code & 0xFF)
+        guard b0 == UInt8(ascii: "T") else { return nil }
+        switch b1 {
+        case UInt8(ascii: "p"), UInt8(ascii: "e"):
             return .cpu
-        }
-        if key.hasPrefix("Tg") || key.hasPrefix("TG0") || key.hasPrefix("TG1")
-            || key.hasPrefix("TCGC") {
+        case UInt8(ascii: "g"):
             return .gpu
+        case UInt8(ascii: "C"):
+            switch b2 {
+            case UInt8(ascii: "M"), UInt8(ascii: "0"):
+                return .cpu
+            case UInt8(ascii: "A") where b3 == UInt8(ascii: "D"):
+                return .cpu
+            case UInt8(ascii: "G") where b3 == UInt8(ascii: "C"):
+                return .gpu
+            case UInt8(ascii: "H") where b3 == UInt8(ascii: "P"):
+                return .mainboard
+            default:
+                return nil
+            }
+        case UInt8(ascii: "G"):
+            return (b2 == UInt8(ascii: "0") || b2 == UInt8(ascii: "1")) ? .gpu : nil
+        case UInt8(ascii: "R"):
+            return b2 == UInt8(ascii: "D") ? .memory : nil
+        case UInt8(ascii: "M"):
+            switch b2 {
+            case UInt8(ascii: "0"), UInt8(ascii: "1"), UInt8(ascii: "2"):
+                return .memory
+            case UInt8(ascii: "V") where b3 == UInt8(ascii: "R"):
+                return .mainboard
+            default:
+                return nil
+            }
+        case UInt8(ascii: "H"), UInt8(ascii: "N"):
+            return (b2 == UInt8(ascii: "0") || b2 == UInt8(ascii: "1")) ? .storage : nil
+        case UInt8(ascii: "B"):
+            return (b2 == UInt8(ascii: "0") || b2 == UInt8(ascii: "1") || b2 == UInt8(ascii: "2"))
+                ? .battery
+                : nil
+        case UInt8(ascii: "P"):
+            return b2 == UInt8(ascii: "D") ? .mainboard : nil
+        case UInt8(ascii: "V"):
+            return b2 == UInt8(ascii: "m") ? .mainboard : nil
+        case UInt8(ascii: "s"):
+            return (b2 == UInt8(ascii: "0") || b2 == UInt8(ascii: "1")) ? .mainboard : nil
+        case UInt8(ascii: "a"), UInt8(ascii: "A"):
+            return b2 == UInt8(ascii: "0") ? .ambient : nil
+        case UInt8(ascii: "W"):
+            return (b2 == UInt8(ascii: "0") || b2 == UInt8(ascii: "1")) ? .wireless : nil
+        default:
+            return nil
         }
-        if key.hasPrefix("TRD") || key.hasPrefix("TM0") || key.hasPrefix("TM1")
-            || key.hasPrefix("TM2") {
-            return .memory
-        }
-        if key.hasPrefix("TH0") || key.hasPrefix("TH1") || key.hasPrefix("TN0")
-            || key.hasPrefix("TN1") {
-            return .storage
-        }
-        if key.hasPrefix("TB0") || key.hasPrefix("TB1") || key.hasPrefix("TB2") {
-            return .battery
-        }
-        if key.hasPrefix("TPD") || key.hasPrefix("TCHP") || key.hasPrefix("TMVR")
-            || key.hasPrefix("TVm") || key.hasPrefix("Ts0") || key.hasPrefix("Ts1") {
-            return .mainboard
-        }
-        if key.hasPrefix("Ta0") || key.hasPrefix("TA0") {
-            return .ambient
-        }
-        if key.hasPrefix("TW0") || key.hasPrefix("TW1") {
-            return .wireless
-        }
-        return nil
     }
 
     /// Rejects unpopulated sensors, which can report a few degrees before the
@@ -204,8 +227,9 @@ enum PowerStatusSensorMath {
         current: [PowerStatusSensorComponent: Double],
         elapsed: TimeInterval
     ) -> [PowerStatusSensorComponent: Double] {
-        guard elapsed > 0 else { return [:] }
+        guard elapsed > 0, !previous.isEmpty, !current.isEmpty else { return [:] }
         var result: [PowerStatusSensorComponent: Double] = [:]
+        result.reserveCapacity(min(previous.count, current.count))
         for (component, joules) in current {
             guard let before = previous[component], joules >= before else { continue }
             let watts = (joules - before) / elapsed
@@ -244,7 +268,7 @@ actor PowerStatusSensorMonitor {
     private let supportsNeuralEngine = PowerStatusSensorMath.supportsNeuralEngineComponent(
         chipName: PowerStatusSensorMath.currentChipName()
     )
-    private var temperatureKeys: [String]?
+    private var temperatureSensors: [(code: UInt32, component: PowerStatusSensorComponent)]?
 
     func sample(
         batteryTemperatureC: Double?,
@@ -253,6 +277,7 @@ actor PowerStatusSensorMonitor {
         let temperatures = readTemperatures()
         let power = powerReader.sample()
         var readings: [PowerStatusComponentReading] = []
+        readings.reserveCapacity(PowerStatusSensorComponent.allCases.count)
 
         for component in PowerStatusSensorComponent.allCases {
             if component == .neuralEngine, !supportsNeuralEngine { continue }
@@ -278,23 +303,34 @@ actor PowerStatusSensorMonitor {
     }
 
     private func readTemperatures() -> [PowerStatusSensorComponent: Double] {
-        if temperatureKeys == nil {
-            let discovered = smcReader?.temperatureKeys() ?? []
+        if temperatureSensors == nil, let smcReader {
+            let discovered = smcReader.temperatureKeyCodes()
             if !discovered.isEmpty {
-                temperatureKeys = discovered
+                var classified: [(code: UInt32, component: PowerStatusSensorComponent)] = []
+                classified.reserveCapacity(discovered.count)
+                for code in discovered {
+                    if let component = PowerStatusSensorMath.component(forFourCharCode: code) {
+                        classified.append((code, component))
+                    }
+                }
+                temperatureSensors = classified
             }
         }
 
-        guard let keys = temperatureKeys, let smcReader else { return [:] }
+        guard let sensors = temperatureSensors, !sensors.isEmpty, let smcReader else { return [:] }
 
         var result: [PowerStatusSensorComponent: Double] = [:]
-        for key in keys {
-            guard let component = PowerStatusSensorMath.component(forTemperatureKey: key),
-                  let value = smcReader.value(for: key),
-                  PowerStatusSensorMath.isValidTemperature(value, for: component) else {
+        result.reserveCapacity(PowerStatusSensorComponent.allCases.count)
+        for sensor in sensors {
+            guard let value = smcReader.value(forFourCharCode: sensor.code),
+                  PowerStatusSensorMath.isValidTemperature(value, for: sensor.component) else {
                 continue
             }
-            result[component] = max(result[component] ?? value, value)
+            if let existing = result[sensor.component] {
+                if value > existing { result[sensor.component] = value }
+            } else {
+                result[sensor.component] = value
+            }
         }
         return result
     }
@@ -502,7 +538,16 @@ private final class PowerStatusComponentPowerReader {
     /// A longer gap makes the delta an average over an unknown window, so the
     /// next sample starts a fresh baseline.
     private static let maximumSampleInterval: TimeInterval = 30
+    private static let clpcComponents: [PowerStatusSensorComponent] = [
+        .cpu,
+        .gpu,
+        .neuralEngine,
+    ]
+    private static let dramKeyCodes: [UInt32] = (1...8).map {
+        PowerStatusSMCReader.fourCharCode("PZD\($0)")
+    }
 
+    private let ioReportChannelsKey = PowerStatusCF.string("IOReportChannels")
     private let functions: PowerStatusIOReportFunctions?
     private let channels: CFMutableDictionary?
     private let subscription: OpaquePointer?
@@ -510,6 +555,7 @@ private final class PowerStatusComponentPowerReader {
     private let smcReader: PowerStatusSMCReader?
     private var baseline: Baseline?
     private var smoothedWatts: [PowerStatusSensorComponent: Double] = [:]
+    private var nextSmoothedWatts: [PowerStatusSensorComponent: Double] = [:]
     private var dramKeyCount: Int?
 
     init() {
@@ -593,11 +639,7 @@ private final class PowerStatusComponentPowerReader {
         )
 
         var instant = energyModelWatts
-        for component in [
-            PowerStatusSensorComponent.cpu,
-            .gpu,
-            .neuralEngine,
-        ] {
+        for component in Self.clpcComponents {
             if let clpcValue = clpcWatts[component] {
                 instant[component] = clpcValue
             } else if hasCLPCChannels, !current.clpc.isEmpty {
@@ -615,13 +657,14 @@ private final class PowerStatusComponentPowerReader {
             )
         }
 
-        var smoothed: [PowerStatusSensorComponent: Double] = [:]
+        nextSmoothedWatts.removeAll(keepingCapacity: true)
+        nextSmoothedWatts.reserveCapacity(instant.count)
         for (component, watts) in instant {
             let previous = smoothedWatts[component] ?? watts
-            smoothed[component] = previous + Self.smoothingAlpha * (watts - previous)
+            nextSmoothedWatts[component] = previous + Self.smoothingAlpha * (watts - previous)
         }
-        smoothedWatts = smoothed
-        return smoothed
+        swap(&smoothedWatts, &nextSmoothedWatts)
+        return smoothedWatts
     }
 
     private func readCumulativeJoules() -> CumulativeJoules? {
@@ -630,13 +673,15 @@ private final class PowerStatusComponentPowerReader {
             let channels,
             let subscription,
             let sample = functions.createSamples(subscription, channels, nil)?.takeRetainedValue(),
-            let sampleDictionary = sample as? [String: Any],
-            let rawItems = sampleDictionary["IOReportChannels"]
+            let rawItems = CFDictionaryGetValue(
+                sample,
+                Unmanaged.passUnretained(ioReportChannelsKey).toOpaque()
+            )
         else {
             return nil
         }
 
-        let rawItemsReference = rawItems as CFTypeRef
+        let rawItemsReference = Unmanaged<CFTypeRef>.fromOpaque(rawItems).takeUnretainedValue()
         guard CFGetTypeID(rawItemsReference) == CFArrayGetTypeID() else {
             return nil
         }
@@ -650,8 +695,15 @@ private final class PowerStatusComponentPowerReader {
                 continue
             }
             let item = unsafeDowncast(itemReference, to: CFDictionary.self)
+            guard let group = functions.channelGetGroup(item)?.takeUnretainedValue() as String? else {
+                continue
+            }
+            let isEnergyModel = group == "Energy Model"
+            let isCLPC = !isEnergyModel && group == "CLPC"
+            guard isEnergyModel || isCLPC else {
+                continue
+            }
             guard
-                let group = functions.channelGetGroup(item)?.takeUnretainedValue() as String?,
                 let channelName = functions.channelGetChannelName(item)?.takeUnretainedValue() as String?,
                 let component = PowerStatusSensorMath.component(forPowerChannel: channelName),
                 let unit = functions.channelGetUnitLabel(item)?.takeUnretainedValue() as String?,
@@ -663,13 +715,10 @@ private final class PowerStatusComponentPowerReader {
                 continue
             }
 
-            switch group {
-            case "Energy Model":
+            if isEnergyModel {
                 totals.energyModel[component, default: 0] += joules
-            case "CLPC":
+            } else {
                 totals.clpc[component, default: 0] += joules
-            default:
-                continue
             }
         }
 
@@ -681,8 +730,9 @@ private final class PowerStatusComponentPowerReader {
 
         if dramKeyCount == nil {
             var count = 0
-            for index in 1...8 where smcReader.value(for: "PZD\(index)") != nil {
-                count = index
+            for (offset, code) in Self.dramKeyCodes.enumerated()
+                where smcReader.value(forFourCharCode: code) != nil {
+                count = offset + 1
             }
             dramKeyCount = count
         }
@@ -691,9 +741,9 @@ private final class PowerStatusComponentPowerReader {
 
         var total: Double = 0
         var foundValue = false
-        for index in 1...dramKeyCount {
+        for index in 0..<dramKeyCount {
             guard
-                let value = smcReader.value(for: "PZD\(index)"),
+                let value = smcReader.value(forFourCharCode: Self.dramKeyCodes[index]),
                 value.isFinite,
                 value >= 0,
                 value < 1_000

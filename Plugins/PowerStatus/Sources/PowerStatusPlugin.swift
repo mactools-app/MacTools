@@ -51,8 +51,9 @@ final class PowerStatusPlugin: MacToolsPlugin {
 
     var descriptor: PluginPanelWidgetDescriptor {
         let snapshot = viewModel.snapshot
-        let spanHeight = PluginPanelWidgetLayoutMetrics.default.heightSpan(
-            fittingContentHeight: PowerStatusLayout.contentHeight(
+        let height: CGFloat
+        if snapshot.isDataAvailable {
+            height = PowerStatusLayout.contentHeight(
                 flowRowCount: PowerStatusLayout.flowRowCount(for: snapshot),
                 diagramRowCount: PowerStatusLayout.flowDiagramRowCount(for: snapshot),
                 capacityTileCount: PowerStatusLayout.capacityTileCount(for: snapshot),
@@ -61,8 +62,13 @@ final class PowerStatusPlugin: MacToolsPlugin {
                 isEnergyAppsExpanded: viewModel.isEnergyAppsExpanded,
                 sensorRowCount: viewModel.sensorSnapshot.components.count,
                 isSensorsExpanded: viewModel.isSensorsExpanded,
-                isDataAvailable: snapshot.isDataAvailable
+                isDataAvailable: true
             )
+        } else {
+            height = PowerStatusLayout.emptyContentHeight
+        }
+        let spanHeight = PluginPanelWidgetLayoutMetrics.default.heightSpan(
+            fittingContentHeight: height
         )
         return PluginPanelWidgetDescriptor(
             span: PluginPanelWidgetSpan(width: 4, height: spanHeight)!
@@ -122,7 +128,9 @@ final class PowerStatusPlugin: MacToolsPlugin {
 
     func refresh() {
         viewModel.refresh()
-        publishIfChanged()
+        if lastPresentation == nil {
+            publishIfChanged()
+        }
     }
 
     private func publishIfChanged() {

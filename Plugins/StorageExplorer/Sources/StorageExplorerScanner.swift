@@ -105,8 +105,67 @@ public final class StorageExplorerScanner: StorageExplorerScanning, @unchecked S
     /// filesystem metadata request for every directory. Missing an unusual package extension is
     /// safe: it only exposes more hierarchy instead of hiding ordinary folders from the scan.
     fileprivate static func isPackageDirectory(name: String) -> Bool {
-        let pathExtension = (name as NSString).pathExtension.lowercased()
+        let pathExtension = lowercasePathExtension(of: name)
         return packageDirectoryExtensions.contains(pathExtension)
+    }
+
+    static func lowercasePathExtension(of name: String) -> String {
+        let utf8 = name.utf8
+        guard !utf8.isEmpty else { return "" }
+        var b0: UInt8 = 0
+        var b1: UInt8 = 0
+        var offset = 0
+        var lastDotIndex: String.UTF8View.Index?
+        var lastDotOffset = -1
+        var hasSpaceAfterDot = false
+        var hasUpperAfterDot = false
+        var index = utf8.startIndex
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            if byte >= 0x80 || byte == 0x2F || byte == 0x00 {
+                return (name as NSString).pathExtension.lowercased()
+            }
+            if offset == 0 {
+                b0 = byte
+            } else if offset == 1 {
+                b1 = byte
+            }
+            if byte == 0x2E {
+                lastDotIndex = index
+                lastDotOffset = offset
+                hasSpaceAfterDot = false
+                hasUpperAfterDot = false
+            } else if lastDotIndex != nil {
+                if byte == 0x20 {
+                    hasSpaceAfterDot = true
+                } else if byte >= 0x41 && byte <= 0x5A {
+                    hasUpperAfterDot = true
+                }
+            }
+            offset += 1
+            index = utf8.index(after: index)
+        }
+        guard let dot = lastDotIndex, !hasSpaceAfterDot else { return "" }
+        if lastDotOffset == 0
+            || (lastDotOffset == 1 && b0 == 0x2E)
+            || (lastDotOffset == 2 && b0 == 0x2E && b1 == 0x2E) {
+            return ""
+        }
+        let extStart = utf8.index(after: dot)
+        guard extStart < utf8.endIndex else { return "" }
+        if !hasUpperAfterDot {
+            return String(name[extStart...])
+        }
+        var lower = ""
+        lower.reserveCapacity(offset - lastDotOffset - 1)
+        var cursor = extStart
+        while cursor < utf8.endIndex {
+            let byte = utf8[cursor]
+            let mapped = (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
+            lower.append(Character(UnicodeScalar(mapped)))
+            cursor = utf8.index(after: cursor)
+        }
+        return lower
     }
 
     private static let packageDirectoryExtensions: Set<String> = [
@@ -121,7 +180,6 @@ public final class StorageExplorerScanner: StorageExplorerScanning, @unchecked S
 private struct StorageExplorerScannedEntry {
     let metadata: FileSystemBulkAttributeEntry
     let name: String
-    let path: String
     let parentPath: String
     let isDirectory: Bool
     let isCloudPlaceholder: Bool
@@ -130,6 +188,10 @@ private struct StorageExplorerScannedEntry {
     var allocatedSize: Int64
     var skippedCount = 0
 
+    var path: String {
+        parentPath == "/" ? "/" + name : parentPath + "/" + name
+    }
+
     init?(metadata: FileSystemBulkAttributeEntry, parentPath: String) {
         guard let bytes = metadata.nameBytes,
               let name = bytes.withUnsafeBytes({ String(bytes: $0.dropLast(), encoding: .utf8) }),
@@ -137,7 +199,6 @@ private struct StorageExplorerScannedEntry {
         self.metadata = metadata
         self.name = name
         self.parentPath = parentPath
-        self.path = parentPath == "/" ? "/" + name : parentPath + "/" + name
         self.isDirectory = metadata.fileType == .directory
         self.isCloudPlaceholder = (metadata.flags ?? 0) & UInt32(SF_DATALESS) != 0
         self.isPackage = isDirectory && !isCloudPlaceholder && StorageExplorerScanner.isPackageDirectory(name: name)
@@ -145,12 +206,13 @@ private struct StorageExplorerScannedEntry {
         self.allocatedSize = isDirectory ? 0 : max(metadata.allocatedSize ?? 0, 0)
     }
 
-    var fileExtension: String { (name as NSString).pathExtension.lowercased() }
+    var fileExtension: String { StorageExplorerScanner.lowercasePathExtension(of: name) }
 
     /// Foundation URLs are needed only for published or retained rows, not every scanned file.
     func makeItem() -> StorageItem {
+        let itemPath = path
         var item = StorageItem(
-            name: name, path: path, url: URL(fileURLWithPath: path, isDirectory: isDirectory), isDirectory: isDirectory,
+            name: name, path: itemPath, url: URL(fileURLWithPath: itemPath, isDirectory: isDirectory), isDirectory: isDirectory,
             isPackage: isPackage, isSymlink: metadata.fileType == .symlink,
             size: size, allocatedSize: allocatedSize, modificationDate: metadata.modificationDate,
             parentPath: parentPath, fileIdentity: ScanWork.identity(for: metadata),
@@ -238,6 +300,7 @@ private final class ScanWork: @unchecked Sendable {
     struct Job { let path: String; let packageOwner: String? }
     struct HardLinkCandidate {
         let entry: StorageExplorerScannedEntry
+        let path: String
         let accountingOwner: String
         let fileTypeParent: String?
     }
@@ -251,8 +314,8 @@ private final class ScanWork: @unchecked Sendable {
     private var changed: Set<String> = []
     private var hardLinkCandidates: [StorageFileInode: HardLinkCandidate] = [:]
     private var progress = StorageExplorerScanProgress()
-    private let started = Date()
-    private var lastReport = Date.distantPast
+    private let startedAt = CFAbsoluteTimeGetCurrent()
+    private var lastReportAt: CFAbsoluteTime = -Double.greatestFiniteMagnitude
     private let device: UInt64
     private let publishesItems: Bool
     private let collectsFileTypeTotals: Bool
@@ -338,33 +401,33 @@ private final class ScanWork: @unchecked Sendable {
         listing: FileSystemDirectoryListing,
         entries: [StorageExplorerScannedEntry]
     ) {
-        let discoveredJobs = entries.compactMap { entry -> Job? in
-            guard entry.isDirectory, !entry.isCloudPlaceholder, entry.metadata.devid == device else { return nil }
-            return Job(path: entry.path, packageOwner: job.packageOwner ?? (entry.isPackage ? entry.path : nil))
-        }
-
-        stateLock.lock()
         let owner = job.packageOwner ?? job.path
+        let isOutsidePackage = job.packageOwner == nil
+        var discoveredJobs: [Job] = []
+        var localHardLinks: [(StorageFileInode, HardLinkCandidate)] = []
+        var localDirectoryItems: [StorageItem] = []
+        var localPublishedFiles: [StorageItem] = []
+        var localTypeTotals: [String: StorageExplorerSizeTotals] = [:]
+        var localLargestFile: StorageExplorerScannedEntry?
+        var localRetainableFiles: [StorageExplorerScannedEntry] = []
         var bytes: Int64 = 0
         var allocated: Int64 = 0
         var skipped = listing.skippedCount + listing.entries.count - entries.count
         var retainedDirectorySkips = 0
+
         for var scannedEntry in entries {
             let entry = scannedEntry.metadata
             var defersHardLinkAccounting = false
             if !scannedEntry.isDirectory, (entry.linkCount ?? 1) > 1,
-               let device = entry.devid, let inode = entry.fileID {
-                let key = StorageFileInode(device: dev_t(truncatingIfNeeded: device), inode: ino_t(inode))
-                // Directory workers finish in nondeterministic order. Defer the one charged
-                // hard-link path until all candidates are known, then choose it by path.
+               let entryDevice = entry.devid, let inode = entry.fileID {
+                let key = StorageFileInode(device: dev_t(truncatingIfNeeded: entryDevice), inode: ino_t(inode))
                 let candidate = HardLinkCandidate(
                     entry: scannedEntry,
+                    path: scannedEntry.path,
                     accountingOwner: owner,
-                    fileTypeParent: job.packageOwner == nil ? job.path : nil
+                    fileTypeParent: isOutsidePackage ? job.path : nil
                 )
-                if hardLinkCandidates[key].map({ candidate.entry.path < $0.entry.path }) ?? true {
-                    hardLinkCandidates[key] = candidate
-                }
+                localHardLinks.append((key, candidate))
                 scannedEntry.size = 0
                 scannedEntry.allocatedSize = 0
                 defersHardLinkAccounting = true
@@ -373,17 +436,74 @@ private final class ScanWork: @unchecked Sendable {
                 if scannedEntry.isCloudPlaceholder || entry.devid != device {
                     scannedEntry.skippedCount = 1
                     skipped += 1
-                    if job.packageOwner == nil { retainedDirectorySkips += 1 }
+                    if isOutsidePackage { retainedDirectorySkips += 1 }
+                } else {
+                    let entryPath = scannedEntry.path
+                    discoveredJobs.append(Job(
+                        path: entryPath,
+                        packageOwner: job.packageOwner ?? (scannedEntry.isPackage ? entryPath : nil)
+                    ))
                 }
             }
             bytes += scannedEntry.size
             allocated += scannedEntry.allocatedSize
-            if job.packageOwner == nil, scannedEntry.isDirectory {
-                snapshot.apply([scannedEntry.makeItem()])
-                changed.insert(scannedEntry.path)
-            } else if job.packageOwner == nil {
-                recordFile(scannedEntry, parentPath: job.path, retain: !defersHardLinkAccounting)
+            if isOutsidePackage, scannedEntry.isDirectory {
+                localDirectoryItems.append(scannedEntry.makeItem())
+            } else if isOutsidePackage {
+                if collectsFileTypeTotals {
+                    let ext = scannedEntry.fileExtension
+                    let kind = ext.isEmpty ? "—" : ext
+                    var totals = localTypeTotals[kind, default: StorageExplorerSizeTotals()]
+                    totals.size += scannedEntry.size
+                    totals.allocatedSize += scannedEntry.allocatedSize
+                    totals.count += 1
+                    localTypeTotals[kind] = totals
+                }
+                if publishesItems {
+                    localPublishedFiles.append(scannedEntry.makeItem())
+                } else if !defersHardLinkAccounting {
+                    if let existing = localLargestFile {
+                        if retainedFiles.value(of: scannedEntry) > retainedFiles.value(of: existing) {
+                            localLargestFile = scannedEntry
+                        }
+                    } else {
+                        localLargestFile = scannedEntry
+                    }
+                    localRetainableFiles.append(scannedEntry)
+                }
             }
+        }
+
+        stateLock.lock()
+        for (key, candidate) in localHardLinks {
+            recordHardLinkCandidate(candidate, for: key)
+        }
+        if !localDirectoryItems.isEmpty {
+            snapshot.apply(localDirectoryItems)
+            for item in localDirectoryItems {
+                changed.insert(item.path)
+            }
+        }
+        if !localPublishedFiles.isEmpty {
+            snapshot.apply(localPublishedFiles)
+            for item in localPublishedFiles {
+                changed.insert(item.path)
+            }
+        }
+        if !localTypeTotals.isEmpty {
+            var existing = directFileTypeTotals[job.path] ?? [:]
+            for (kind, value) in localTypeTotals {
+                existing[kind, default: StorageExplorerSizeTotals()].add(value)
+            }
+            directFileTypeTotals[job.path] = existing
+        }
+        if !localRetainableFiles.isEmpty {
+            for item in localRetainableFiles {
+                retainedFiles.insert(item)
+            }
+        }
+        if let localLargestFile {
+            updateLargestFile(localLargestFile, in: job.path)
         }
         snapshot.items[owner]?.childCount += entries.count
         // Retained directories contribute their skips when folded into ancestors at completion.
@@ -398,10 +518,28 @@ private final class ScanWork: @unchecked Sendable {
         publish()
         stateLock.unlock()
 
-        workCondition.lock()
-        jobs.append(contentsOf: discoveredJobs)
-        workCondition.broadcast()
-        workCondition.unlock()
+        if !discoveredJobs.isEmpty {
+            workCondition.lock()
+            jobs.append(contentsOf: discoveredJobs)
+            workCondition.broadcast()
+            workCondition.unlock()
+        }
+    }
+
+    private func recordHardLinkCandidate(_ candidate: HardLinkCandidate, for key: StorageFileInode) {
+        if hardLinkCandidates[key].map({ candidate.path < $0.path }) ?? true {
+            hardLinkCandidates[key] = candidate
+        }
+    }
+
+    private func updateLargestFile(_ candidate: StorageExplorerScannedEntry, in directoryPath: String) {
+        if let existing = largestFileByDirectory[directoryPath] {
+            if retainedFiles.value(of: candidate) > retainedFiles.value(of: existing) {
+                largestFileByDirectory[directoryPath] = candidate
+            }
+        } else {
+            largestFileByDirectory[directoryPath] = candidate
+        }
     }
 
     func finish(cached: Bool) {
@@ -426,10 +564,10 @@ private final class ScanWork: @unchecked Sendable {
     }
 
     private func publish(force: Bool = false) {
-        let now = Date()
-        guard force || now.timeIntervalSince(lastReport) >= 0.15 else { return }
-        lastReport = now
-        progress.elapsed = now.timeIntervalSince(started)
+        let now = CFAbsoluteTimeGetCurrent()
+        guard force || now - lastReportAt >= 0.15 else { return }
+        lastReportAt = now
+        progress.elapsed = now - startedAt
         update(StorageExplorerScanUpdate(items: changed.compactMap { snapshot.items[$0] }, progress: progress))
         changed.removeAll(keepingCapacity: true)
     }
@@ -517,42 +655,12 @@ private final class ScanWork: @unchecked Sendable {
                     directFileTypeTotals[parentPath, default: [:]][kind] = totals
                 }
                 if publishesItems {
-                    snapshot.items[canonical.entry.path] = canonical.entry.makeItem()
-                    changed.insert(canonical.entry.path)
+                    snapshot.items[canonical.path] = canonical.entry.makeItem()
+                    changed.insert(canonical.path)
                 } else {
                     retainedFiles.insert(canonical.entry)
-                    if let existing = largestFileByDirectory[parentPath] {
-                        if retainedFiles.value(of: canonical.entry) > retainedFiles.value(of: existing) {
-                            largestFileByDirectory[parentPath] = canonical.entry
-                        }
-                    } else {
-                        largestFileByDirectory[parentPath] = canonical.entry
-                    }
+                    updateLargestFile(canonical.entry, in: parentPath)
                 }
-            }
-        }
-    }
-
-    private func recordFile(_ item: StorageExplorerScannedEntry, parentPath: String, retain: Bool = true) {
-        if collectsFileTypeTotals {
-            let kind = item.isPackage ? "package" : (item.fileExtension.isEmpty ? "—" : item.fileExtension)
-            var totals = directFileTypeTotals[parentPath, default: [:]][kind, default: StorageExplorerSizeTotals()]
-            totals.size += item.size
-            totals.allocatedSize += item.allocatedSize
-            totals.count += 1
-            directFileTypeTotals[parentPath, default: [:]][kind] = totals
-        }
-        if publishesItems {
-            snapshot.apply([item.makeItem()])
-            changed.insert(item.path)
-        } else if retain {
-            retainedFiles.insert(item)
-            if let existing = largestFileByDirectory[parentPath] {
-                if retainedFiles.value(of: item) > retainedFiles.value(of: existing) {
-                    largestFileByDirectory[parentPath] = item
-                }
-            } else {
-                largestFileByDirectory[parentPath] = item
             }
         }
     }

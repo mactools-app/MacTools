@@ -669,6 +669,12 @@ final class PowerStatusPluginTests: XCTestCase {
     // MARK: - App energy readings
 
     func testAppEnergyDeltaConvertsNanojoulesToWatts() {
+        let identities = [
+            PowerStatusAppIdentity(pid: 10, bundleID: "com.ten", name: "Ten", isRegular: true),
+            PowerStatusAppIdentity(pid: 20, bundleID: "com.twenty", name: "Twenty", isRegular: true),
+            PowerStatusAppIdentity(pid: 30, bundleID: "com.thirty", name: "Thirty", isRegular: true),
+            PowerStatusAppIdentity(pid: 40, bundleID: "com.forty", name: "Forty", isRegular: true),
+        ]
         let previous: [Int32: UInt64] = [
             10: 1_000_000_000,
             20: 500_000_000,
@@ -681,29 +687,51 @@ final class PowerStatusPluginTests: XCTestCase {
             40: 9_000_000_000, // no baseline yet
         ]
 
-        let watts = PowerStatusAppEnergyMath.watts(previous: previous, current: current, elapsed: 2)
+        var aggregator = PowerStatusAppEnergyAggregator()
+        let sample = aggregator.aggregate(
+            identities: identities,
+            previousEnergyByPID: previous,
+            currentEnergyByPID: current,
+            elapsed: 2,
+            parentPID: { _ in 1 }
+        )
+        let wattsByID = Dictionary(uniqueKeysWithValues: sample.readings.map { ($0.id, $0.watts) })
 
-        XCTAssertEqual(watts[10] ?? -1, 1.0, accuracy: 0.001)
-        XCTAssertNil(watts[20])
-        XCTAssertEqual(watts[30] ?? -1, 0.25, accuracy: 0.001)
-        XCTAssertNil(watts[40])
+        XCTAssertEqual(wattsByID["com.ten"] ?? -1, 1.0, accuracy: 0.001)
+        XCTAssertNil(wattsByID["com.twenty"])
+        XCTAssertEqual(wattsByID["com.thirty"] ?? -1, 0.25, accuracy: 0.001)
+        XCTAssertNil(wattsByID["com.forty"])
     }
 
-    func testAppEnergyRankingKeepsFiveHeaviestAboveThreshold() {
-        let apps = [
-            PowerStatusAppEnergyReading(id: "a", name: "Alpha", watts: 0.05),
-            PowerStatusAppEnergyReading(id: "b", name: "Bravo", watts: 1.20),
-            PowerStatusAppEnergyReading(id: "c", name: "Charlie", watts: 0.30),
-            PowerStatusAppEnergyReading(id: "d", name: "Delta", watts: 0.90),
-            PowerStatusAppEnergyReading(id: "e", name: "Echo", watts: 0.60),
-            PowerStatusAppEnergyReading(id: "f", name: "Foxtrot", watts: 0.40),
-            PowerStatusAppEnergyReading(id: "g", name: "Golf", watts: 0.01),
+    func testAppEnergyRankingKeepsFiveHeaviestAboveThresholdAndBreaksTiesByName() {
+        let apps: [(pid: Int32, id: String, name: String, deltaNanojoules: UInt64)] = [
+            (10, "a", "Alpha", 50_000_000),
+            (20, "b", "Bravo", 1_200_000_000),
+            (30, "c", "Charlie", 300_000_000),
+            (40, "d", "Delta", 900_000_000),
+            (50, "e", "Echo", 600_000_000),
+            (60, "f", "Foxtrot", 600_000_000),
+            (70, "g", "Golf", 10_000_000),
         ]
+        let identities = apps.map {
+            PowerStatusAppIdentity(pid: $0.pid, bundleID: $0.id, name: $0.name, isRegular: true)
+        }
+        let previous = Dictionary(uniqueKeysWithValues: apps.map { ($0.pid, UInt64(1_000_000_000)) })
+        let current = Dictionary(
+            uniqueKeysWithValues: apps.map { ($0.pid, UInt64(1_000_000_000) + $0.deltaNanojoules) }
+        )
 
-        let ranked = PowerStatusAppEnergyMath.rankedReadings(apps)
+        var aggregator = PowerStatusAppEnergyAggregator()
+        let sample = aggregator.aggregate(
+            identities: identities,
+            previousEnergyByPID: previous,
+            currentEnergyByPID: current,
+            elapsed: 1.0,
+            parentPID: { _ in 1 }
+        )
 
-        XCTAssertEqual(ranked.map(\.name), ["Bravo", "Delta", "Echo", "Foxtrot", "Charlie"])
-        XCTAssertFalse(ranked.contains { $0.id == "g" })
+        XCTAssertEqual(sample.readings.map(\.name), ["Bravo", "Delta", "Echo", "Foxtrot", "Charlie"])
+        XCTAssertFalse(sample.readings.contains { $0.id == "g" })
     }
 
     func testAppEnergyWattsFormattingUsesExtraPrecisionBelowOneWatt() {
@@ -712,24 +740,113 @@ final class PowerStatusPluginTests: XCTestCase {
         XCTAssertEqual(PowerStatusValueText.energyWatts(nil), PowerStatusValueText.unavailable)
     }
 
+    func testAppEnergyAggregatorMatchesNaiveAttributionAndMemoizesParents() {
+        let browser = PowerStatusAppIdentity(pid: 100, bundleID: "com.browser", name: "Browser", isRegular: true)
+        let helperApp = PowerStatusAppIdentity(pid: 110, bundleID: "com.browser.helper", name: "Helper", isRegular: false)
+        let bgAgent = PowerStatusAppIdentity(pid: 200, bundleID: "com.agent", name: "Agent", isRegular: false)
+        let deepApp = PowerStatusAppIdentity(pid: 300, bundleID: "com.deep", name: "Deep", isRegular: true)
+
+        var parentMap: [Int32: Int32] = [
+            1: 0,
+            100: 1,
+            110: 100,
+            200: 1,
+            300: 1,
+            400: 401,
+            401: 400,
+        ]
+        for childPID in Int32(120)..<Int32(140) {
+            parentMap[childPID] = 110
+        }
+        for offset in Int32(1)...Int32(12) {
+            parentMap[300 + offset] = 300 + offset - 1
+        }
+
+        let identities = [browser, helperApp, bgAgent, deepApp]
+        var previous: [Int32: UInt64] = [
+            100: 1_000_000_000,
+            200: 2_000_000_000,
+            311: 1_000_000_000,
+            312: 1_000_000_000,
+            400: 1_000_000_000,
+        ]
+        var current: [Int32: UInt64] = [
+            100: 3_000_000_000,
+            200: 2_400_000_000,
+            311: 3_000_000_000,
+            312: 9_000_000_000,
+            400: 5_000_000_000,
+        ]
+        for childPID in Int32(120)..<Int32(140) {
+            previous[childPID] = 1_000_000_000
+            current[childPID] = 1_200_000_000
+        }
+
+        var parentQueries: [Int32: Int] = [:]
+        var aggregator = PowerStatusAppEnergyAggregator()
+        let first = aggregator.aggregate(
+            identities: identities,
+            previousEnergyByPID: previous,
+            currentEnergyByPID: current,
+            elapsed: 2.0,
+            parentPID: { pid in
+                parentQueries[pid, default: 0] += 1
+                return parentMap[pid]
+            }
+        )
+
+        XCTAssertTrue(first.hasMeasurements)
+        XCTAssertEqual(first.readings.map(\.id), ["com.browser", "com.deep", "com.agent"])
+        XCTAssertEqual(first.readings[0].watts, 3.0, accuracy: 0.0001)
+        XCTAssertEqual(first.readings[1].watts, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(first.readings[2].watts, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(parentQueries[110], 1)
+        XCTAssertEqual(parentQueries[100], 1)
+        XCTAssertEqual(parentQueries[1], 1)
+
+        let second = aggregator.aggregate(
+            identities: identities,
+            previousEnergyByPID: current,
+            currentEnergyByPID: current,
+            elapsed: 2.0,
+            parentPID: { parentMap[$0] }
+        )
+        let decayedBrowser = second.readings.first { $0.id == "com.browser" }
+        XCTAssertEqual(decayedBrowser?.watts ?? -1, 1.95, accuracy: 0.0001)
+
+        aggregator.resetSmoothing()
+        let afterReset = aggregator.aggregate(
+            identities: identities,
+            previousEnergyByPID: current,
+            currentEnergyByPID: current,
+            elapsed: 2.0,
+            parentPID: { parentMap[$0] }
+        )
+        XCTAssertTrue(afterReset.readings.isEmpty)
+    }
+
     // MARK: - Component sensors
 
     func testSensorTemperatureKeysMapToComponents() {
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "Tp1A"), .cpu)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "Te05"), .cpu)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "TC0P"), .cpu)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "Tg0X"), .gpu)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "TG0D"), .gpu)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "TRD0"), .memory)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "TM0P"), .memory)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "TH0x"), .storage)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "TB0T"), .battery)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "TPD0"), .mainboard)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "Ts0P"), .mainboard)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "Ta0P"), .ambient)
-        XCTAssertEqual(PowerStatusSensorMath.component(forTemperatureKey: "TW0P"), .wireless)
-        XCTAssertNil(PowerStatusSensorMath.component(forTemperatureKey: "Tf04"))
-        XCTAssertNil(PowerStatusSensorMath.component(forTemperatureKey: "PSTR"))
+        let cases: [(String, PowerStatusSensorComponent?)] = [
+            ("Tp1A", .cpu), ("Te05", .cpu), ("TCMb", .cpu), ("TC0P", .cpu), ("TCAD", .cpu),
+            ("Tg0X", .gpu), ("TG0D", .gpu), ("TG1P", .gpu), ("TCGC", .gpu),
+            ("TRD0", .memory), ("TM0P", .memory), ("TM1P", .memory), ("TM2P", .memory),
+            ("TH0x", .storage), ("TH1x", .storage), ("TN0P", .storage), ("TN1P", .storage),
+            ("TB0T", .battery), ("TB1T", .battery), ("TB2T", .battery),
+            ("TPD0", .mainboard), ("TCHP", .mainboard), ("TMVR", .mainboard),
+            ("TVm0", .mainboard), ("Ts0P", .mainboard), ("Ts1P", .mainboard),
+            ("Ta0P", .ambient), ("TA0P", .ambient),
+            ("TW0P", .wireless), ("TW1P", .wireless),
+            ("Tf04", nil), ("TC1C", nil), ("TM3P", nil), ("Ts2P", nil), ("PSTR", nil),
+        ]
+        for (key, expected) in cases {
+            XCTAssertEqual(
+                PowerStatusSensorMath.component(forFourCharCode: PowerStatusSMCReader.fourCharCode(key)),
+                expected,
+                key
+            )
+        }
     }
 
     func testSensorTemperatureValidityRejectsUnpopulatedSiliconSensors() {

@@ -193,7 +193,7 @@ final class SystemDataPluginTests: XCTestCase {
 
     // MARK: - Lifecycle
 
-    func testActivateStartsScanAndDeactivateCancels() async throws {
+    func testActivateDefersScanUntilVisibleAndDeactivateCancels() async throws {
         let scanner = SystemDataManualScanner()
         let plugin = makePlugin(scanner: scanner)
         let context = PluginRuntimeContext(
@@ -202,11 +202,25 @@ final class SystemDataPluginTests: XCTestCase {
         )
 
         plugin.activate(context: context)
+        plugin.refresh()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(scanner.ids.isEmpty, "hidden activation and refresh must not start a disk scan")
+        XCTAssertFalse(plugin.panelItems.contains { item in
+            if case let .row(row) = item.content { return row.state.isOn }
+            return false
+        })
+
+        let rowItem = try XCTUnwrap(plugin.panelItems.first { $0.id == "summary" })
+        rowItem.visibilityHandler?(true)
         try await waitUntil { scanner.ids.count == 1 }
         XCTAssertTrue(plugin.panelItems.contains { item in
             if case let .row(row) = item.content { return row.state.isOn }
             return false
         })
+
+        rowItem.visibilityHandler?(true)
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(scanner.ids.count, 1)
 
         plugin.deactivate(reason: .hostShutdown)
         XCTAssertFalse(plugin.panelItems.contains { item in
@@ -214,8 +228,14 @@ final class SystemDataPluginTests: XCTestCase {
             return false
         })
 
-        // The cancelled scan settles with an error the generation guard drops.
         scanner.fail(id: scanner.ids[0], error: CancellationError())
+
+        plugin.activate(context: context)
+        let reactivatedRow = try XCTUnwrap(plugin.panelItems.first { $0.id == "summary" })
+        reactivatedRow.visibilityHandler?(true)
+        try await waitUntil { scanner.ids.count == 2 }
+        plugin.deactivate(reason: .hostShutdown)
+        scanner.fail(id: scanner.ids[1], error: CancellationError())
     }
 
     // MARK: - Helpers
