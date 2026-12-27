@@ -14,19 +14,20 @@ enum TranslatorConstants {
     enum ShortcutID {
         static let selectTranslation = "translator.select-translation"
         static let screenshotTranslation = "translator.screenshot-translation"
+        static let inputTranslation = "translator.input-translation"
+        static let extractText = "translator.extract-text"
     }
 
     enum ActionID {
         static let selectTranslation = "select-translation"
         static let screenshotTranslation = "screenshot-translation"
+        static let inputTranslation = "input-translation"
+        static let extractText = "extract-text"
     }
 
     enum StorageKey {
         static let shortcutEnabled = "translator.shortcut.enabled"
         static let providerProfiles = "translator.providers.profiles"
-        static let openAIBaseURL = "translator.openai.base-url"
-        static let openAIModel = "translator.openai.model"
-        static let openAIPromptTemplate = "translator.openai.prompt-template"
         static let firstPreferredLanguage = "translator.language.first"
         static let secondPreferredLanguage = "translator.language.second"
     }

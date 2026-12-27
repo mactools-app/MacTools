@@ -62,7 +62,8 @@ struct SelectedTextCapturePipeline {
                     context.fallbackFocus = result.fallbackFocus
                 }
                 if permissionRequiredResult == nil,
-                   result.failureReason == permissionRequiredMessage {
+                   result.failureKind == .permissionRequired
+                       || result.failureReason == permissionRequiredMessage {
                     permissionRequiredResult = result
                 }
 

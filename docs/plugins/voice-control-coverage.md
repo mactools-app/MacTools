@@ -78,13 +78,13 @@ Use the audio application list to identify an active target before setting its v
 | System Status | 1 | — | CPU, temperature, memory, disk space, battery and optional top processes |
 | Trackpad Gestures | — | — | — |
 | Trackpad Scale | — | — | — |
-| Translator | 2 | — | — |
+| Translator | 4 | — | — |
 | Window Layouts | 40 | Yes | — |
 | Window Switcher | 2 | — | — |
 | Xcode Cleanup | 1 | — | — |
 | zsh Config | — | — | — |
 
-The table lists 137 static commands across 69 plugins. The host determines which commands are available in each session.
+The table lists 139 static commands across 69 plugins. The host determines which commands are available in each session.
 
 ## Acceptance priorities
 

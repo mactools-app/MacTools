@@ -4,12 +4,21 @@ import XCTest
 
 @MainActor
 final class OpenAICompatibleConfigurationTests: XCTestCase {
-    func testEndpointNormalizationPreservesProviderPaths() throws {
+    func testEndpointNormalizationPreservesProviderPathsAndPresets() throws {
         let cases = [
-            ("https://api.openai.com", "https://api.openai.com/v1/chat/completions"),
+            (TranslatorServicePreset.openAI.baseURL, "https://api.openai.com/v1/chat/completions"),
+            (TranslatorServicePreset.deepSeek.baseURL, "https://api.deepseek.com/chat/completions"),
+            (TranslatorServicePreset.gemini.baseURL, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
             ("https://gateway.example.com/v1/", "https://gateway.example.com/v1/chat/completions"),
             ("https://gateway.example.com/openai/v1/chat/completions", "https://gateway.example.com/openai/v1/chat/completions"),
             ("https://provider.example.com/api/v4/chat/completions", "https://provider.example.com/api/v4/chat/completions"),
+            ("https://generativelanguage.googleapis.com/v1beta/openai", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+            ("https://ark.cn-beijing.volces.com/api/v3", "https://ark.cn-beijing.volces.com/api/v3/chat/completions"),
+            ("https://open.bigmodel.cn/api/paas/v4/", "https://open.bigmodel.cn/api/paas/v4/chat/completions"),
+            (
+                "https://my-resource.openai.azure.com/openai/deployments/gpt-4o?api-version=2024-10-21",
+                "https://my-resource.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21"
+            ),
             ("http://10.0.0.10:8000/gateway/v1/chat/completions", "http://10.0.0.10:8000/gateway/v1/chat/completions"),
             ("http://[fd12:3456::1]:8000/gateway/v1/", "http://[fd12:3456::1]:8000/gateway/v1/chat/completions"),
         ]
@@ -68,19 +77,29 @@ final class OpenAICompatibleConfigurationTests: XCTestCase {
         }
     }
 
-    func testSaveTrimsBaseURLAndModelButPreservesPromptTemplate() {
-        let storage = TranslatorInMemoryPluginStorage()
-        let promptTemplate = "  翻译：{{text}}  "
-        let configuration = OpenAICompatibleConfiguration(
-            baseURL: "  https://gateway.example.com/v1/  ",
-            model: "  gpt-test  ",
-            promptTemplate: promptTemplate
-        )
+    func testAuthenticationHeaderModeResolvesAzureAndStandardHosts() {
+        let azureHosts = [
+            "my-resource.openai.azure.com",
+            "MY-RESOURCE.OPENAI.AZURE.COM",
+            "openai.azure.com",
+            "my-resource.cognitiveservices.azure.com",
+            "my-resource.services.ai.azure.com",
+        ]
+        for host in azureHosts {
+            XCTAssertEqual(OpenAIAuthenticationHeaderMode.resolve(forHost: host), .azureAPIKey, host)
+        }
 
-        configuration.save(to: storage)
-
-        XCTAssertEqual(storage.string(forKey: "translator.openai.base-url"), "https://gateway.example.com/v1/")
-        XCTAssertEqual(storage.string(forKey: "translator.openai.model"), "gpt-test")
-        XCTAssertEqual(storage.string(forKey: "translator.openai.prompt-template"), promptTemplate)
+        let bearerHosts: [String?] = [
+            "api.openai.com",
+            "api.deepseek.com",
+            "generativelanguage.googleapis.com",
+            "evilopenai.azure.com",
+            "openai.azure.com.example.com",
+            "",
+            nil,
+        ]
+        for host in bearerHosts {
+            XCTAssertEqual(OpenAIAuthenticationHeaderMode.resolve(forHost: host), .bearer, host ?? "nil")
+        }
     }
 }

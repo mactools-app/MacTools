@@ -16,7 +16,8 @@ struct AccessibilitySelectedTextCapture: SelectedTextCapturing {
                 text: nil,
                 strategyID: strategyID,
                 sourceApplicationBundleID: context.frontmostApplicationBundleID,
-                failureReason: localization.string("capture.error.permissionRequired", defaultValue: "需要辅助功能授权")
+                failureReason: localization.string("capture.error.permissionRequired", defaultValue: "需要辅助功能授权"),
+                failureKind: .permissionRequired
             )
         }
 

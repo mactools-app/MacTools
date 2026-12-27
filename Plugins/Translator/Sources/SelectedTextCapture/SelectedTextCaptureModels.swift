@@ -45,11 +45,16 @@ struct SelectedTextCaptureContext: Sendable {
     }
 }
 
+enum SelectedTextCaptureFailureKind: Equatable, Sendable {
+    case permissionRequired
+}
+
 struct SelectedTextCaptureResult: Equatable, Sendable {
     let text: String?
     let strategyID: SelectedTextCaptureStrategyID?
     let sourceApplicationBundleID: String?
     let failureReason: String?
+    var failureKind: SelectedTextCaptureFailureKind? = nil
     var allowsFallback = true
     var fallbackFocus: SelectionFocus?
 
