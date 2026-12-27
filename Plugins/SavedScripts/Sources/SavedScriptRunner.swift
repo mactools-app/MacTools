@@ -443,6 +443,16 @@ private final class SavedScriptProcessExecution: @unchecked Sendable {
             completeAfterExit(status: nil)
             return
         }
+        if lease.remainingMemberPIDs()?.isEmpty == true {
+            let status = lease.reapLeader()
+            lock.withLock {
+                if processLease === lease {
+                    processLease = nil
+                }
+            }
+            completeAfterExit(status: status)
+            return
+        }
         // A background descendant may still own the pipes. Process control intentionally uses
         // a queue independent from pipe draining so continuous output cannot delay termination.
         lease.signal(SIGTERM)

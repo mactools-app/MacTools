@@ -33,7 +33,8 @@ public final class HomebrewController: ObservableObject {
     private var searchOperationID: UUID?
     private var pendingSearchCancellationTask: Task<Void, Never>?
     private var pendingSearchCancellationID: UUID?
-    
+    private var pathDiscoveryTask: Task<Void, Never>?
+
     public init(
         runner: any HomebrewCommandRunning = HomebrewCommandRunner(),
         localization: PluginLocalization = PluginLocalization(bundle: .main)
@@ -41,34 +42,51 @@ public final class HomebrewController: ObservableObject {
         self.runner = runner
         self.localization = localization
 
-        if let customPath = UserDefaults.standard.string(forKey: "mactools.homebrew.customPath"),
-           !customPath.isEmpty {
-            if let validatedPath = HomebrewExecutableValidator.validatedPath(for: customPath) {
-                self.brewPath = validatedPath
-                self.isBrewAvailable = true
-                return
+        let storedCustomPath = UserDefaults.standard.string(forKey: "mactools.homebrew.customPath")
+        pathDiscoveryTask = Task { [weak self] in
+            let resolved = await Task.detached(priority: .utility) { () -> (path: String?, clearInvalidCustom: Bool) in
+                if let customPath = storedCustomPath, !customPath.isEmpty {
+                    if let validated = HomebrewExecutableValidator.validatedPath(for: customPath) {
+                        return (validated, false)
+                    }
+                    return (Self.discoverBrewPath(), true)
+                }
+                return (Self.discoverBrewPath(), false)
+            }.value
+            guard !Task.isCancelled else { return }
+            guard let self, self.brewPath.isEmpty, !self.isBrewAvailable else { return }
+            if resolved.clearInvalidCustom {
+                UserDefaults.standard.removeObject(forKey: "mactools.homebrew.customPath")
             }
-            UserDefaults.standard.removeObject(forKey: "mactools.homebrew.customPath")
-        }
-
-        if let path = discoverBrewPath() {
-            self.brewPath = path
-            self.isBrewAvailable = true
+            if let path = resolved.path {
+                self.brewPath = path
+                self.isBrewAvailable = true
+                self.onStateChange?()
+            }
         }
     }
-    
+
     public func updateCustomPath(_ path: String) {
+        pathDiscoveryTask?.cancel()
+        pathDiscoveryTask = nil
+
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             UserDefaults.standard.removeObject(forKey: "mactools.homebrew.customPath")
-            if let path = discoverBrewPath() {
-                self.brewPath = path
-                self.isBrewAvailable = true
-            } else {
-                self.brewPath = ""
-                self.isBrewAvailable = false
+            pathDiscoveryTask = Task { [weak self] in
+                let discovered = await Task.detached(priority: .utility) {
+                    Self.discoverBrewPath()
+                }.value
+                guard let self, !Task.isCancelled else { return }
+                if let discovered {
+                    self.brewPath = discovered
+                    self.isBrewAvailable = true
+                } else {
+                    self.brewPath = ""
+                    self.isBrewAvailable = false
+                }
+                self.onStateChange?()
             }
-            onStateChange?()
             return
         }
 
@@ -87,16 +105,16 @@ public final class HomebrewController: ObservableObject {
         appendLog(localization.string("log.path.updated", defaultValue: "[System] 已更新 Homebrew 路径。"))
         onStateChange?()
     }
-    
+
     // MARK: - Path Discovery
-    
-    private func discoverBrewPath() -> String? {
+
+    private nonisolated static func discoverBrewPath() -> String? {
         for path in HomebrewExecutableValidator.standardPaths {
             if let validatedPath = HomebrewExecutableValidator.validatedPath(for: path) {
                 return validatedPath
             }
         }
-        
+
         // Check current ProcessInfo PATH
         if let envPath = ProcessInfo.processInfo.environment["PATH"] {
             let dirs = envPath.components(separatedBy: ":")
@@ -148,22 +166,18 @@ public final class HomebrewController: ObservableObject {
             }
             do {
                 try Task.checkCancellation()
-                // 1. Load active Taps
                 try await loadTaps()
                 try Task.checkCancellation()
 
-                // 2. Load installed packages (fast list first)
-                try await loadInstalledPackagesFast()
+                appendLog(localization.string("log.installed.loading", defaultValue: "[System] 正在获取已安装包列表..."))
+                appendLog(localization.string("log.outdated.loading", defaultValue: "[System] 正在获取待更新包列表..."))
+                appendLog(localization.string("log.details.loading", defaultValue: "[System] 正在加载包详细元数据..."))
+                async let infoResultTask = runCollectingOutput(arguments: ["info", "--json=v2", "--installed"])
+                async let outdatedResultTask = runCollectingOutput(arguments: ["outdated", "--json=v2"])
+                let (infoResult, outdatedResult) = try await (infoResultTask, outdatedResultTask)
                 try Task.checkCancellation()
 
-                // 3. Load outdated packages
-                try await loadOutdatedPackages()
-                try Task.checkCancellation()
-
-                // 4. Load full package details in background (desc, homepage, etc.)
-                try await loadPackageDetails()
-                try Task.checkCancellation()
-
+                applyScanOutputs(infoResult: infoResult, outdatedResult: outdatedResult)
                 appendLog(localization.string("log.scan.completed", defaultValue: "[System] 扫描完成。"))
             } catch is CancellationError {
             } catch {
@@ -175,113 +189,80 @@ public final class HomebrewController: ObservableObject {
             }
         }
     }
-    
-    private func loadTaps() async throws {
-        appendLog(localization.string("log.taps.loading", defaultValue: "[System] 正在获取已启用的软件源..."))
-        let tempRunner = self.runner
-        var outputLines: [String] = []
-        
-        _ = try await tempRunner.run(
+
+    private func runCollectingOutput(arguments: [String]) async throws -> (output: String, status: Int32) {
+        var chunks: [String] = []
+        let status = try await runner.run(
             executable: brewPath,
-            arguments: ["tap"],
-            onOutput: { text in
-                outputLines.append(text)
-            },
+            arguments: arguments,
+            onOutput: { chunks.append($0) },
             onError: { _ in }
         )
+        return (chunks.joined(), status)
+    }
+
+    private nonisolated static func enumerateTaps(forBrewPath brewPath: String) -> [String]? {
+        let prefix = URL(fileURLWithPath: brewPath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let tapsDirectory = prefix.appendingPathComponent("Library/Taps", isDirectory: true)
+        guard let owners = try? FileManager.default.contentsOfDirectory(
+            at: tapsDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+
+        var tapNames: [String] = []
+        for owner in owners {
+            guard (try? owner.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                  let repos = try? FileManager.default.contentsOfDirectory(
+                      at: owner,
+                      includingPropertiesForKeys: [.isDirectoryKey],
+                      options: [.skipsHiddenFiles]
+                  ) else {
+                continue
+            }
+            for repo in repos {
+                guard (try? repo.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+                    continue
+                }
+                let repoName = repo.lastPathComponent
+                let shortName = repoName.hasPrefix("homebrew-") ? String(repoName.dropFirst(9)) : repoName
+                tapNames.append("\(owner.lastPathComponent)/\(shortName)")
+            }
+        }
+        return tapNames.sorted()
+    }
+
+    private func loadTaps() async throws {
+        appendLog(localization.string("log.taps.loading", defaultValue: "[System] 正在获取已启用的软件源..."))
+        let currentBrewPath = brewPath
+        if let enumerated = await Task.detached(priority: .utility, operation: {
+            Self.enumerateTaps(forBrewPath: currentBrewPath)
+        }).value {
+            try Task.checkCancellation()
+            taps = enumerated.map { BrewTap(name: $0) }
+            appendLog(localization.format("log.taps.loaded", defaultValue: "[System] 获取到 %d 个软件源", taps.count))
+            return
+        }
+
+        let (rawOutput, _) = try await runCollectingOutput(arguments: ["tap"])
         try Task.checkCancellation()
-        
-        let rawOutput = outputLines.joined()
+
         let tapNames = rawOutput.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        
+
         taps = tapNames.map { BrewTap(name: $0) }
         appendLog(localization.format("log.taps.loaded", defaultValue: "[System] 获取到 %d 个软件源", taps.count))
     }
-    
-    private func loadInstalledPackagesFast() async throws {
-        appendLog(localization.string("log.installed.loading", defaultValue: "[System] 正在获取已安装包列表..."))
-        let tempRunner = self.runner
-        
-        var formulaChunks: [String] = []
-        _ = try await tempRunner.run(
-            executable: brewPath,
-            arguments: ["list", "--formula", "--versions"],
-            onOutput: { formulaChunks.append($0) },
-            onError: { _ in }
-        )
-        try Task.checkCancellation()
-        let formulaOutput = formulaChunks.joined()
 
-        var caskChunks: [String] = []
-        _ = try await tempRunner.run(
-            executable: brewPath,
-            arguments: ["list", "--cask", "--versions"],
-            onOutput: { caskChunks.append($0) },
-            onError: { _ in }
-        )
-        try Task.checkCancellation()
-        let caskOutput = caskChunks.joined()
-        
-        var tempPackages: [BrewPackage] = []
-        
-        // Parse Formulae
-        for line in formulaOutput.components(separatedBy: .newlines) {
-            let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
-            guard parts.count >= 2 else { continue }
-            let name = parts[0]
-            let version = parts[1]
-            tempPackages.append(BrewPackage(
-                name: name,
-                version: version,
-                latestVersion: version,
-                isCask: false,
-                desc: "",
-                homepage: "",
-                isOutdated: false,
-                isPinned: false
-            ))
-        }
-        
-        // Parse Casks
-        for line in caskOutput.components(separatedBy: .newlines) {
-            let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
-            guard parts.count >= 2 else { continue }
-            let name = parts[0]
-            let version = parts[1]
-            tempPackages.append(BrewPackage(
-                name: name,
-                version: version,
-                latestVersion: version,
-                isCask: true,
-                desc: "",
-                homepage: "",
-                isOutdated: false,
-                isPinned: false
-            ))
-        }
-        
-        self.installedPackages = tempPackages.sorted { $0.name.lowercased() < $1.name.lowercased() }
-        appendLog(localization.format("log.installed.loaded", defaultValue: "[System] 已加载 %d 个已安装包", installedPackages.count))
-    }
-    
-    private func loadOutdatedPackages() async throws {
-        appendLog(localization.string("log.outdated.loading", defaultValue: "[System] 正在获取待更新包列表..."))
-        let tempRunner = self.runner
-        var jsonChunks: [String] = []
-        
-        _ = try await tempRunner.run(
-            executable: brewPath,
-            arguments: ["outdated", "--json=v2"],
-            onOutput: { jsonChunks.append($0) },
-            onError: { _ in }
-        )
-        try Task.checkCancellation()
-        let jsonOutput = jsonChunks.joined()
-        
-        guard let data = jsonOutput.data(using: .utf8) else { return }
-        
+    private func applyScanOutputs(
+        infoResult: (output: String, status: Int32),
+        outdatedResult: (output: String, status: Int32)
+    ) {
         struct OutdatedResponse: Codable {
             let formulae: [OutdatedFormulaInfo]
             let casks: [OutdatedCaskInfo]
@@ -297,169 +278,175 @@ public final class HomebrewController: ObservableObject {
             let installed_versions: [String]
             let current_version: String
         }
-        
-        do {
-            let response = try JSONDecoder().decode(OutdatedResponse.self, from: data)
-            
-            var tempOutdated: [BrewPackage] = []
-            var outdatedIDs = Set<String>()
-            var latestVersions: [String: String] = [:]
-            var pinnedStatus: [String: Bool] = [:]
-            
-            for item in response.formulae {
-                let package = BrewPackage(
-                    name: item.name,
-                    version: item.installed_versions.first ?? "",
-                    latestVersion: item.current_version,
-                    isCask: false,
-                    desc: "",
-                    homepage: "",
-                    isOutdated: true,
-                    isPinned: item.pinned
-                )
-                outdatedIDs.insert(package.id)
-                latestVersions[package.id] = item.current_version
-                pinnedStatus[package.id] = item.pinned
-                tempOutdated.append(package)
-            }
-            
-            for item in response.casks {
-                let package = BrewPackage(
-                    name: item.name,
-                    version: item.installed_versions.first ?? "",
-                    latestVersion: item.current_version,
-                    isCask: true,
-                    desc: "",
-                    homepage: "",
-                    isOutdated: true,
-                    isPinned: false
-                )
-                outdatedIDs.insert(package.id)
-                latestVersions[package.id] = item.current_version
-                tempOutdated.append(package)
-            }
-            
-            self.outdatedPackages = tempOutdated.sorted { $0.name.lowercased() < $1.name.lowercased() }
-            
-            self.installedPackages = self.installedPackages.map { pkg in
-                let isOutdated = outdatedIDs.contains(pkg.id)
-                let latestVer = latestVersions[pkg.id] ?? pkg.version
-                let isPinned = pinnedStatus[pkg.id] ?? pkg.isPinned
-                return BrewPackage(
-                    name: pkg.name,
-                    version: pkg.version,
-                    latestVersion: latestVer,
-                    isCask: pkg.isCask,
-                    desc: pkg.desc,
-                    homepage: pkg.homepage,
-                    isOutdated: isOutdated,
-                    isPinned: isPinned,
-                    dependencies: pkg.dependencies
-                )
-            }
-            
-            appendLog(localization.format("log.outdated.loaded", defaultValue: "[System] 获取到 %d 个待更新包", outdatedPackages.count))
-        } catch {
-            appendLog(localization.format(
-                "log.outdated.parseFailed",
-                defaultValue: "[System] 解析待更新包失败：%@",
-                error.localizedDescription
-            ), isError: true)
-        }
-    }
-    
-    private func loadPackageDetails() async throws {
-        appendLog(localization.string("log.details.loading", defaultValue: "[System] 正在加载包详细元数据..."))
-        let tempRunner = self.runner
-        var jsonChunks: [String] = []
-        
-        _ = try await tempRunner.run(
-            executable: brewPath,
-            arguments: ["info", "--json=v2", "--installed"],
-            onOutput: { jsonChunks.append($0) },
-            onError: { _ in }
-        )
-        let jsonOutput = jsonChunks.joined()
-        
-        guard let data = jsonOutput.data(using: .utf8) else { return }
-        
         struct BrewInfoResponse: Codable {
             let formulae: [FormulaInfo]
             let casks: [CaskInfo]
+        }
+        struct FormulaInstalledEntry: Codable {
+            let version: String?
+        }
+        struct FormulaVersions: Codable {
+            let stable: String?
         }
         struct FormulaInfo: Codable {
             let name: String
             let desc: String?
             let homepage: String?
             let dependencies: [String]?
+            let installed: [FormulaInstalledEntry]?
+            let versions: FormulaVersions?
+            let pinned: Bool?
         }
         struct CaskInfo: Codable {
             let token: String
             let name: [String]?
             let desc: String?
             let homepage: String?
+            let installed: String?
+            let version: String?
         }
-        
-        do {
-            let response = try JSONDecoder().decode(BrewInfoResponse.self, from: data)
-            
-            var details: [String: (desc: String, homepage: String, deps: [String])] = [:]
-            for item in response.formulae {
-                details["formula:\(item.name)"] = (
-                    desc: item.desc ?? "",
-                    homepage: item.homepage ?? "",
-                    deps: item.dependencies ?? []
-                )
-            }
-            for item in response.casks {
-                details["cask:\(item.token)"] = (
-                    desc: item.desc ?? (item.name?.first ?? ""),
-                    homepage: item.homepage ?? "",
-                    deps: []
-                )
-            }
-            
-            self.installedPackages = self.installedPackages.map { pkg in
-                if let detail = details[pkg.id] {
-                    return BrewPackage(
-                        name: pkg.name,
-                        version: pkg.version,
-                        latestVersion: pkg.latestVersion,
-                        isCask: pkg.isCask,
-                        desc: detail.desc,
-                        homepage: detail.homepage,
-                        isOutdated: pkg.isOutdated,
-                        isPinned: pkg.isPinned,
-                        dependencies: detail.deps
-                    )
-                }
-                return pkg
-            }
-            
-            self.outdatedPackages = self.outdatedPackages.map { pkg in
-                if let detail = details[pkg.id] {
-                    return BrewPackage(
-                        name: pkg.name,
-                        version: pkg.version,
-                        latestVersion: pkg.latestVersion,
-                        isCask: pkg.isCask,
-                        desc: detail.desc,
-                        homepage: detail.homepage,
-                        isOutdated: pkg.isOutdated,
-                        isPinned: pkg.isPinned,
-                        dependencies: detail.deps
-                    )
-                }
-                return pkg
-            }
-            
-            appendLog(localization.string("log.details.loaded", defaultValue: "[System] 包详细元数据加载完成"))
-        } catch {
+
+        var outdatedByID: [String: (installedVersion: String, latestVersion: String, isPinned: Bool)] = [:]
+        var tempOutdated: [BrewPackage] = []
+        var didDecodeOutdated = false
+        if outdatedResult.status != 0 {
             appendLog(localization.format(
-                "log.details.parseFailed",
-                defaultValue: "[System] 解析详细元数据失败：%@",
-                error.localizedDescription
+                "log.command.failedStatus",
+                defaultValue: "[System] 操作失败，错误码：%d",
+                outdatedResult.status
             ), isError: true)
+        } else if let outdatedData = outdatedResult.output.data(using: .utf8) {
+            do {
+                let response = try JSONDecoder().decode(OutdatedResponse.self, from: outdatedData)
+                didDecodeOutdated = true
+                for item in response.formulae {
+                    let installedVer = item.installed_versions.first ?? ""
+                    let pkg = BrewPackage(
+                        name: item.name,
+                        version: installedVer,
+                        latestVersion: item.current_version,
+                        isCask: false,
+                        desc: "",
+                        homepage: "",
+                        isOutdated: true,
+                        isPinned: item.pinned
+                    )
+                    outdatedByID[pkg.id] = (installedVer, item.current_version, item.pinned)
+                    tempOutdated.append(pkg)
+                }
+                for item in response.casks {
+                    let installedVer = item.installed_versions.first ?? ""
+                    let pkg = BrewPackage(
+                        name: item.name,
+                        version: installedVer,
+                        latestVersion: item.current_version,
+                        isCask: true,
+                        desc: "",
+                        homepage: "",
+                        isOutdated: true,
+                        isPinned: false
+                    )
+                    outdatedByID[pkg.id] = (installedVer, item.current_version, false)
+                    tempOutdated.append(pkg)
+                }
+                appendLog(localization.format("log.outdated.loaded", defaultValue: "[System] 获取到 %d 个待更新包", tempOutdated.count))
+            } catch {
+                appendLog(localization.format(
+                    "log.outdated.parseFailed",
+                    defaultValue: "[System] 解析待更新包失败：%@",
+                    error.localizedDescription
+                ), isError: true)
+            }
+        }
+
+        if !didDecodeOutdated {
+            for pkg in self.outdatedPackages {
+                outdatedByID[pkg.id] = (pkg.version, pkg.latestVersion, pkg.isPinned)
+            }
+        }
+
+        var detailsByID: [String: (desc: String, homepage: String, deps: [String])] = [:]
+        var tempInstalled: [BrewPackage] = []
+        if infoResult.status != 0 {
+            appendLog(localization.format(
+                "log.command.failedStatus",
+                defaultValue: "[System] 操作失败，错误码：%d",
+                infoResult.status
+            ), isError: true)
+        } else if let infoData = infoResult.output.data(using: .utf8) {
+            do {
+                let response = try JSONDecoder().decode(BrewInfoResponse.self, from: infoData)
+                for item in response.formulae {
+                    let id = "formula:\(item.name)"
+                    let outdated = outdatedByID[id]
+                    let version = item.installed?.first?.version
+                        ?? item.versions?.stable
+                        ?? outdated?.installedVersion
+                        ?? ""
+                    let desc = item.desc ?? ""
+                    let homepage = item.homepage ?? ""
+                    let deps = item.dependencies ?? []
+                    detailsByID[id] = (desc, homepage, deps)
+                    tempInstalled.append(BrewPackage(
+                        name: item.name,
+                        version: version,
+                        latestVersion: outdated?.latestVersion ?? version,
+                        isCask: false,
+                        desc: desc,
+                        homepage: homepage,
+                        isOutdated: outdated != nil,
+                        isPinned: item.pinned ?? outdated?.isPinned ?? false,
+                        dependencies: deps
+                    ))
+                }
+                for item in response.casks {
+                    let id = "cask:\(item.token)"
+                    let outdated = outdatedByID[id]
+                    let version = item.installed
+                        ?? item.version
+                        ?? outdated?.installedVersion
+                        ?? ""
+                    let desc = item.desc ?? (item.name?.first ?? "")
+                    let homepage = item.homepage ?? ""
+                    detailsByID[id] = (desc, homepage, [])
+                    tempInstalled.append(BrewPackage(
+                        name: item.token,
+                        version: version,
+                        latestVersion: outdated?.latestVersion ?? version,
+                        isCask: true,
+                        desc: desc,
+                        homepage: homepage,
+                        isOutdated: outdated != nil,
+                        isPinned: false
+                    ))
+                }
+                self.installedPackages = tempInstalled.sorted { $0.name.lowercased() < $1.name.lowercased() }
+                appendLog(localization.format("log.installed.loaded", defaultValue: "[System] 已加载 %d 个已安装包", installedPackages.count))
+                appendLog(localization.string("log.details.loaded", defaultValue: "[System] 包详细元数据加载完成"))
+            } catch {
+                appendLog(localization.format(
+                    "log.details.parseFailed",
+                    defaultValue: "[System] 解析详细元数据失败：%@",
+                    error.localizedDescription
+                ), isError: true)
+            }
+        }
+
+        if didDecodeOutdated {
+            self.outdatedPackages = tempOutdated.map { pkg in
+                guard let detail = detailsByID[pkg.id] else { return pkg }
+                return BrewPackage(
+                    name: pkg.name,
+                    version: pkg.version,
+                    latestVersion: pkg.latestVersion,
+                    isCask: pkg.isCask,
+                    desc: detail.desc,
+                    homepage: detail.homepage,
+                    isOutdated: pkg.isOutdated,
+                    isPinned: pkg.isPinned,
+                    dependencies: detail.deps
+                )
+            }.sorted { $0.name.lowercased() < $1.name.lowercased() }
         }
     }
     
@@ -518,27 +505,13 @@ public final class HomebrewController: ObservableObject {
                 self.finishSearchOperation(id: operationID)
             }
             do {
-                var formulaChunks: [String] = []
-                _ = try await tempRunner.run(
-                    executable: self.brewPath,
-                    arguments: ["search", "--formula", trimmed],
-                    onOutput: { formulaChunks.append($0) },
-                    onError: { _ in }
-                )
+                async let formulaResultTask = self.runCollectingOutput(arguments: ["search", "--formula", trimmed])
+                async let caskResultTask = self.runCollectingOutput(arguments: ["search", "--cask", trimmed])
+                let (formulaResult, caskResult) = try await (formulaResultTask, caskResultTask)
+                let formulaOutput = formulaResult.output
+                let caskOutput = caskResult.output
                 try Task.checkCancellation()
                 guard self.searchOperationID == operationID else { return }
-                let formulaOutput = formulaChunks.joined()
-
-                var caskChunks: [String] = []
-                _ = try await tempRunner.run(
-                    executable: self.brewPath,
-                    arguments: ["search", "--cask", trimmed],
-                    onOutput: { caskChunks.append($0) },
-                    onError: { _ in }
-                )
-                try Task.checkCancellation()
-                guard self.searchOperationID == operationID else { return }
-                let caskOutput = caskChunks.joined()
 
                 var results: [BrewPackage] = []
 

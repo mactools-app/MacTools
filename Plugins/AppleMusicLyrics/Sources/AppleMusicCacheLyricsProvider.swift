@@ -1,8 +1,10 @@
 import Foundation
+import SQLite3
 
 /// Reads the catalog responses already downloaded by Music.app. This provider
 /// never uses Apple account credentials and never makes a network request.
 final class AppleMusicCacheLyricsProvider: @unchecked Sendable {
+    private static let definitiveMatchScore = 180
     private let fileManager: FileManager
     private let cacheDirectory: URL
     private let databaseURL: URL
@@ -22,35 +24,18 @@ final class AppleMusicCacheLyricsProvider: @unchecked Sendable {
     }
 
     func lyrics(for track: TrackInfo) -> LyricsDocument {
-        var best: (match: TrackMetadataMatch, song: CatalogSong)?
-        var readableCandidates = 0
-        var decodedResponses = 0
-        var songsExamined = 0
+        let indexed = indexedCandidates()
+        var best = findBestMatch(for: track, in: indexed)
 
-        let candidates = candidates()
-        for candidate in candidates {
-            guard let data = candidate.data() else {
-                continue
+        // Only skip fsCachedData when Cache.db already produced a definitive match,
+        // because an index can contain stale low-score matches after updates.
+        if (best?.match.score ?? 0) < Self.definitiveMatchScore {
+            let excludedPaths = Set(indexed.compactMap(\.fileURL))
+            let fallback = recentCacheFileCandidates(excluding: excludedPaths)
+            if let fallbackMatch = findBestMatch(for: track, in: fallback),
+               best == nil || fallbackMatch.match.score > best!.match.score {
+                best = fallbackMatch
             }
-            readableCandidates += 1
-            guard let response = try? JSONDecoder().decode(CatalogResponse.self, from: data) else {
-                continue
-            }
-            decodedResponses += 1
-
-            for song in response.data {
-                songsExamined += 1
-                guard song.relationships?.syllableLyrics?.data.first?.attributes.ttmlLocalizations != nil,
-                      let match = metadataMatcher.match(song.attributes, to: track) else {
-                    continue
-                }
-                if best == nil || match.score > best!.match.score {
-                    best = (match, song)
-                }
-            }
-
-            // Exact metadata plus duration is definitive; candidates are newest first.
-            if best?.match.score ?? 0 >= 180 { break }
         }
 
         guard let song = best?.song else {
@@ -82,91 +67,107 @@ final class AppleMusicCacheLyricsProvider: @unchecked Sendable {
         )
     }
 
+    private func findBestMatch(
+        for track: TrackInfo,
+        in candidates: [CacheCandidate]
+    ) -> (match: TrackMetadataMatch, song: CatalogSong)? {
+        var best: (match: TrackMetadataMatch, song: CatalogSong)?
+        for candidate in candidates {
+            guard let data = candidate.data(),
+                  let response = try? JSONDecoder().decode(CatalogResponse.self, from: data) else {
+                continue
+            }
+            for song in response.data {
+                guard song.relationships?.syllableLyrics?.data.first?.attributes.ttmlLocalizations != nil,
+                      let match = metadataMatcher.match(song.attributes, to: track) else {
+                    continue
+                }
+                if best == nil || match.score > best!.match.score {
+                    best = (match, song)
+                }
+            }
+            if best?.match.score ?? 0 >= Self.definitiveMatchScore { break }
+        }
+        return best
+    }
+
     // MARK: - Cache index
 
-    private func candidates() -> [CacheCandidate] {
-        let indexed = indexedCandidates()
-        var candidates = indexed
-        var indexedPaths = Set(indexed.compactMap(\.fileURL))
-
-        // The database is a private implementation detail. Always append recent
-        // files as a fallback because an index can exist while containing stale
-        // paths after a Music or macOS update.
+    private func recentCacheFileCandidates(excluding excludedPaths: Set<URL>) -> [CacheCandidate] {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
         guard let urls = try? fileManager.contentsOfDirectory(
             at: cacheDirectory,
             includingPropertiesForKeys: Array(keys),
             options: [.skipsHiddenFiles]
         ) else {
-            return candidates
-        }
-
-        let recentFiles = urls
-            .filter { (try? $0.resourceValues(forKeys: keys).isRegularFile) == true }
-            .sorted {
-                let lhs = try? $0.resourceValues(forKeys: keys).contentModificationDate
-                let rhs = try? $1.resourceValues(forKeys: keys).contentModificationDate
-                return (lhs ?? .distantPast) > (rhs ?? .distantPast)
-            }
-            .prefix(maximumCandidates)
-        for url in recentFiles where indexedPaths.insert(url).inserted {
-            candidates.append(.file(url))
-        }
-        return candidates
-    }
-
-    private func indexedCandidates() -> [CacheCandidate] {
-        guard fileManager.isReadableFile(atPath: databaseURL.path),
-              fileManager.isExecutableFile(atPath: "/usr/bin/sqlite3") else {
             return []
         }
 
-        let query = """
-        SELECT d.isDataOnFS || char(9) || hex(d.receiver_data)
+        let entries: [(url: URL, modified: Date)] = urls.compactMap { url in
+            guard !excludedPaths.contains(url),
+                  let values = try? url.resourceValues(forKeys: keys),
+                  values.isRegularFile == true else {
+                return nil
+            }
+            return (url, values.contentModificationDate ?? .distantPast)
+        }
+        return entries
+            .sorted { $0.modified > $1.modified }
+            .prefix(maximumCandidates)
+            .map { .file($0.url) }
+    }
+
+    private func indexedCandidates() -> [CacheCandidate] {
+        guard fileManager.isReadableFile(atPath: databaseURL.path) else {
+            return []
+        }
+
+        var database: OpaquePointer?
+        guard sqlite3_open_v2(databaseURL.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+              let database else {
+            if let database { sqlite3_close(database) }
+            return []
+        }
+        defer { sqlite3_close(database) }
+
+        let sql = """
+        SELECT d.isDataOnFS, d.receiver_data
         FROM cfurl_cache_response r
         JOIN cfurl_cache_receiver_data d USING(entry_ID)
         WHERE r.request_key LIKE '%syllable-lyrics%'
         ORDER BY r.time_stamp DESC
-        LIMIT \(maximumCandidates);
+        LIMIT ?1;
         """
-
-        let process = Process()
-        let output = Pipe()
-        let errorOutput = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-        process.arguments = ["-readonly", databaseURL.path, query]
-        process.standardOutput = output
-        process.standardError = errorOutput
-
-        do {
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            _ = errorOutput.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                return []
-            }
-            guard let raw = String(data: data, encoding: .utf8) else {
-                return []
-            }
-            return raw.components(separatedBy: .newlines).compactMap { row in
-                let fields = row.split(separator: "\t", maxSplits: 1).map(String.init)
-                guard fields.count == 2, let payload = Data(hexEncoded: fields[1]) else {
-                    return nil
-                }
-                if fields[0] == "1",
-                   let name = String(data: payload, encoding: .utf8),
-                   let url = cacheFileURL(named: name) {
-                    return .file(url)
-                }
-                if fields[0] == "0" {
-                    return .inline(payload)
-                }
-                return nil
-            }
-        } catch {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
             return []
         }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int(statement, 1, Int32(maximumCandidates))
+
+        var results: [CacheCandidate] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let isDataOnFS = sqlite3_column_int(statement, 0)
+            guard let rawBytes = sqlite3_column_blob(statement, 1) else {
+                continue
+            }
+            let byteCount = Int(sqlite3_column_bytes(statement, 1))
+            guard byteCount > 0 else {
+                continue
+            }
+            let payload = Data(bytes: rawBytes, count: byteCount)
+            if isDataOnFS == 1 {
+                let name = String(decoding: payload, as: UTF8.self)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\0").union(.whitespacesAndNewlines))
+                if let url = cacheFileURL(named: name) {
+                    results.append(.file(url))
+                }
+            } else if isDataOnFS == 0 {
+                results.append(.inline(payload))
+            }
+        }
+        return results
     }
 
     private func cacheFileURL(named name: String) -> URL? {
@@ -538,22 +539,6 @@ private enum CacheCandidate {
         case .inline(let data):
             return data
         }
-    }
-}
-
-private extension Data {
-    init?(hexEncoded value: String) {
-        guard value.count.isMultiple(of: 2) else { return nil }
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(value.count / 2)
-        var index = value.startIndex
-        while index < value.endIndex {
-            let end = value.index(index, offsetBy: 2)
-            guard let byte = UInt8(value[index..<end], radix: 16) else { return nil }
-            bytes.append(byte)
-            index = end
-        }
-        self.init(bytes)
     }
 }
 

@@ -37,7 +37,7 @@ final class AIAssistantOpenAICompatibleClientTests: XCTestCase {
 
         let body = try Self.requestBody(from: request)
         XCTAssertEqual(body.model, "gpt-test")
-        XCTAssertEqual(body.stream, false)
+        XCTAssertEqual(body.stream, true)
         XCTAssertEqual(body.temperature, 0.3, accuracy: 0.0001)
         XCTAssertNil(body.reasoning)
         XCTAssertEqual(body.messages.count, 2)
@@ -689,6 +689,49 @@ private actor RequestRecorder {
     }
 }
 
+private final class AIAssistantStubURLProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var responses: [String: (Data, HTTPURLResponse)] = [:]
+    private static let stubHeader = "X-MacTools-AIAssistant-Stub-ID"
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AIAssistantStubURLProtocol.self]
+        return URLSession(configuration: config)
+    }()
+
+    static func stream(
+        data: Data,
+        response: HTTPURLResponse,
+        for request: URLRequest
+    ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        let id = UUID().uuidString
+        lock.withLock { responses[id] = (data, response) }
+        var stubbed = request
+        stubbed.httpBody = nil
+        stubbed.setValue(id, forHTTPHeaderField: stubHeader)
+        let (bytes, _) = try await session.bytes(for: stubbed)
+        return (bytes, response)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let id = request.value(forHTTPHeaderField: Self.stubHeader) ?? ""
+        let entry = Self.lock.withLock { Self.responses.removeValue(forKey: id) }
+        guard let (data, response) = entry else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 private struct StubHTTPClient: AIAssistantHTTPClient {
     let recorder: RequestRecorder
     let result: Result<(Data, HTTPURLResponse), Error>
@@ -696,6 +739,12 @@ private struct StubHTTPClient: AIAssistantHTTPClient {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         await recorder.record(request)
         return try result.get()
+    }
+
+    func bytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        await recorder.record(request)
+        let (data, response) = try result.get()
+        return try await AIAssistantStubURLProtocol.stream(data: data, response: response, for: request)
     }
 }
 

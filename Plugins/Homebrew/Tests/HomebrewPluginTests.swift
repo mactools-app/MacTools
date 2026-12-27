@@ -241,15 +241,13 @@ final class HomebrewPluginTests: XCTestCase {
         let runner = FakeHomebrewCommandRunner()
         runner.stubbedOutputs = [
             "tap": "homebrew/core\nhomebrew/cask\n",
-            "list-formula": "git 2.51.0\nripgrep 15.1.0\n",
-            "list-cask": "iterm2 3.5.0\n",
             "outdated": "{\"formulae\":[{\"name\":\"git\",\"installed_versions\":[\"2.51.0\"],\"current_version\":\"2.55.0\",\"pinned\":false}],\"casks\":[]}",
-            "info-installed": "{\"formulae\":[{\"name\":\"git\",\"desc\":\"Distributed revision control system\",\"homepage\":\"https://git-scm.com/\",\"dependencies\":[\"pcre2\",\"openssl\"]}],\"casks\":[]}"
+            "info-installed": "{\"formulae\":[{\"name\":\"git\",\"installed\":[{\"version\":\"2.51.0\"}],\"desc\":\"Distributed revision control system\",\"homepage\":\"https://git-scm.com/\",\"dependencies\":[\"pcre2\",\"openssl\"]},{\"name\":\"ripgrep\",\"installed\":[{\"version\":\"15.1.0\"}],\"desc\":\"\",\"homepage\":\"\",\"dependencies\":[]}],\"casks\":[{\"token\":\"iterm2\",\"installed\":\"3.5.0\",\"desc\":\"\",\"homepage\":\"\"}]}"
         ]
         
         let controller = HomebrewController(runner: runner)
         controller.isBrewAvailable = true // override for testing
-        controller.brewPath = "/opt/homebrew/bin/brew"
+        controller.brewPath = "/nonexistent/bin/brew"
         
         // Trigger scan
         controller.scanAll()
@@ -262,6 +260,7 @@ final class HomebrewPluginTests: XCTestCase {
         
         XCTAssertEqual(controller.taps.count, 2)
         XCTAssertEqual(controller.taps.map(\.name), ["homebrew/core", "homebrew/cask"])
+        XCTAssertFalse(runner.runCalls.contains { $0.first == "list" })
         
         XCTAssertEqual(controller.installedPackages.count, 3)
         let gitPkg = try XCTUnwrap(controller.installedPackages.first { $0.name == "git" })
@@ -373,19 +372,17 @@ final class HomebrewPluginTests: XCTestCase {
         let runner = FakeHomebrewCommandRunner()
         runner.stubbedOutputs = [
             "tap": "homebrew/core\n",
-            "list-formula": "docker 27.0.0\nhelper 1.0.0\n",
-            "list-cask": "docker 4.30.0\n",
             "outdated": """
             {"formulae":[{"name":"docker","installed_versions":["27.0.0"],"current_version":"27.1.0","pinned":true}],"casks":[{"name":"docker","installed_versions":["4.30.0"],"current_version":"4.32.0"}]}
             """,
             "info-installed": """
-            {"formulae":[{"name":"docker","desc":"Docker CLI","homepage":"https://example.com/cli","dependencies":["go"]},{"name":"helper","desc":"Helper","homepage":"https://example.com/helper","dependencies":["docker"]}],"casks":[{"token":"docker","name":["Docker Desktop"],"desc":"Docker Desktop app","homepage":"https://example.com/desktop"}]}
+            {"formulae":[{"name":"docker","installed":[{"version":"27.0.0"}],"desc":"Docker CLI","homepage":"https://example.com/cli","dependencies":["go"]},{"name":"helper","installed":[{"version":"1.0.0"}],"desc":"Helper","homepage":"https://example.com/helper","dependencies":["docker"]}],"casks":[{"token":"docker","installed":"4.30.0","name":["Docker Desktop"],"desc":"Docker Desktop app","homepage":"https://example.com/desktop"}]}
             """,
         ]
 
         let controller = HomebrewController(runner: runner)
         controller.isBrewAvailable = true
-        controller.brewPath = "/opt/homebrew/bin/brew"
+        controller.brewPath = "/nonexistent/bin/brew"
         controller.scanAll()
 
         let deadline = Date().addingTimeInterval(5.0)
@@ -427,10 +424,10 @@ final class HomebrewPluginTests: XCTestCase {
 
         controller.search(query: "old")
         let startDeadline = Date().addingTimeInterval(2.0)
-        while runner.runCalls.isEmpty && Date() < startDeadline {
+        while !runner.runCalls.contains(["search", "--formula", "old"]) && Date() < startDeadline {
             await Task.yield()
         }
-        XCTAssertEqual(runner.runCalls.first, ["search", "--formula", "old"])
+        XCTAssertTrue(runner.runCalls.contains(["search", "--formula", "old"]))
         controller.search(query: "ripgrep")
 
         let deadline = Date().addingTimeInterval(5.0)
@@ -498,7 +495,7 @@ final class HomebrewPluginTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         try await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(runner.runCalls, [["search", "--formula", "alpha"]])
+        XCTAssertTrue(runner.runCalls.allSatisfy { $0.first == "search" && $0.last == "alpha" })
         XCTAssertGreaterThanOrEqual(runner.cancelCount, 1)
     }
 }

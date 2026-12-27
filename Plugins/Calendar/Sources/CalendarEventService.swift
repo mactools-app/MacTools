@@ -39,23 +39,24 @@ protocol CalendarEventServicing: AnyObject {
     func requestReminderAccess() async -> CalendarEventAuthorization
     func events(from startDate: Date, to endDate: Date) async throws -> [CalendarEventInput]
     func reminders(from startDate: Date, to endDate: Date) async -> [CalendarEventInput]
-    func refreshReminders() async
     func invalidateReminderSnapshot()
     func openSystemCalendar(at date: Date)
 }
 
 @MainActor
 final class CalendarEventService: CalendarEventServicing {
+    private struct ReminderWindow: Hashable {
+        let start: Date
+        let end: Date
+    }
+
+    private static let maxCachedReminderWindows = 4
     private var eventStore = EKEventStore()
     private let localization: PluginLocalization
     private let remindersUsageDescriptionProvider: () -> Bool
-    /// Snapshot of reminders mapped into Sendable inputs. Date-range requests
-    /// filter this snapshot instead of fetching the full reminder library, so
-    /// rapid month switching does not repeat the full-library EventKit read.
-    private var reminderSnapshot: [CalendarEventInput] = []
-    /// Whether the snapshot no longer reflects EventKit state and must be
-    /// rebuilt before the next date-range filter.
-    private var reminderSnapshotIsStale = true
+    /// Cached reminders mapped into Sendable inputs per bounded date window, so
+    /// switching back to a recently viewed window avoids refetching EventKit.
+    private var reminderSnapshotsByWindow: [ReminderWindow: [CalendarEventInput]] = [:]
     /// Monotonic token so a superseded fetch never overwrites a newer snapshot.
     private var reminderFetchGeneration = 0
     /// The active `fetchReminders` request, cancelled and resumed when a newer
@@ -174,59 +175,108 @@ final class CalendarEventService: CalendarEventServicing {
     }
 
     func reminders(from startDate: Date, to endDate: Date) async -> [CalendarEventInput] {
-        if reminderSnapshotIsStale {
-            await refreshReminders()
-        }
-        return reminderSnapshot.filter { $0.startDate < endDate && $0.endDate > startDate }
-    }
-
-    func refreshReminders() async {
+        guard !Task.isCancelled else { return [] }
         guard remindersAuthorization.isFullAccess else {
             cancelActiveReminderFetch()
-            reminderSnapshot = []
-            reminderSnapshotIsStale = false
-            return
+            reminderSnapshotsByWindow.removeAll()
+            return []
+        }
+
+        let window = ReminderWindow(start: startDate, end: endDate)
+        if let cached = reminderSnapshotsByWindow[window] {
+            return cached
         }
 
         let calendars = eventStore.calendars(for: .reminder)
         guard !calendars.isEmpty else {
-            cancelActiveReminderFetch()
-            reminderSnapshot = []
-            reminderSnapshotIsStale = false
-            return
+            return []
         }
 
-        let predicate = eventStore.predicateForReminders(in: calendars)
-        let calendar = CalendarComponentCalendars.gregorian()
+        cancelActiveReminderFetch()
         reminderFetchGeneration += 1
         let generation = reminderFetchGeneration
-        cancelActiveReminderFetch()
-        let box = await withCheckedContinuation { continuation in
-            let waiter = ReminderFetchWaiter(continuation)
-            activeReminderFetch = waiter
-            let request = eventStore.fetchReminders(matching: predicate) { reminders in
-                waiter.complete(ReminderListBox(reminders: reminders ?? []))
-            }
-            waiter.attachRequest(request)
+        let calendar = CalendarComponentCalendars.gregorian()
+
+        // Construct non-Sendable NSPredicates directly on @MainActor.
+        let incompletePredicate = eventStore.predicateForIncompleteReminders(
+            withDueDateStarting: startDate,
+            ending: endDate,
+            calendars: calendars
+        )
+        let incomplete = await fetchReminders(matching: incompletePredicate, generation: generation)
+        guard !Task.isCancelled, generation == reminderFetchGeneration else {
+            return []
         }
-        // Drop a finished waiter so a later cancel never touches a completed request.
-        if let waiter = activeReminderFetch, waiter.isComplete {
+
+        // EventKit only filters completed reminders by completion date, so pass nil
+        // bounds to match base semantics (never dropping reminders finished far from
+        // their due date) and filter merged results by due date below.
+        let completedPredicate = eventStore.predicateForCompletedReminders(
+            withCompletionDateStarting: nil,
+            ending: nil,
+            calendars: calendars
+        )
+        let completed = await fetchReminders(matching: completedPredicate, generation: generation)
+        guard !Task.isCancelled, generation == reminderFetchGeneration else {
+            return []
+        }
+
+        var seenIDs = Set<String>()
+        var merged: [CalendarEventInput] = []
+        for reminder in incomplete + completed {
+            guard seenIDs.insert(reminder.calendarItemIdentifier).inserted,
+                  let input = Self.input(from: reminder, calendar: calendar),
+                  input.startDate < endDate,
+                  input.endDate > startDate else {
+                continue
+            }
+            merged.append(input)
+        }
+        if reminderSnapshotsByWindow.count >= Self.maxCachedReminderWindows {
+            reminderSnapshotsByWindow.removeAll()
+        }
+        reminderSnapshotsByWindow[window] = merged
+        return merged
+    }
+
+    private func fetchReminders(matching predicate: NSPredicate, generation: Int) async -> [EKReminder] {
+        guard !Task.isCancelled, generation == reminderFetchGeneration else { return [] }
+        let waiter = ReminderFetchWaiter()
+        activeReminderFetch = waiter
+        let box = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard waiter.setContinuation(continuation) else {
+                    continuation.resume(returning: ReminderListBox(reminders: []))
+                    return
+                }
+                let request = eventStore.fetchReminders(matching: predicate) { reminders in
+                    waiter.complete(ReminderListBox(reminders: reminders ?? []))
+                }
+                waiter.attachRequest(request, using: eventStore)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                waiter.cancel(using: self?.eventStore)
+                if let self, self.activeReminderFetch === waiter {
+                    self.activeReminderFetch = nil
+                }
+            }
+        }
+        if activeReminderFetch === waiter, waiter.isComplete {
             activeReminderFetch = nil
         }
-        guard generation == reminderFetchGeneration else {
-            return
+        guard !Task.isCancelled, generation == reminderFetchGeneration else {
+            return []
         }
-        reminderSnapshot = box.reminders.compactMap { Self.input(from: $0, calendar: calendar) }
-        reminderSnapshotIsStale = false
+        return box.reminders
     }
 
     func invalidateReminderSnapshot() {
         // Bump the generation before cancelling so the superseded fetch discards
-        // its result and the snapshot stays stale until the next refresh.
+        // its result and the cache stays empty until the next refresh.
         reminderFetchGeneration += 1
         cancelActiveReminderFetch()
-        reminderSnapshot = []
-        reminderSnapshotIsStale = true
+        reminderSnapshotsByWindow.removeAll()
     }
 
     private func cancelActiveReminderFetch() {
@@ -250,11 +300,16 @@ final class CalendarEventService: CalendarEventServicing {
 
     private func openSystemCalendarAfterAccessCheck(at date: Date) {
         let script = Self.openingScript(for: date)
-        var error: NSDictionary?
-        NSAppleScript(source: script)?.executeAndReturnError(&error)
+        Task { @MainActor [weak self] in
+            let failed = await Task.detached(priority: .userInitiated) { () -> Bool in
+                var error: NSDictionary?
+                NSAppleScript(source: script)?.executeAndReturnError(&error)
+                return error != nil
+            }.value
 
-        if error != nil {
-            openCalendarApplication()
+            if failed {
+                self?.openCalendarApplication()
+            }
         }
     }
 
@@ -420,15 +475,26 @@ private final class ReminderFetchWaiter: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<ReminderListBox, Never>?
     private var request: Any?
+    private var cancelled = false
 
-    init(_ continuation: CheckedContinuation<ReminderListBox, Never>) {
+    func setContinuation(_ continuation: CheckedContinuation<ReminderListBox, Never>) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancelled else { return false }
         self.continuation = continuation
+        return true
     }
 
-    func attachRequest(_ request: Any) {
+    func attachRequest(_ request: Any, using eventStore: EKEventStore) {
         lock.lock()
-        self.request = request
+        let shouldCancel = cancelled
+        if !shouldCancel {
+            self.request = request
+        }
         lock.unlock()
+        if shouldCancel {
+            eventStore.cancelFetchRequest(request)
+        }
     }
 
     func complete(_ box: ReminderListBox) {
@@ -440,14 +506,15 @@ private final class ReminderFetchWaiter: @unchecked Sendable {
         continuation?.resume(returning: box)
     }
 
-    func cancel(using eventStore: EKEventStore) {
+    func cancel(using eventStore: EKEventStore?) {
         lock.lock()
+        cancelled = true
         let continuation = self.continuation
         let request = self.request
         self.continuation = nil
         self.request = nil
         lock.unlock()
-        if let request {
+        if let request, let eventStore {
             eventStore.cancelFetchRequest(request)
         }
         continuation?.resume(returning: ReminderListBox(reminders: []))
@@ -455,7 +522,7 @@ private final class ReminderFetchWaiter: @unchecked Sendable {
 
     var isComplete: Bool {
         lock.lock()
-        let complete = self.continuation == nil
+        let complete = self.continuation == nil && !cancelled
         lock.unlock()
         return complete
     }

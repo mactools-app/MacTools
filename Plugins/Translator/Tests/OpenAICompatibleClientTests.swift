@@ -53,7 +53,7 @@ final class OpenAICompatibleClientTests: XCTestCase {
 
         let body = try Self.requestBody(from: request)
         XCTAssertEqual(body.model, "gpt-test")
-        XCTAssertEqual(body.stream, false)
+        XCTAssertEqual(body.stream, true)
         XCTAssertEqual(body.messages.count, 1)
         XCTAssertEqual(body.messages.first?.role, "user")
 
@@ -457,6 +457,42 @@ final class OpenAICompatibleClientTests: XCTestCase {
         )
     }
 
+    func testSSEIgnoresMetadataChunksWithoutChoicesAndMapsMidStreamErrors() async throws {
+        let sse = [
+            "data: {\"prompt_filter_results\":[{\"prompt_index\":0}]}",
+            "data: {\"choices\":null}",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}",
+            "data: {\"choices\":[],\"usage\":{\"total_tokens\":5}}",
+            "data: [DONE]",
+        ].joined(separator: "\n")
+        let client = OpenAICompatibleClient(
+            httpClient: StubTranslatorHTTPClient(
+                recorder: RequestRecorder(),
+                result: .success((
+                    Data(sse.utf8),
+                    Self.httpResponse(statusCode: 200, contentType: "text/event-stream")
+                ))
+            )
+        )
+        let result = try await client.translate(
+            text: "Hello",
+            languageSelection: TranslatorLanguageSelection(source: .english, target: .simplifiedChinese),
+            configuration: OpenAICompatibleConfiguration(),
+            apiKey: "test-key"
+        )
+        XCTAssertEqual(result.text, "你好")
+
+        let errorSSE = "data: {\"error\":{\"message\":\"Invalid model\",\"param\":\"model\"}}\n\n"
+        await assertTranslateError(
+            result: .success((
+                Data(errorSSE.utf8),
+                Self.httpResponse(statusCode: 200, contentType: "text/event-stream")
+            )),
+            expectedError: .modelNotFound,
+            label: "SSE mid-stream error"
+        )
+    }
+
     private static func responsePayload(content: String) -> Data {
         Data(
             """
@@ -473,12 +509,12 @@ final class OpenAICompatibleClientTests: XCTestCase {
         )
     }
 
-    private static func httpResponse(statusCode: Int) -> HTTPURLResponse {
+    private static func httpResponse(statusCode: Int, contentType: String = "application/json") -> HTTPURLResponse {
         HTTPURLResponse(
             url: URL(string: "https://api.openai.com/v1/chat/completions")!,
             statusCode: statusCode,
             httpVersion: nil,
-            headerFields: nil
+            headerFields: ["Content-Type": contentType]
         )!
     }
 
@@ -532,6 +568,49 @@ private actor RequestRecorder {
     }
 }
 
+final class TranslatorStubURLProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var responses: [String: (Data, HTTPURLResponse)] = [:]
+    private static let stubHeader = "X-MacTools-Translator-Stub-ID"
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TranslatorStubURLProtocol.self]
+        return URLSession(configuration: config)
+    }()
+
+    static func stream(
+        data: Data,
+        response: HTTPURLResponse,
+        for request: URLRequest
+    ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        let id = UUID().uuidString
+        lock.withLock { responses[id] = (data, response) }
+        var stubbed = request
+        stubbed.httpBody = nil
+        stubbed.setValue(id, forHTTPHeaderField: stubHeader)
+        let (bytes, _) = try await session.bytes(for: stubbed)
+        return (bytes, response)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let id = request.value(forHTTPHeaderField: Self.stubHeader) ?? ""
+        let entry = Self.lock.withLock { Self.responses.removeValue(forKey: id) }
+        guard let (data, response) = entry else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 private actor StubTranslatorHTTPClient: TranslatorHTTPClient {
     let recorder: RequestRecorder
     private var queuedResults: [Result<(Data, HTTPURLResponse), Error>]
@@ -558,6 +637,11 @@ private actor StubTranslatorHTTPClient: TranslatorHTTPClient {
             throw OpenAICompatibleClientError.invalidResponse
         }
         return try queuedResults.removeFirst().get()
+    }
+
+    func bytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        let (data, response) = try await data(for: request)
+        return try await TranslatorStubURLProtocol.stream(data: data, response: response, for: request)
     }
 }
 

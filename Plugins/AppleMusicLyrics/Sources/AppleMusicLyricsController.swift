@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MacToolsPluginKit
+import QuartzCore
 
 /// Snapshot of the plugin's current state for panel and settings display.
 struct AppleMusicLyricsSnapshot: Equatable, Sendable {
@@ -44,6 +45,8 @@ protocol AppleMusicLyricsControlling: AnyObject {
     func setKaraokeEnabled(_ enabled: Bool)
     func resetToDefaults()
     func reloadPortablePreferences()
+    func setPanelVisible(_ visible: Bool)
+    func setSettingsVisible(_ visible: Bool)
 }
 
 @MainActor
@@ -77,11 +80,12 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     private static let allowedOpacityRange: ClosedRange<Double> = 0.1...1.0
     private static let allowedTextOpacityRange: ClosedRange<Double> = 0.1...1.0
     private static let allowedCornerRadiusRange: ClosedRange<Double> = 0...28
-    /// Poll interval for refreshing the now-playing state. Internal var so tests
-    /// can disable the timer for deterministic timing of slow-query scenarios.
+    private nonisolated static let musicBundleIdentifier = "com.apple.Music"
+    private static let playerInfoNotification = NSNotification.Name("com.apple.Music.playerInfo")
+    /// Poll interval for local monotonic position extrapolation while playing with lyrics.
     static var pollInterval: TimeInterval = 0.5
-    /// Maximum time to wait for a single Music.app AppleScript round trip.
-    private static let fetchTimeout: TimeInterval = 1.5
+    /// Interval for re-anchoring playback position via AppleScript during active playback.
+    private static let reanchorInterval: TimeInterval = 5.0
     /// Spaced retries after a lookup finds no lyrics yet; Music may still be
     /// writing the catalog response to disk for a freshly started track.
     private static let lyricsRetryDelays: [TimeInterval] = [2, 4, 8]
@@ -92,6 +96,7 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     private let storage: any PluginStorage
     private let nowPlayingService: any AppleMusicNowPlayingServicing
     private let lyricsProvider: AppleMusicCacheLyricsProvider
+    private let fetchTimeout: TimeInterval
 
     private var isEnabled: Bool
     private var storedFontSize: Double
@@ -103,7 +108,13 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     private var storedAllowsDragging: Bool
     private var storedKaraokeEnabled: Bool
 
-    private var pollTimer: Timer?
+    private var extrapolationTimer: Timer?
+    private var reanchorTimer: Timer?
+    private var workspaceLaunchObserver: NSObjectProtocol?
+    private var workspaceTerminateObserver: NSObjectProtocol?
+    private var playerInfoObserver: NSObjectProtocol?
+    private var anchorPosition: TimeInterval = 0
+    private var anchorTime: CFTimeInterval = 0
     private var currentTrack: TrackInfo?
     private var currentLyrics: LyricsDocument = .empty
     private var currentLineIndex: Int?
@@ -112,7 +123,10 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     private var lyricsRetryTask: Task<Void, Never>?
     private var lyricsRetryCount = 0
     private var isFetchInFlight = false
+    private var needsImmediatePoll = false
     private var isAutomationDenied = false
+    private var isPanelVisible = false
+    private var isSettingsVisible = false
     private var lastReportedSnapshot: AppleMusicLyricsSnapshot?
     private var errorMessage: String?
     private var isActive = false
@@ -133,11 +147,13 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
         storage: any PluginStorage,
         localization: PluginLocalization,
         nowPlayingService: any AppleMusicNowPlayingServicing = AppleMusicNowPlayingService(),
-        lyricsProvider: AppleMusicCacheLyricsProvider = AppleMusicCacheLyricsProvider()
+        lyricsProvider: AppleMusicCacheLyricsProvider = AppleMusicCacheLyricsProvider(),
+        fetchTimeout: TimeInterval = 1.5
     ) {
         self.storage = storage
         self.nowPlayingService = nowPlayingService
         self.lyricsProvider = lyricsProvider
+        self.fetchTimeout = fetchTimeout
 
         if storage.object(forKey: StorageKey.enabled) == nil {
             isEnabled = Defaults.isEnabled
@@ -198,7 +214,8 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     }
 
     isolated deinit {
-        pollTimer?.invalidate()
+        stopTimers()
+        removeObservers()
         lyricsFetchTask?.cancel()
         lyricsRetryTask?.cancel()
     }
@@ -247,14 +264,18 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     func activate() {
         isActive = true
         if isEnabled {
-            startPolling()
+            installObservers()
+            if nowPlayingService.isMusicRunning {
+                pollNow()
+            }
             applyWindowVisibility()
         }
     }
 
     func deactivate() {
         isActive = false
-        stopPolling()
+        stopTimers()
+        removeObservers()
         cancelLyricsWork()
         invalidateFetchRequest()
         floatingWindow.hideLyrics()
@@ -262,6 +283,18 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
 
     func refresh() {
         pollNow()
+    }
+
+    func setPanelVisible(_ visible: Bool) {
+        guard isPanelVisible != visible else { return }
+        isPanelVisible = visible
+        if visible { notifyIfChanged() }
+    }
+
+    func setSettingsVisible(_ visible: Bool) {
+        guard isSettingsVisible != visible else { return }
+        isSettingsVisible = visible
+        if visible { notifyIfChanged() }
     }
 
     // MARK: - Settings
@@ -274,10 +307,15 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
         if isEnabled {
             // Re-enabling after an Automation denial retries the Apple Events.
             isAutomationDenied = false
-            startPolling()
-            pollNow()
+            if isActive {
+                installObservers()
+                if nowPlayingService.isMusicRunning {
+                    pollNow()
+                }
+            }
         } else {
-            stopPolling()
+            stopTimers()
+            removeObservers()
             cancelLyricsWork()
             invalidateFetchRequest()
             floatingWindow.hideLyrics()
@@ -430,10 +468,15 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
         storage.set(storedKaraokeEnabled, forKey: StorageKey.karaokeEnabled)
 
         if isEnabled {
-            startPolling()
-            pollNow()
+            if isActive {
+                installObservers()
+                if nowPlayingService.isMusicRunning {
+                    pollNow()
+                }
+            }
         } else {
-            stopPolling()
+            stopTimers()
+            removeObservers()
             cancelLyricsWork()
             invalidateFetchRequest()
             floatingWindow.hideLyrics()
@@ -448,25 +491,149 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
         onStateChange?()
     }
 
-    // MARK: - Polling
+    // MARK: - Observers & Timers
 
-    private func startPolling() {
-        guard pollTimer == nil else { return }
-        let timer = Timer.scheduledTimer(
-            withTimeInterval: Self.pollInterval,
-            repeats: true
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.pollNow()
+    private func installObservers() {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        if workspaceLaunchObserver == nil {
+            workspaceLaunchObserver = workspaceCenter.addObserver(
+                forName: NSWorkspace.didLaunchApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.bundleIdentifier == Self.musicBundleIdentifier else { return }
+                Task { @MainActor [weak self] in
+                    self?.musicDidLaunch()
+                }
             }
         }
-        timer.tolerance = 0.1
-        pollTimer = timer
+        if workspaceTerminateObserver == nil {
+            workspaceTerminateObserver = workspaceCenter.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.bundleIdentifier == Self.musicBundleIdentifier else { return }
+                Task { @MainActor [weak self] in
+                    self?.musicDidTerminate()
+                }
+            }
+        }
+        if playerInfoObserver == nil {
+            playerInfoObserver = DistributedNotificationCenter.default().addObserver(
+                forName: Self.playerInfoNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.musicPlayerInfoDidChange()
+                }
+            }
+        }
     }
 
-    private func stopPolling() {
-        pollTimer?.invalidate()
-        pollTimer = nil
+    private func removeObservers() {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        if let workspaceLaunchObserver {
+            workspaceCenter.removeObserver(workspaceLaunchObserver)
+            self.workspaceLaunchObserver = nil
+        }
+        if let workspaceTerminateObserver {
+            workspaceCenter.removeObserver(workspaceTerminateObserver)
+            self.workspaceTerminateObserver = nil
+        }
+        if let playerInfoObserver {
+            DistributedNotificationCenter.default().removeObserver(playerInfoObserver)
+            self.playerInfoObserver = nil
+        }
+    }
+
+    private func musicDidLaunch() {
+        guard isActive, isEnabled, !isAutomationDenied else { return }
+        pollNow()
+    }
+
+    private func musicDidTerminate() {
+        stopTimers()
+        cancelLyricsWork()
+        invalidateFetchRequest()
+        needsImmediatePoll = false
+        currentTrack = nil
+        currentLyrics = .empty
+        currentLineIndex = nil
+        currentLine = ""
+        errorMessage = nil
+        floatingWindow.hideLyrics()
+        notifyIfChanged()
+    }
+
+    private func musicPlayerInfoDidChange() {
+        guard isActive, isEnabled, !isAutomationDenied, nowPlayingService.isMusicRunning else { return }
+        if isFetchInFlight {
+            needsImmediatePoll = true
+        } else {
+            pollNow()
+        }
+    }
+
+    private func updateTimers() {
+        let shouldRun = isActive
+            && isEnabled
+            && !isAutomationDenied
+            && nowPlayingService.isMusicRunning
+            && currentTrack?.state == .playing
+            && !currentLyrics.lines.isEmpty
+
+        guard shouldRun else {
+            stopTimers()
+            return
+        }
+
+        if extrapolationTimer == nil {
+            let timer = Timer.scheduledTimer(
+                withTimeInterval: Self.pollInterval,
+                repeats: true
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.extrapolatePosition()
+                }
+            }
+            timer.tolerance = 0.05
+            extrapolationTimer = timer
+        }
+        if reanchorTimer == nil {
+            let timer = Timer.scheduledTimer(
+                withTimeInterval: Self.reanchorInterval,
+                repeats: true
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.pollNow()
+                }
+            }
+            timer.tolerance = 0.5
+            reanchorTimer = timer
+        }
+    }
+
+    private func stopTimers() {
+        extrapolationTimer?.invalidate()
+        extrapolationTimer = nil
+        reanchorTimer?.invalidate()
+        reanchorTimer = nil
+    }
+
+    private func extrapolatePosition() {
+        guard isActive, isEnabled, let track = currentTrack,
+              track.state == .playing, !currentLyrics.lines.isEmpty else {
+            stopTimers()
+            return
+        }
+        let extrapolated = anchorPosition + (CACurrentMediaTime() - anchorTime)
+        updateCurrentLine(position: extrapolated)
+        floatingWindow.update(track: track, lyrics: currentLyrics, position: extrapolated)
+        notifyIfChanged()
     }
 
     /// Queries Music.app without blocking the main thread. The AppleScript round
@@ -476,15 +643,21 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     /// finishes, so at most one request is in flight at a time.
     private func pollNow() {
         guard isActive, isEnabled, !isFetchInFlight, !isAutomationDenied else { return }
+        guard nowPlayingService.isMusicRunning else {
+            musicDidTerminate()
+            return
+        }
         isFetchInFlight = true
+        needsImmediatePoll = false
         fetchTimedOut = false
         let requestID = UUID()
         activeFetchRequestID = requestID
         let service = nowPlayingService
+        let timeout = fetchTimeout
 
         // Watchdog: reports a timeout at the deadline without freeing the slot.
         let timeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Self.fetchTimeout * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
             guard !Task.isCancelled else { return }
             guard let self, self.activeFetchRequestID == requestID else { return }
             self.fetchTimedOut = true
@@ -514,6 +687,8 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
                 self.isFetchInFlight = false
                 self.pendingTimeoutTask?.cancel()
                 self.pendingTimeoutTask = nil
+                let shouldRepoll = self.needsImmediatePoll
+                self.needsImmediatePoll = false
                 // A result invalidated while running (disabled/reset) is
                 // discarded so it cannot reopen the window or apply stale state.
                 guard self.activeFetchRequestID == requestID else { return }
@@ -525,6 +700,8 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
                     // otherwise the result is stale and the next poll refreshes.
                     if case .failure(let error) = outcome, error == .automationDenied {
                         self.handleFetchError(error)
+                    } else if shouldRepoll {
+                        self.pollNow()
                     }
                     return
                 }
@@ -533,6 +710,9 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
                     self.handleTrack(track)
                 case .failure(let error):
                     self.handleFetchError(error)
+                }
+                if shouldRepoll, !self.isAutomationDenied {
+                    self.pollNow()
                 }
             }
         }
@@ -556,7 +736,7 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
             // the error message points at the Automation pane. The request slot
             // was already released by the fetch completion.
             isAutomationDenied = true
-            stopPolling()
+            stopTimers()
             cancelLyricsWork()
             currentTrack = nil
             currentLyrics = .empty
@@ -570,6 +750,7 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     private func handleTrack(_ track: TrackInfo?) {
         guard let track else {
             // Music stopped or not playing.
+            stopTimers()
             if currentTrack != nil || !currentLyrics.lines.isEmpty || errorMessage != nil {
                 currentTrack = nil
                 currentLyrics = .empty
@@ -587,19 +768,22 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
             || currentTrack?.state != track.state
 
         currentTrack = track
+        anchorPosition = track.position
+        anchorTime = CACurrentMediaTime()
         errorMessage = nil
 
         if identityChanged {
-            // Track changed: fetch new lyrics.
             currentLineIndex = nil
             currentLine = ""
             currentLyrics = .empty
+            stopTimers()
             fetchLyrics(for: track)
         } else if positionChanged {
             // Same track: update the displayed line.
             updateCurrentLine(position: track.position)
         }
 
+        updateTimers()
         applyWindowVisibility()
         notifyIfChanged()
     }
@@ -632,7 +816,11 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
         currentLyrics = lyrics
         currentLineIndex = nil
         currentLine = ""
-        updateCurrentLine(position: track.position)
+        let position = currentTrack?.state == .playing
+            ? anchorPosition + (CACurrentMediaTime() - anchorTime)
+            : track.position
+        updateCurrentLine(position: position)
+        updateTimers()
         applyWindowVisibility()
         notifyIfChanged()
     }
@@ -698,8 +886,27 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
     private func notifyIfChanged() {
         let current = snapshot
         guard current != lastReportedSnapshot else { return }
+        if !isPanelVisible && !isSettingsVisible,
+           let last = lastReportedSnapshot,
+           Self.differsOnlyInCurrentLine(last, current) {
+            return
+        }
         lastReportedSnapshot = current
         onStateChange?()
+    }
+
+    private static func differsOnlyInCurrentLine(
+        _ lhs: AppleMusicLyricsSnapshot,
+        _ rhs: AppleMusicLyricsSnapshot
+    ) -> Bool {
+        lhs.isEnabled == rhs.isEnabled
+            && lhs.isMusicRunning == rhs.isMusicRunning
+            && lhs.isTrackPlaying == rhs.isTrackPlaying
+            && lhs.hasLyrics == rhs.hasLyrics
+            && lhs.currentTrackTitle == rhs.currentTrackTitle
+            && lhs.currentTrackArtist == rhs.currentTrackArtist
+            && lhs.errorMessage == rhs.errorMessage
+            && lhs.currentLine != rhs.currentLine
     }
 
     private func updateCurrentLine(position: TimeInterval) {
@@ -731,10 +938,13 @@ final class AppleMusicLyricsController: AppleMusicLyricsControlling {
             floatingWindow.hideLyrics()
             return
         }
+        let position = currentTrack?.state == .playing
+            ? anchorPosition + (CACurrentMediaTime() - anchorTime)
+            : track.position
         floatingWindow.update(
             track: track,
             lyrics: currentLyrics,
-            position: track.position
+            position: position
         )
         floatingWindow.showLyrics()
     }

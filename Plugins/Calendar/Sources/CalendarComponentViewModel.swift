@@ -34,6 +34,7 @@ final class CalendarComponentViewModel: ObservableObject {
     private let calendarProvider: (() -> Calendar)?
     private var alternateCalendar: CalendarAlternateCalendar
     private var observation: AnyCancellable?
+    private var dirtyObserver: AnyCancellable?
     private var agendaRange: CalendarAgendaRange
     private var showsRecentAgenda: Bool
     private var showsReminders: Bool
@@ -43,6 +44,9 @@ final class CalendarComponentViewModel: ObservableObject {
     private var eventsByDay: [Date: [CalendarEventSummary]] = [:]
     private var loadTask: Task<Void, Never>?
     private var isStarted = false
+    private var cacheDirty = true
+    private var lastLoadedAuthorization: CalendarEventAuthorization?
+    private var lastLoadedRemindersAuthorization: CalendarEventAuthorization?
 
     init(
         eventService: CalendarEventServicing = CalendarEventService(),
@@ -85,6 +89,29 @@ final class CalendarComponentViewModel: ObservableObject {
         self.selectedDay = initialMonth.days.first { calendar.isDate($0.date, inSameDayAs: selectedDate) }
         self.todayDay = initialMonth.days.first { $0.isToday }
         self.agendaDates = agendaRange.dates(relativeTo: initialToday, calendar: calendar)
+        self.dirtyObserver = Publishers.MergeMany([
+            notificationCenter.publisher(for: .EKEventStoreChanged),
+            notificationCenter.publisher(for: .NSCalendarDayChanged),
+            notificationCenter.publisher(for: .NSSystemTimeZoneDidChange)
+        ])
+        .sink { [weak self] notification in
+            // Keep dirty tracking active for the plugin's lifetime so reopening
+            // the Dashboard when clean reuses the warm cache with zero EventKit I/O.
+            let shouldInvalidateReminders = notification.name == .EKEventStoreChanged
+                || notification.name == .NSSystemTimeZoneDidChange
+            let markDirty: @MainActor () -> Void = { [weak self] in
+                guard let self else { return }
+                self.cacheDirty = true
+                if shouldInvalidateReminders {
+                    self.eventService.invalidateReminderSnapshot()
+                }
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { markDirty() }
+            } else {
+                Task { @MainActor in markDirty() }
+            }
+        }
     }
 
     func start() {
@@ -97,32 +124,10 @@ final class CalendarComponentViewModel: ObservableObject {
                 notificationCenter.publisher(for: .NSSystemTimeZoneDidChange),
                 notificationCenter.publisher(for: NSApplication.didBecomeActiveNotification)
             ])
-            .handleEvents(receiveOutput: { [weak self] notification in
-                // Mark the snapshot stale the moment an EventKit change arrives,
-                // before debouncing. If the widget is activated within the debounce
-                // window, the merged event would otherwise be only the activation,
-                // and the next refresh would reuse an outdated snapshot. A system
-                // time-zone change also invalidates it so dates are recalculated
-                // in the new local time zone.
-                guard notification.name == .EKEventStoreChanged
-                    || notification.name == .NSSystemTimeZoneDidChange else { return }
-                Task { @MainActor [weak self] in
-                    guard let self, self.showsReminders else { return }
-                    self.eventService.invalidateReminderSnapshot()
-                }
-            })
             .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
-            .sink { [weak self] notification in
+            .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, self.isStarted else { return }
-                    // Rebuild the cached reminder snapshot before reloading so
-                    // date-range reads reuse fresh data without a full refetch.
-                    if notification.name == .EKEventStoreChanged, self.showsReminders {
-                        await self.eventService.refreshReminders()
-                        // The widget may have closed while the refresh was in
-                        // flight; a closed widget must not start another fetch.
-                        guard self.isStarted else { return }
-                    }
                     self.refresh()
                 }
             }
@@ -136,9 +141,6 @@ final class CalendarComponentViewModel: ObservableObject {
         loadTask?.cancel()
         loadTask = nil
         isLoadingEvents = false
-        // A hidden widget may miss EventKit changes, so the next open must
-        // refetch rather than reuse a snapshot that could be stale.
-        eventService.invalidateReminderSnapshot()
     }
 
     func refresh() {
@@ -148,14 +150,27 @@ final class CalendarComponentViewModel: ObservableObject {
                 let displayedMonth = calendar.dateComponents([.year, .month], from: displayedMonthStart)
                 // Only time-zone changes invalidate day-start keys. Locale and
                 // week-layout changes can keep the last complete event snapshot.
-                if updated.timeZone != calendar.timeZone { eventsByDay = [:] }
+                if updated.timeZone != calendar.timeZone {
+                    eventsByDay = [:]
+                }
+                cacheDirty = true
                 calendar = updated
                 displayedMonthStart = calendar.date(from: displayedMonth) ?? displayedMonthStart
             }
         }
-        todayDate = calendar.startOfDay(for: now())
+        let currentToday = calendar.startOfDay(for: now())
+        if currentToday != todayDate {
+            todayDate = currentToday
+            cacheDirty = true
+        }
+        if eventService.authorization != lastLoadedAuthorization
+            || eventService.remindersAuthorization != lastLoadedRemindersAuthorization {
+            cacheDirty = true
+        }
         rebuildMonth()
-        reloadEvents()
+        if cacheDirty {
+            reloadEvents()
+        }
     }
 
     func refreshIfVisible() {
@@ -175,6 +190,7 @@ final class CalendarComponentViewModel: ObservableObject {
         agendaRange = range
         showsRecentAgenda = isVisible
         self.showsReminders = nextShowsReminders
+        cacheDirty = true
         if remindersChanged {
             // Turning the setting back on must refetch rather than reuse a
             // snapshot that may have missed edits made while it was off.
@@ -202,6 +218,7 @@ final class CalendarComponentViewModel: ObservableObject {
 
         loadTask?.cancel()
         calendar.firstWeekday = day.calendarFirstWeekday
+        cacheDirty = true
         rebuildMonth()
         if isStarted {
             reloadEvents()
@@ -215,6 +232,7 @@ final class CalendarComponentViewModel: ObservableObject {
 
         displayedMonthStart = CalendarComponentCalendars.monthStart(containing: nextMonth, calendar: calendar)
         selectedDate = displayedMonthStart
+        cacheDirty = true
         // Recent events are anchored to today, not the browsed month. Keep the
         // last complete snapshot until both replacement queries have finished.
         rebuildMonth()
@@ -226,6 +244,7 @@ final class CalendarComponentViewModel: ObservableObject {
         todayDate = today
         displayedMonthStart = CalendarComponentCalendars.monthStart(containing: today, calendar: calendar)
         selectedDate = today
+        cacheDirty = true
         rebuildMonth(today: today)
         reloadEvents()
     }
@@ -255,6 +274,9 @@ final class CalendarComponentViewModel: ObservableObject {
                 eventsByDay = [:]
                 eventLoadingError = nil
                 isLoadingEvents = false
+                cacheDirty = false
+                lastLoadedAuthorization = authorization
+                lastLoadedRemindersAuthorization = remindersAuthorization
                 rebuildMonth()
                 return
             }
@@ -302,6 +324,9 @@ final class CalendarComponentViewModel: ObservableObject {
                 eventsByDay = groupedEvents
                 eventLoadingError = nil
                 isLoadingEvents = false
+                cacheDirty = false
+                lastLoadedAuthorization = authorization
+                lastLoadedRemindersAuthorization = remindersAuthorization
                 rebuildMonth()
             } catch {
                 guard !Task.isCancelled else {

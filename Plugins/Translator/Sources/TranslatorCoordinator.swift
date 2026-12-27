@@ -8,6 +8,22 @@ protocol TranslationProviding: Sendable {
         text: String,
         languageSelection: TranslatorLanguageSelection
     ) async throws -> TranslationResult
+
+    func translate(
+        text: String,
+        languageSelection: TranslatorLanguageSelection,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> TranslationResult
+}
+
+extension TranslationProviding {
+    func translate(
+        text: String,
+        languageSelection: TranslatorLanguageSelection,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> TranslationResult {
+        try await translate(text: text, languageSelection: languageSelection)
+    }
 }
 
 typealias TranslatorProviderFactory = @MainActor () -> [ResolvedTranslationProvider]
@@ -22,11 +38,20 @@ struct OpenAITranslationProviderAdapter: TranslationProviding {
         text: String,
         languageSelection: TranslatorLanguageSelection
     ) async throws -> TranslationResult {
+        try await translate(text: text, languageSelection: languageSelection, onPartial: nil)
+    }
+
+    func translate(
+        text: String,
+        languageSelection: TranslatorLanguageSelection,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> TranslationResult {
         var result = try await client.translate(
             text: text,
             languageSelection: languageSelection,
             configuration: configuration,
-            apiKey: apiKey
+            apiKey: apiKey,
+            onPartial: onPartial
         )
         result.providerTitle = providerTitle
         return result
@@ -850,7 +875,19 @@ final class TranslatorCoordinator {
                 try Task.checkCancellation()
                 let translation = try await provider.translate(
                     text: text,
-                    languageSelection: languages
+                    languageSelection: languages,
+                    onPartial: { [weak self] partialText in
+                        Task { @MainActor [weak self] in
+                            self?.updatePartialTranslation(
+                                providerID: providerID,
+                                batchToken: currentBatchToken,
+                                rowToken: rowToken,
+                                text: partialText,
+                                sourceText: text,
+                                languages: languages
+                            )
+                        }
+                    }
                 )
                 self?.finishProviderTask(
                     providerID: providerID,
@@ -873,6 +910,30 @@ final class TranslatorCoordinator {
                 )
             }
         }
+    }
+
+    private func updatePartialTranslation(
+        providerID: String,
+        batchToken currentBatchToken: UUID,
+        rowToken currentRowToken: UUID,
+        text: String,
+        sourceText: String,
+        languages: TranslatorLanguageSelection
+    ) {
+        guard batchToken == currentBatchToken,
+              rowTokens[providerID] == currentRowToken,
+              let index = snapshot.results.firstIndex(where: { $0.id == providerID }),
+              snapshot.results[index].phase == .translating
+        else {
+            return
+        }
+        snapshot.results[index].translation = TranslationResult(
+            providerTitle: snapshot.results[index].providerTitle,
+            text: text,
+            sourceText: sourceText,
+            languageSelection: languages
+        )
+        panelController?.update(snapshot: snapshot)
     }
 
     private func finishProviderTask(

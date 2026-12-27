@@ -1,3 +1,7 @@
+settings:
+  base:
+    OTHER_LDFLAGS: -lsqlite3
+
 core:
   sources:
     - ../../Sources/PluginSupport/PortablePreferencesStore.swift
