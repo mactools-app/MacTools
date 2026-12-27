@@ -1,4 +1,5 @@
 import AppKit
+import MacToolsPluginKit
 import XCTest
 @testable import ScreenshotPlugin
 
@@ -14,5 +15,25 @@ final class PinViewTests: XCTestCase {
             XCTAssertTrue(screen.contains(frame), "\(image)")
             XCTAssertTrue(frame.intersection(image).isEmpty, "\(image)")
         }
+    }
+
+    func testClosingPinWindowClearsImageAndRemovesFromEnvironment() throws {
+        let environment = ScreenshotEnvironment(storage: ScreenshotTestStorage(), localization: PluginLocalization(bundle: .main))
+        let image = NSImage(size: NSSize(width: 20, height: 20))
+        image.lockFocus()
+        NSColor.red.setFill()
+        NSRect(x: 0, y: 0, width: 20, height: 20).fill()
+        image.unlockFocus()
+        let tiff = try XCTUnwrap(image.tiffRepresentation)
+        let png = try XCTUnwrap(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+
+        environment.pin(png, at: NSRect(x: 0, y: 0, width: 20, height: 20), bakedShadow: true, name: "pin")
+        let window = try XCTUnwrap(environment.pins.first)
+        let view = try XCTUnwrap(window.contentView as? PinView)
+        XCTAssertNotNil(view.image)
+
+        window.close()
+        XCTAssertNil(view.image)
+        XCTAssertTrue(environment.pins.isEmpty)
     }
 }

@@ -10,8 +10,17 @@ struct ClipboardPasteboardReaderRequest: Codable, Sendable {
         case completeSnapshot
         case verifyHTMLColor
         case renderHTMLPreview
+        case extractHTMLPlainText
+        case exportHTMLToRTFD
 
-        var usesHTMLImport: Bool { self == .verifyHTMLColor || self == .renderHTMLPreview }
+        var usesHTMLImport: Bool {
+            switch self {
+            case .verifyHTMLColor, .renderHTMLPreview, .extractHTMLPlainText, .exportHTMLToRTFD:
+                true
+            case .payload, .plainText, .semanticText, .completeSnapshot:
+                false
+            }
+        }
     }
 
     let kind: Kind
@@ -156,6 +165,20 @@ enum ClipboardPasteboardReaderWire {
             let colorCandidate = candidate.utf8.count <= 9 ? candidate : nil
             if request.kind == .renderHTMLPreview {
                 return htmlPreview(from: imported, colorCandidate: colorCandidate, maximumByteCount: request.maximumByteCount)
+            }
+            if request.kind == .extractHTMLPlainText {
+                return .init(status: .payload, items: [], formattedText: imported.string, colorCandidate: colorCandidate)
+            }
+            if request.kind == .exportHTMLToRTFD {
+                guard let rendered = try? imported.data(
+                    from: NSRange(location: 0, length: imported.length),
+                    documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
+                ), rendered.count <= request.maximumByteCount else {
+                    return .status(.oversized)
+                }
+                return .init(status: .payload, items: [
+                    .init(representations: [.init(typeIdentifier: "com.apple.flat-rtfd", data: rendered)]),
+                ], colorCandidate: colorCandidate)
             }
             return .init(status: .payload, items: [], colorCandidate: colorCandidate)
         }

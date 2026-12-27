@@ -148,30 +148,25 @@ final class ClipboardSavedLibraryTests: XCTestCase {
         XCTAssertNil(matcher.consume(text: " ", keyCode: 49, modifiers: []))
     }
 
-    func testKeywordInputStateFailsClosedBeforeBufferingSecureOrUnknownText() {
-        for classification in [
-            ClipboardSnippetSecureTextClassification.secure,
-            .unknown,
-        ] {
-            var state = ClipboardSnippetKeywordInputState()
-            state.snippetsByKeyword = [";bb": UUID()]
-            for character in ";bb" {
-                XCTAssertNil(state.consume(
-                    text: String(character),
-                    keyCode: 0,
-                    modifiers: [],
-                    processIdentifier: 42,
-                    classifyEditor: { _ in classification }
-                ))
-            }
-            XCTAssertEqual(state.bufferedTextForTesting, "")
-        }
+    func testKeywordInputStateBuffersWithoutAXAndResetsOnAppSwitch() {
+        var state = ClipboardSnippetKeywordInputState()
+        state.snippetsByKeyword = [";bb": UUID()]
+
+        XCTAssertNil(state.consume(text: ";", keyCode: 0, modifiers: [], processIdentifier: 42))
+        XCTAssertEqual(state.bufferedTextForTesting, ";")
+
+        XCTAssertNil(state.consume(text: "b", keyCode: 0, modifiers: [], processIdentifier: 99))
+        XCTAssertEqual(state.bufferedTextForTesting, "")
+
+        XCTAssertNil(state.consume(text: ";", keyCode: 0, modifiers: [], processIdentifier: 99))
+        XCTAssertNil(state.consume(text: "b", keyCode: 0, modifiers: [], processIdentifier: 99))
+        let match = state.consume(text: "b", keyCode: 0, modifiers: [], processIdentifier: 99)
+        XCTAssertEqual(match?.keyword, ";bb")
     }
 
     func testKeywordInputStateFailsClosedWhileSecureEventInputIsEnabled() {
         var state = ClipboardSnippetKeywordInputState()
         state.snippetsByKeyword = [";bb": UUID()]
-        var classificationCount = 0
 
         for character in ";bb" {
             XCTAssertNil(state.consume(
@@ -179,15 +174,10 @@ final class ClipboardSavedLibraryTests: XCTestCase {
                 keyCode: 0,
                 modifiers: [],
                 processIdentifier: 42,
-                isSecureEventInputEnabled: { true },
-                classifyEditor: { _ in
-                    classificationCount += 1
-                    return .nonSecure
-                }
+                isSecureEventInputEnabled: { true }
             ))
         }
 
-        XCTAssertEqual(classificationCount, 0)
         XCTAssertEqual(state.bufferedTextForTesting, "")
     }
 

@@ -227,10 +227,12 @@ final class WebMaskBehaviorTests: XCTestCase {
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
         try await Task.sleep(nanoseconds: 400_000_000)
         XCTAssertFalse(controller.hasScheduledRefreshTimer(for: page.id), "睡眠期间应暂停刷新")
+        XCTAssertEqual(controller.managedPageCount, 0)
 
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
         try await Task.sleep(nanoseconds: 400_000_000)
         XCTAssertTrue(controller.hasScheduledRefreshTimer(for: page.id), "唤醒后应恢复刷新")
+        XCTAssertEqual(controller.managedPageCount, 1)
     }
 
     /// Regression: refresh timers must be recreated after hide/show, battery

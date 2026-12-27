@@ -1746,6 +1746,10 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         return writtenVersion
     }
 
+    var htmlTextReader: ClipboardPasteboardReaderProcess? {
+        pasteboard.htmlPreviewReader ?? pasteboard.htmlColorReader
+    }
+
     private func pastePayload(for item: ClipboardHistoryItem, asPlainText: Bool) async -> ClipboardHistoryPayload? {
         if asPlainText, item.kind == .image {
             // Recognized text is available without loading the original image.
@@ -1759,7 +1763,9 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
             payload = loaded
         }
         if asPlainText {
-            return ClipboardPlainTextConversion.completeText(for: item, payload: payload).map(ClipboardHistoryPayload.plainText)
+            return await ClipboardPlainTextConversion.completeText(
+                for: item, payload: payload, htmlReader: htmlTextReader
+            ).map(ClipboardHistoryPayload.plainText)
         }
         let fileURLs = payload.fileURLs
         guard !fileURLs.isEmpty else { return payload }
@@ -1843,19 +1849,26 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         let itemsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
         let selectedItems = ids.compactMap { itemsByID[$0] }
         guard !selectedItems.isEmpty, selectedItems.count == ids.count else { return nil }
+        let htmlReader = htmlTextReader
         let worker = Task.detached(priority: .userInitiated) { () -> String? in
             var convertedItems: [String] = []
             convertedItems.reserveCapacity(selectedItems.count)
             for item in selectedItems {
                 guard !Task.isCancelled else { return nil }
-                let text: String
-                do {
-                    guard let converted = try ClipboardPlainTextConversion.completeText(for: item)
-                    else { return nil }
-                    text = converted
-                } catch {
-                    return nil
+                let converted: String?
+                if item.kind == .image {
+                    converted = ClipboardPlainTextConversion.text(for: item)
+                } else {
+                    do {
+                        let payload = try await item.loadPayloadAsync()
+                        converted = await ClipboardPlainTextConversion.completeText(
+                            for: item, payload: payload, htmlReader: htmlReader
+                        )
+                    } catch {
+                        return nil
+                    }
                 }
+                guard let text = converted else { return nil }
                 convertedItems.append(text)
             }
             return convertedItems.joined(separator: "\n\n")
@@ -1902,7 +1915,9 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
         if case .changed = readResult { return .interrupted }
         let text: String
         if case let .payload(payload) = readResult,
-           let visibleText = ClipboardPlainTextConversion.visibleText(for: payload) {
+           let visibleText = await ClipboardPlainTextConversion.visibleText(
+               for: payload, htmlReader: htmlTextReader
+           ) {
             text = visibleText
         } else {
             guard let state = currentHistoryItemPasteboardState, state.changeCount == expectedChangeCount,
@@ -2190,6 +2205,8 @@ final class ClipboardHistoryController: NSObject, ObservableObject {
                     richTextColorWaitingForHTMLHelper = richTextColorWaitingForHTMLHelper.filter {
                         richTextColorItemIndex(for: $0) != nil
                     }
+                    let htmlColorReader = pasteboard.htmlColorReader
+                    Task { await htmlColorReader?.stopIfIdle() }
                 }
                 startNextRichTextColorBatch()
             }

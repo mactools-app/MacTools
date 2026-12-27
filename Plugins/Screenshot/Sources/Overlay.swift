@@ -511,7 +511,6 @@ final class OverlayView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         sizeBadge.isHidden = true
         magnifier.clear()
         annotationView.needsDisplay = true
-        annotationView.displayIfNeeded()
         onComplete = nil
         onPin = nil
         onRecord = nil

@@ -367,6 +367,7 @@ final class WebMaskController: WebMaskControlling {
                 self?.isSystemAsleep = true
                 self?.suspendRefreshTimers()
                 self?.suspendAuxiliaryTimersForSleep()
+                self?.syncPresentation()
             }
         }
         let wake: @Sendable (Notification) -> Void = { [weak self] _ in
@@ -691,7 +692,7 @@ final class WebMaskController: WebMaskControlling {
     /// Reconciles surfaces with the configured, enabled pages.
     private func syncPresentation() {
         let configuration = store.configuration
-        guard configuration.isEnabled, !isGloballyHidden else {
+        guard configuration.isEnabled, !isGloballyHidden, !isSystemAsleep else {
             hideAllSurfaces()
             return
         }
@@ -1097,8 +1098,8 @@ final class WebMaskController: WebMaskControlling {
         refreshIntervals[id] = nil
     }
 
-    /// Stops every refresh timer but keeps the pages themselves alive; the
-    /// wake handler re-applies timers through the normal presentation pass.
+    /// Stops every refresh timer. Sleep also unmounts web surfaces through
+    /// `syncPresentation()`, and wake rebuilds them through `relayoutAllPages()`.
     private func suspendRefreshTimers() {
         refreshTimers.values.forEach { $0.invalidate() }
         refreshTimers.removeAll()
@@ -1112,6 +1113,10 @@ final class WebMaskController: WebMaskControlling {
     /// True while a page has a scheduled automatic-refresh timer.
     func hasScheduledRefreshTimer(for pageID: UUID) -> Bool {
         refreshTimers[pageID] != nil
+    }
+
+    var managedPageCount: Int {
+        managedPages.count
     }
 
     private func debugDump(note: String) {

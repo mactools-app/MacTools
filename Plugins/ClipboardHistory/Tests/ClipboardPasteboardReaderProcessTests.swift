@@ -149,6 +149,33 @@ final class ClipboardPasteboardReaderProcessTests: XCTestCase {
         XCTAssertEqual(response.colorCandidate, "#AABBCC")
     }
 
+    func testHelperExtractsHTMLPlainTextAndStopsAfterIdleTimeout() async throws {
+        let helperURL = try XCTUnwrap(Self.helperURL)
+        let reader = ClipboardPasteboardReaderProcess(
+            helperURL: { helperURL },
+            helperArguments: ["--render-html-preview"],
+            requestTimeout: .seconds(2),
+            idleTimeout: .milliseconds(100)
+        )
+        defer { reader.stopImmediately() }
+        let response = try await reader.read(.init(
+            kind: .extractHTMLPlainText,
+            pasteboardName: "",
+            maximumByteCount: 1_024,
+            expectedChangeCount: 0,
+            html: Data("<b>Hello helper</b>".utf8)
+        ))
+        XCTAssertEqual(response.status, .payload)
+        XCTAssertTrue(response.formattedText?.contains("Hello helper") == true)
+        for _ in 0..<50 {
+            let live = await reader.hasLiveSessionForTesting
+            if !live { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let isLive = await reader.hasLiveSessionForTesting
+        XCTAssertFalse(isLive)
+    }
+
     func testExitedHelperIsRelaunchedForTheNextClipboardRevision() async throws {
         let helperURL = try XCTUnwrap(Self.helperURL)
         let pasteboard = NSPasteboard.withUniqueName()

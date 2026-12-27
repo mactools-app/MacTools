@@ -685,15 +685,17 @@ final class ClipboardHistoryPanelKeyboardTests: XCTestCase {
         ))
 
         let html = "<html><body><b>Local preview</b><img src='https://tracker.invalid/pixel.png'></body></html>"
+        let htmlData = Data(html.utf8)
         let payload = ClipboardHistoryPayload(pasteboardItems: [
             ClipboardStoredPasteboardItem(representations: [
                 ClipboardStoredRepresentation(
                     typeIdentifier: ClipboardRepresentationType.html,
-                    data: Data(html.utf8)
+                    data: htmlData
                 ),
             ]),
         ])
-        let imported = try XCTUnwrap(ClipboardRichText.attributedString(for: payload))
+        XCTAssertNil(ClipboardRichText.attributedString(for: payload))
+        let imported = try XCTUnwrap(ClipboardHTMLImport.attributedString(from: htmlData))
         XCTAssertTrue(imported.string.contains("Local preview"))
     }
 

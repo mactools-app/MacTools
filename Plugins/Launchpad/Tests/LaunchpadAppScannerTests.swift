@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import MacTools
 @testable import LaunchpadPlugin
@@ -100,6 +101,47 @@ final class LaunchpadAppScannerTests: XCTestCase {
         // Real.app and Link.app resolve to the same path → a single deduped entry.
         XCTAssertEqual(items.count, 1)
         XCTAssertEqual(items.first?.id, real.resolvingSymlinksInPath().path)
+    }
+
+    @MainActor
+    func testCatalogDownsamplesIconsAndEvictsCache() throws {
+        let large = NSImage(size: NSSize(width: 512, height: 512))
+        large.lockFocus()
+        NSColor.blue.setFill()
+        NSRect(x: 0, y: 0, width: 512, height: 512).fill()
+        large.unlockFocus()
+
+        let downsampled = LaunchpadAppCatalog.downsample(large)
+        let rep = try XCTUnwrap(downsampled.representations.first)
+        XCTAssertLessThanOrEqual(rep.pixelsWide, LaunchpadAppCatalog.maximumIconPixelSize)
+        XCTAssertLessThanOrEqual(rep.pixelsHigh, LaunchpadAppCatalog.maximumIconPixelSize)
+
+        let multiRep = NSImage(size: NSSize(width: 256, height: 256))
+        for pixels in [32, 256, 1024] {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: pixels * 4, bitsPerPixel: 32
+            ))
+            bitmap.size = NSSize(width: 256, height: 256)
+            multiRep.addRepresentation(bitmap)
+        }
+        let flattened = LaunchpadAppCatalog.downsample(multiRep)
+        XCTAssertEqual(flattened.representations.count, 1)
+        let flattenedRep = try XCTUnwrap(flattened.representations.first)
+        XCTAssertLessThanOrEqual(flattenedRep.pixelsWide, LaunchpadAppCatalog.maximumIconPixelSize)
+        XCTAssertLessThanOrEqual(flattenedRep.pixelsHigh, LaunchpadAppCatalog.maximumIconPixelSize)
+
+        let catalog = LaunchpadAppCatalog()
+        let app = LaunchpadAppItem(
+            id: "/System/Applications/Calculator.app",
+            name: "Calculator",
+            url: URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        )
+        _ = catalog.icon(for: app)
+        XCTAssertNotNil(catalog.cachedIcon(for: app.id))
+        catalog.evictIcons()
+        XCTAssertNil(catalog.cachedIcon(for: app.id))
     }
 
     // MARK: - Helpers

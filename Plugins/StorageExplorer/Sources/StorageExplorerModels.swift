@@ -19,7 +19,6 @@ public struct StorageItem: Identifiable, Sendable, Equatable, Codable {
     public let id: String
     public let name: String
     public let path: String
-    public let url: URL
     public let isDirectory: Bool
     public let isPackage: Bool
     public let isSymlink: Bool
@@ -38,6 +37,10 @@ public struct StorageItem: Identifiable, Sendable, Equatable, Codable {
     /// The file length observed on disk before hard-link accounting is deduplicated.
     public let observedFileSize: Int64
     public let hardLinkCount: UInt32
+
+    public var url: URL {
+        URL(fileURLWithPath: path, isDirectory: isDirectory)
+    }
 
     public init(
         id: String? = nil,
@@ -61,7 +64,6 @@ public struct StorageItem: Identifiable, Sendable, Equatable, Codable {
         self.id = id ?? path
         self.name = name
         self.path = path
-        self.url = url
         self.isDirectory = isDirectory
         self.isPackage = isPackage
         self.isSymlink = isSymlink

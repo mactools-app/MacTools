@@ -51,7 +51,8 @@ enum ClipboardHistoryExportService {
         payload: ClipboardHistoryPayload,
         plan: ClipboardExportPlan,
         baseName: String,
-        recognizer: any ClipboardImageTextRecognizing = VisionClipboardImageTextExportRecognizer()
+        recognizer: any ClipboardImageTextRecognizing = VisionClipboardImageTextExportRecognizer(),
+        htmlReader: ClipboardPasteboardReaderProcess? = nil
     ) async throws -> [ClipboardExportArtifact] {
         if plan.format == .recognizedText {
             let recognizedText = await recognizer.recognizeText(in: payload)
@@ -86,6 +87,71 @@ enum ClipboardHistoryExportService {
                 contentTypeIdentifier: UTType.pdf.identifier,
                 data: pdf
             )], for: plan)
+        }
+
+        if plan.format == .plainText, item.kind == .richText,
+           let text = await ClipboardPlainTextConversion.completeText(
+               for: item, payload: payload, htmlReader: htmlReader
+           ), let data = text.data(using: .utf8) {
+            return try validatedArtifacts([
+                artifact(baseName: baseName, extension: "txt", type: .plainText, data: data)
+            ], for: plan)
+        }
+
+        if plan.format == .markdown, item.kind == .richText,
+           ClipboardRichText.attributedString(for: payload) == nil,
+           let htmlData = payload.representations.first(where: {
+               $0.typeIdentifier == ClipboardRepresentationType.html
+           })?.data,
+           let htmlReader {
+            let response: ClipboardPasteboardReaderResponse?
+            do {
+                response = try await htmlReader.read(.init(
+                    kind: .exportHTMLToRTFD,
+                    pasteboardName: "",
+                    maximumByteCount: 8 * 1_024 * 1_024,
+                    expectedChangeCount: 0,
+                    html: htmlData
+                ))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                response = nil
+            }
+            try Task.checkCancellation()
+            if let response, response.status == .payload,
+               let rendered = response.items.first?.representations.first,
+               rendered.typeIdentifier == ClipboardRepresentationType.rtfd {
+                let renderedPayload = ClipboardHistoryPayload(pasteboardItems: [
+                    .init(representations: [.init(typeIdentifier: rendered.typeIdentifier, data: rendered.data)])
+                ])
+                let result = try await ClipboardHistoryExportAsyncWork.run {
+                    try ClipboardRichDocumentExporter.markdown(
+                        for: renderedPayload,
+                        documentBaseName: baseName,
+                        attachmentDirectorySuffix: plan.markdownAttachmentDirectorySuffix,
+                        attachmentBaseName: plan.markdownAttachmentBaseName
+                    )
+                }
+                let document = artifact(
+                    baseName: baseName,
+                    extension: "md",
+                    typeIdentifier: UTType(filenameExtension: "md")?.identifier ?? "net.daringfireball.markdown",
+                    data: result.documentData
+                )
+                return try validatedArtifacts([document] + result.attachments, for: plan)
+            }
+            try Task.checkCancellation()
+            if let text = await ClipboardPlainTextConversion.completeText(
+                for: item, payload: payload, htmlReader: htmlReader
+            ), let data = text.data(using: .utf8) {
+                return try validatedArtifacts([artifact(
+                    baseName: baseName,
+                    extension: "md",
+                    typeIdentifier: UTType(filenameExtension: "md")?.identifier ?? "net.daringfireball.markdown",
+                    data: data
+                )], for: plan)
+            }
         }
 
         let artifacts = try await ClipboardHistoryExportAsyncWork.run {

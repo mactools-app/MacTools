@@ -1,6 +1,6 @@
 import AppKit
 
-/// Owns one hidden, reusable native surface per display. Idle surfaces retain no captured pixels.
+/// Owns reusable native overlay surfaces created lazily on capture. Idle surfaces retain no captured pixels.
 @MainActor
 final class CaptureOverlayPool {
     private let environment: ScreenshotEnvironment

@@ -2228,7 +2228,7 @@ final class ClipboardHistoryPlugin:
                     expandsSnippetVariables: false
                 )
                 plainText = assignment.pasteFormat == .plainText
-                    ? ClipboardPlainTextConversion.text(for: item) : nil
+                    ? await ClipboardPlainTextConversion.text(for: item, htmlReader: controller.htmlTextReader) : nil
             }
         } catch is CancellationError {
             return

@@ -29,6 +29,8 @@ public struct StorageExplorerWorkspaceView: View {
             workspace(width: geometry.size.width)
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
         }
+        .onAppear { controller.setWorkspaceVisible(true) }
+        .onDisappear { controller.setWorkspaceVisible(false) }
     }
 
     private func workspace(width: CGFloat) -> some View {

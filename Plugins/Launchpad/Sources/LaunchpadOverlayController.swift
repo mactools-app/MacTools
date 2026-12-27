@@ -188,6 +188,9 @@ final class LaunchpadOverlayController: NSObject, NSWindowDelegate {
     /// freshness — so calling it more than once is safe.
     func prewarm() {
         catalog.reload()
+        if window == nil {
+            catalog.scheduleIconEviction()
+        }
     }
 
     func open() {
@@ -197,6 +200,7 @@ final class LaunchpadOverlayController: NSObject, NSWindowDelegate {
         // dismissal a no-op (Codex P2). The global-hotkey path captures the real app.
         let front = NSWorkspace.shared.frontmostApplication
         previousApp = (front == .current) ? nil : front
+        catalog.cancelPendingIconEviction()
         catalog.reload()
         sessionMode = preferences.windowMode      // snapshot for this session
         sessionMetrics = LaunchpadGridMetrics.resolve(preferences.appearance)
@@ -322,6 +326,7 @@ final class LaunchpadOverlayController: NSObject, NSWindowDelegate {
         }
         previousApp = nil
         isTearingDown = false
+        catalog.scheduleIconEviction()
         onDidClose?()
     }
 

@@ -56,21 +56,25 @@ actor ClipboardPasteboardReaderProcess {
     private let helperURL: @Sendable () -> URL?
     private let helperArguments: [String]
     private let requestTimeout: Duration
+    private let idleTimeout: Duration
     private var session: Session?
     private var timedOutSessionIDs = Set<UUID>()
     private var requestIsInFlight = false
     private var requestWaiters: [CheckedContinuation<Void, Never>] = []
+    private var idleStopTask: Task<Void, Never>?
     private(set) var launchCountForTesting = 0
     private nonisolated let terminationHandle = ClipboardPasteboardReaderTerminationHandle()
 
     init(
         helperURL: @escaping @Sendable () -> URL?,
         helperArguments: [String] = [],
-        requestTimeout: Duration = .seconds(5)
+        requestTimeout: Duration = .seconds(5),
+        idleTimeout: Duration = .seconds(30)
     ) {
         self.helperURL = helperURL
         self.helperArguments = helperArguments
         self.requestTimeout = requestTimeout
+        self.idleTimeout = idleTimeout
     }
 
     static func htmlColorReader(helperURL: @escaping @Sendable () -> URL?) -> Self {
@@ -163,6 +167,8 @@ actor ClipboardPasteboardReaderProcess {
     }
 
     func stop() {
+        idleStopTask?.cancel()
+        idleStopTask = nil
         guard let session else { return }
         terminateSession(id: session.id)
     }
@@ -172,6 +178,8 @@ actor ClipboardPasteboardReaderProcess {
     }
 
     private func acquireRequestSlot() async {
+        idleStopTask?.cancel()
+        idleStopTask = nil
         guard requestIsInFlight else {
             requestIsInFlight = true
             return
@@ -184,9 +192,27 @@ actor ClipboardPasteboardReaderProcess {
     private func releaseRequestSlot() {
         guard !requestWaiters.isEmpty else {
             requestIsInFlight = false
+            scheduleIdleStop()
             return
         }
         requestWaiters.removeFirst().resume()
+    }
+
+    private func scheduleIdleStop() {
+        idleStopTask?.cancel()
+        idleStopTask = nil
+        guard session != nil, !requestIsInFlight else { return }
+        let timeout = idleTimeout
+        idleStopTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: timeout)) != nil else { return }
+            await self?.stopIfIdle()
+        }
+    }
+
+    func stopIfIdle() {
+        idleStopTask = nil
+        guard !requestIsInFlight, requestWaiters.isEmpty else { return }
+        stop()
     }
 
     private func reusableSession(operationGeneration: UInt64) throws -> Session {
@@ -247,6 +273,8 @@ actor ClipboardPasteboardReaderProcess {
 
     private func terminateSession(id: UUID) {
         guard let activeSession = session, activeSession.id == id else { return }
+        idleStopTask?.cancel()
+        idleStopTask = nil
         session = nil
         terminationHandle.clear(activeSession.process)
         if activeSession.process.isRunning {
