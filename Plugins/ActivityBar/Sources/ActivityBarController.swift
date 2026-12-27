@@ -28,6 +28,7 @@ final class ActivityBarController: ObservableObject {
 
     var onStateChange: (() -> Void)?
     var onStatisticsChange: (() -> Void)?
+    var hasVisibleStatisticsSurface: (() -> Bool)?
 
     private let storage: PluginStorage
     private let inputMonitor: any ActivityBarInputMonitoring
@@ -212,6 +213,15 @@ final class ActivityBarController: ObservableObject {
         inputStats.flushPendingChanges()
         codingStats.flushActiveDurations()
         notifyChange()
+    }
+
+    func setApplicationActivityState(_ state: PluginApplicationActivityState) {
+        inputMonitor.setApplicationActivityState(state)
+        if !state.allowsBackgroundWork {
+            inputStats.flushPendingChanges()
+            inputEventNotificationTask?.cancel()
+            inputEventNotificationTask = nil
+        }
     }
 
     @discardableResult
@@ -406,7 +416,7 @@ final class ActivityBarController: ObservableObject {
     }
 
     private func scheduleInputEventNotification() {
-        guard inputEventNotificationTask == nil else {
+        guard inputEventNotificationTask == nil, hasVisibleStatisticsSurface?() != false else {
             return
         }
 

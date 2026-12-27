@@ -82,7 +82,7 @@ actor SystemStatusProcessReader {
 
     private typealias ResponsibleProcess = @convention(c) (pid_t) -> pid_t
 
-    // Like Stats, use responsibility to attribute launchd-hosted XPC services.
+    // Use responsibility to attribute launchd-hosted XPC services.
     // This optional SPI is resolved at runtime; bundle/parent attribution remains
     // available when the symbol is absent or the OS rejects a query.
     private static let responsibleProcess: ResponsibleProcess? = {

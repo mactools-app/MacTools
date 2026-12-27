@@ -250,6 +250,8 @@ private final class MockDockLockMonitor: @preconcurrency DockLockMonitoring {
     func stop() {
         stopCallCount += 1
     }
+
+    func refreshEnvironment() {}
 }
 
 @MainActor

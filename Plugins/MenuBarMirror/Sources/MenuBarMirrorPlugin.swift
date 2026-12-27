@@ -17,7 +17,7 @@ private struct MirrorProvider: PluginProvider {
 }
 
 @MainActor
-final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginActionPermissionProviding,
+final class MenuBarMirrorPlugin: MacToolsPlugin, PluginApplicationActivityStateHandling, PluginActionProviding, PluginActionPermissionProviding,
     PluginActionShortcutSettingsProviding, PluginSettingsPresenting,
     DisplayTopologyRefreshing, AccessibilityPermissionRefreshing {
     private enum ID {
@@ -192,6 +192,9 @@ final class MenuBarMirrorPlugin: MacToolsPlugin, PluginActionProviding, PluginAc
 
     func refreshDisplayTopology() { panel.refreshTopology() }
     func refreshAccessibilityPermission() { refresh() }
+    func applicationActivityStateDidChange(_ state: PluginApplicationActivityState) {
+        panel.setApplicationActivityState(state)
+    }
     func refresh() {
         if !granted(ID.accessibility) || !granted(ID.recording) { panel.invalidate() }
         onStateChange?()

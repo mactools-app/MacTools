@@ -29,7 +29,7 @@ private struct ContainerIndicatorPluginProvider: PluginProvider {
 /// shows the container service status with start/stop controls, plus the
 /// container and machine lists with their own lifecycle buttons.
 @MainActor
-final class ContainerIndicatorPlugin: MacToolsPlugin {
+final class ContainerIndicatorPlugin: MacToolsPlugin, PluginApplicationActivityStateHandling {
     var onStateChange: (() -> Void)?
     var requestPermissionGuidance: ((String) -> Void)?
     var shortcutBindingResolver: ((String) -> ShortcutBinding?)?
@@ -44,6 +44,11 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
     /// often dismissed while the inspector stays on screen.
     private let detailPresenter: ContainerIndicatorDetailPresenter
     private var detailWindowIsOpen = false
+    private var allowsBackgroundWork = true
+
+    private var hasActiveSurface: Bool {
+        detailWindowIsOpen || !visibleItemIDs.isEmpty
+    }
 
     private let storage: any PluginStorage
     private let installedTerminalApplications: () -> [ContainerTerminalApplication]
@@ -104,14 +109,8 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
         }
         detailPresenter.onVisibilityChange = { [weak self] isVisible in
             guard let self else { return }
-            let wasMonitoring = detailWindowIsOpen || !visibleItemIDs.isEmpty
             detailWindowIsOpen = isVisible
-            let isMonitoring = isVisible || !visibleItemIDs.isEmpty
-            if isMonitoring, !wasMonitoring {
-                controller.startMonitoring()
-            } else if !isMonitoring, wasMonitoring {
-                controller.stopMonitoring()
-            }
+            updateMonitoring()
         }
     }
 
@@ -169,16 +168,19 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
     }
 
     private func updateVisibility(of itemID: String, isVisible: Bool) {
-        let wasMonitoring = detailWindowIsOpen || !visibleItemIDs.isEmpty
         if isVisible {
             visibleItemIDs.insert(itemID)
         } else if visibleItemIDs.remove(itemID) != nil, visibleItemIDs.isEmpty {
             controller.cancelDeletionVerification()
         }
-        let isMonitoring = detailWindowIsOpen || !visibleItemIDs.isEmpty
-        if isMonitoring, !wasMonitoring {
+        updateMonitoring()
+    }
+
+    private func updateMonitoring() {
+        let shouldMonitor = hasActiveSurface && allowsBackgroundWork
+        if shouldMonitor, !controller.isMonitoring {
             controller.startMonitoring()
-        } else if !isMonitoring, wasMonitoring {
+        } else if !shouldMonitor, controller.isMonitoring {
             controller.stopMonitoring()
         }
     }
@@ -292,6 +294,7 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
     // MARK: - Lifecycle
 
     func activate(context: PluginRuntimeContext) {
+        guard hasActiveSurface && allowsBackgroundWork else { return }
         controller.refreshNow()
     }
 
@@ -302,7 +305,15 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
     }
 
     func refresh() {
+        guard hasActiveSurface && allowsBackgroundWork else { return }
         controller.refreshNow()
+    }
+
+    func applicationActivityStateDidChange(_ state: PluginApplicationActivityState) {
+        let allowed = state.allowsBackgroundWork
+        guard allowsBackgroundWork != allowed else { return }
+        allowsBackgroundWork = allowed
+        updateMonitoring()
     }
 }
 

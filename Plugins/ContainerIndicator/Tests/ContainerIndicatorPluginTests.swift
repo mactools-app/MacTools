@@ -164,6 +164,33 @@ final class ContainerIndicatorPluginTests: XCTestCase {
         XCTAssertEqual(countAfterStop, finalCount, "A hidden panel must not keep polling the CLI")
     }
 
+    func testActivateAndRefreshDeferPollingWithoutVisibleSurfaceAndActivityStatePausesMonitoring() async throws {
+        let probe = CommandProbe()
+        let plugin = makePlugin(probe: probe)
+
+        plugin.activate(context: PluginRuntimeContext(pluginID: "container-indicator"))
+        plugin.refresh()
+        try? await Task.sleep(for: .milliseconds(80))
+        let countBeforeVisible = await probe.statusQueryCountValue()
+        XCTAssertEqual(countBeforeVisible, 0)
+        XCTAssertFalse(plugin.controller.isMonitoring)
+
+        let widgetVisibility = try XCTUnwrap(
+            plugin.panelItems.first { $0.id == "overview" }?.visibilityHandler
+        )
+        widgetVisibility(true)
+        await waitUntil {
+            guard plugin.controller.isMonitoring else { return false }
+            return await probe.statusQueryCountValue() >= 1
+        }
+
+        plugin.applicationActivityStateDidChange(.displayAsleep)
+        XCTAssertFalse(plugin.controller.isMonitoring)
+
+        plugin.applicationActivityStateDidChange(.interactive)
+        XCTAssertTrue(plugin.controller.isMonitoring)
+    }
+
     func testCardStateShowsRunningCountsAndServiceToggleConverges() async throws {
         let probe = CommandProbe()
         await probe.stubService(exitCode: 0, output: #"{"status":"running"}"#)
@@ -172,8 +199,10 @@ final class ContainerIndicatorPluginTests: XCTestCase {
         )
         await probe.stubMachines("[{\"id\":\"default\",\"status\":\"Running\",\"default\":true}]")
         let plugin = makePlugin(probe: probe)
-
-        plugin.activate(context: PluginRuntimeContext(pluginID: "container-indicator"))
+        let widgetVisibility = try XCTUnwrap(
+            plugin.panelItems.first { $0.id == "overview" }?.visibilityHandler
+        )
+        widgetVisibility(true)
         await waitUntil { plugin.controller.snapshot.status == .running }
 
         let item = try XCTUnwrap(plugin.panelItems.first { $0.id == "overview" })
@@ -245,8 +274,10 @@ final class ContainerIndicatorPluginTests: XCTestCase {
             """
         )
         let plugin = makePlugin(probe: probe)
-
-        plugin.activate(context: PluginRuntimeContext(pluginID: "container-indicator"))
+        let widgetVisibility = try XCTUnwrap(
+            plugin.panelItems.first { $0.id == "overview" }?.visibilityHandler
+        )
+        widgetVisibility(true)
         await waitUntil { plugin.controller.snapshot.containers.first?.imageStorageBytes != nil }
 
         let container = try XCTUnwrap(plugin.controller.snapshot.containers.first)
@@ -272,8 +303,10 @@ final class ContainerIndicatorPluginTests: XCTestCase {
             """
         )
         let plugin = makePlugin(probe: probe)
-
-        plugin.activate(context: PluginRuntimeContext(pluginID: "container-indicator"))
+        let widgetVisibility = try XCTUnwrap(
+            plugin.panelItems.first { $0.id == "overview" }?.visibilityHandler
+        )
+        widgetVisibility(true)
         await waitUntil { plugin.controller.snapshot.machines.first?.image.isEmpty == false }
 
         let machine = try XCTUnwrap(plugin.controller.snapshot.machines.first)

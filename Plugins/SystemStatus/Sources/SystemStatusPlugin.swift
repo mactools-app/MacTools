@@ -23,7 +23,7 @@ private struct SystemStatusPluginProvider: PluginProvider {
 
 @MainActor
 final class SystemStatusPlugin:
-    MacToolsPlugin, PluginActionProviding, PluginActionShortcutSettingsProviding, PluginSettingsPresenting, PluginDashboardPresenting, PluginPortablePreferencesProviding, PluginPortablePreferencesRestorationReporting, PluginPersistentPreferencesChangeSignaling {
+    MacToolsPlugin, PluginApplicationActivityStateHandling, PluginActionProviding, PluginActionShortcutSettingsProviding, PluginSettingsPresenting, PluginDashboardPresenting, PluginPortablePreferencesProviding, PluginPortablePreferencesRestorationReporting, PluginPersistentPreferencesChangeSignaling {
     var panelItems: [PluginPanelItem] {
         return [
             .widget(id: "widget", initialPlacement: .dashboard,
@@ -281,6 +281,10 @@ final class SystemStatusPlugin:
         settingsController.restorePortablePreferences(from: data)
     }
 
+    func applicationActivityStateDidChange(_ state: PluginApplicationActivityState) {
+        viewModel.setApplicationActivityState(state)
+    }
+
     func panelItemDidBecomeVisible(_ surface: String) {
         guard surface == "widget" else {
             return
@@ -342,6 +346,7 @@ final class SystemStatusViewModel: ObservableObject {
     private var configuration = SystemStatusConfiguration.default
     private var processLimit: SystemStatusProcessLimit { configuration.processLimit }
     private var isActive = false
+    private var allowsBackgroundWork = true
     private var generation = 0
     private var runningMode: SamplingMode?
     private var runningPlan: SystemStatusSamplingPlan?
@@ -432,6 +437,13 @@ final class SystemStatusViewModel: ObservableObject {
         reconcileSampling()
     }
 
+    func setApplicationActivityState(_ state: PluginApplicationActivityState) {
+        let allowed = state.allowsBackgroundWork
+        guard allowsBackgroundWork != allowed else { return }
+        allowsBackgroundWork = allowed
+        reconcileSampling()
+    }
+
     func returnToBackground(from consumer: ForegroundConsumer = .dashboard) {
         foregroundConsumers.remove(consumer)
         if foregroundConsumers.isEmpty { mode = menuBarMode ?? .background }
@@ -454,7 +466,9 @@ final class SystemStatusViewModel: ObservableObject {
     }
 
     private func reconcileSampling(force: Bool = false) {
-        let plan = isActive ? samplingPlan() : SystemStatusSamplingPlan(background: [], menuBar: [], foreground: [], schedule: schedule)
+        let plan = (isActive && allowsBackgroundWork)
+            ? samplingPlan()
+            : SystemStatusSamplingPlan(background: [], menuBar: [], foreground: [], schedule: schedule)
         let demand = plan.demand
         var updated = snapshot
         // Pausing a collector preserves the last displayed reading. Only disabled
@@ -501,6 +515,7 @@ final class SystemStatusViewModel: ObservableObject {
     }
 
     func refreshSnapshotNow(referenceDate: Date = Date()) async {
+        guard allowsBackgroundWork else { return }
         samplingTask?.cancel()
         generation += 1
         let revision = generation
@@ -565,7 +580,8 @@ final class SystemStatusViewModel: ObservableObject {
             }
             guard !Task.isCancelled, revision == generation else { return }
             let delay = plan.delay(at: uptime(), lastSamples: lastSamples)
-            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            let tolerance = min(max(delay * 0.1, 0.25), 5)
+            do { try await Task.sleep(for: .seconds(delay), tolerance: .seconds(tolerance)) } catch { return }
         }
     }
 

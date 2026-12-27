@@ -92,6 +92,8 @@ final class ActivityBarFakeInputMonitor: ActivityBarInputMonitoring {
         status = .idle
     }
 
+    func setApplicationActivityState(_ state: PluginApplicationActivityState) {}
+
     func emit(_ event: ActivityBarInputEvent) {
         onEvent?(event)
     }

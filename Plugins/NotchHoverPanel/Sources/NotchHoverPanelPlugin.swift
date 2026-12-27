@@ -23,7 +23,7 @@ private struct NotchHoverPanelPluginProvider: PluginProvider {
 }
 
 @MainActor
-final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
+final class NotchHoverPanelPlugin: MacToolsPlugin, PluginApplicationActivityStateHandling, PluginMenuBarPanelPresenting,
     PluginMenuBarPanelDismissalInProgressProviding, PluginAppMenuBarIconVisibilityControlling {
     private enum SettingsID {
         static let section = "hover"
@@ -523,6 +523,10 @@ final class NotchHoverPanelPlugin: MacToolsPlugin, PluginMenuBarPanelPresenting,
 
     func refresh() {
         controller.refresh()
+    }
+
+    func applicationActivityStateDidChange(_ state: PluginApplicationActivityState) {
+        controller.setApplicationActivityState(state)
     }
 
     func handleSettingsAction(_ action: PluginSettingsAction) {
