@@ -2151,8 +2151,7 @@ final class PluginHost: ObservableObject {
 
     var appIntentEligibleActionCount: Int {
         MacToolsAppIntentActionCatalog(registry: actionRegistry)
-            .actions(includeUnavailable: false)
-            .count
+            .eligibleActionCount(includeUnavailable: false)
     }
 
     func actionExposurePolicy(
@@ -3763,60 +3762,72 @@ final class PluginHost: ObservableObject {
         rebuildDerivedState()
     }
 
-    @discardableResult
-    private func rebuildPermissionProjections(descriptors: [PluginDescriptor]) -> Set<String> {
-        var permissionCenterRequirements: [PermissionCenterRequirement] = []
-        var missingPermissionCardIDs = Set<String>()
-        permissionCards = descriptors.flatMap { descriptor -> [PluginPermissionCard] in
-            let plugin = descriptor.plugin
-            let requirements = guardedValue(
+    private struct PluginPermissionProjectionSnapshot {
+        let pluginTitle: String
+        let cards: [PluginPermissionCard]
+        let centerRequirements: [PermissionCenterRequirement]
+        let missingCardIDs: [String]
+    }
+
+    private func makePermissionProjectionSnapshot(
+        for descriptor: PluginDescriptor
+    ) -> PluginPermissionProjectionSnapshot {
+        let plugin = descriptor.plugin
+        let requirements = guardedValue(
+            for: plugin,
+            operation: "read permission requirements",
+            plugin.permissionRequirements
+        ) ?? []
+
+        var cards: [PluginPermissionCard] = []
+        var centerRequirements: [PermissionCenterRequirement] = []
+        var missingCardIDs: [String] = []
+        cards.reserveCapacity(requirements.count)
+        centerRequirements.reserveCapacity(requirements.count)
+
+        for requirement in requirements {
+            guard let state = guardedValue(
                 for: plugin,
-                operation: "read permission requirements",
-                plugin.permissionRequirements
-            ) ?? []
+                operation: "read permission state",
+                plugin.permissionState(for: requirement.id)
+            ) else {
+                continue
+            }
 
-            return requirements.compactMap { requirement -> PluginPermissionCard? in
-                guard let state = guardedValue(
-                    for: plugin,
-                    operation: "read permission state",
-                    plugin.permissionState(for: requirement.id)
-                ) else {
-                    return nil
-                }
-
-                let hostKind = HostPermissionKind.resolve(
+            let hostKind = HostPermissionKind.resolve(
+                permissionID: requirement.id,
+                pluginKind: requirement.kind
+            )
+            let cardID = "\(plugin.metadata.id).permission.\(requirement.id)"
+            if !state.isGranted {
+                missingCardIDs.append(cardID)
+            }
+            let picker = state.isGranted ? nil : PermissionSettingsPicker(for: hostKind)
+            let featureFootnote = if let picker {
+                picker.featureFootnote(state.footnote)
+            } else {
+                state.footnote
+            }
+            centerRequirements.append(
+                PermissionCenterRequirement(
+                    pluginID: plugin.metadata.id,
+                    pluginTitle: descriptor.metadata.title,
                     permissionID: requirement.id,
-                    pluginKind: requirement.kind
+                    kind: hostKind,
+                    description: requirement.description,
+                    isGranted: state.isGranted,
+                    footnote: featureFootnote,
+                    statusText: state.statusText,
+                    statusSystemImage: state.statusSystemImage,
+                    statusTone: state.statusTone
                 )
-                let cardID = "\(plugin.metadata.id).permission.\(requirement.id)"
-                if !state.isGranted {
-                    missingPermissionCardIDs.insert(cardID)
-                }
-                let picker = state.isGranted ? nil : PermissionSettingsPicker(for: hostKind)
-                let featureFootnote = if let picker {
-                    picker.featureFootnote(state.footnote)
-                } else {
-                    state.footnote
-                }
-                permissionCenterRequirements.append(
-                    PermissionCenterRequirement(
-                        pluginID: plugin.metadata.id,
-                        pluginTitle: descriptor.metadata.title,
-                        permissionID: requirement.id,
-                        kind: hostKind,
-                        description: requirement.description,
-                        isGranted: state.isGranted,
-                        footnote: featureFootnote,
-                        statusText: state.statusText,
-                        statusSystemImage: state.statusSystemImage,
-                        statusTone: state.statusTone
-                    )
-                )
+            )
 
-                let footnote = picker.map {
-                    [$0.instructions, featureFootnote].compactMap { $0 }.joined(separator: "\n")
-                } ?? featureFootnote
-                return PluginPermissionCard(
+            let footnote = picker.map {
+                [$0.instructions, featureFootnote].compactMap { $0 }.joined(separator: "\n")
+            } ?? featureFootnote
+            cards.append(
+                PluginPermissionCard(
                     id: cardID,
                     pluginID: plugin.metadata.id,
                     permissionID: requirement.id,
@@ -3834,10 +3845,65 @@ final class PluginHost: ObservableObject {
                         isGranted: state.isGranted
                     )
                 )
+            )
+        }
+
+        return PluginPermissionProjectionSnapshot(
+            pluginTitle: descriptor.metadata.title,
+            cards: cards,
+            centerRequirements: centerRequirements,
+            missingCardIDs: missingCardIDs
+        )
+    }
+
+    @discardableResult
+    private func rebuildPermissionProjections(descriptors: [PluginDescriptor]) -> Set<String> {
+        var nextPermissionCards: [PluginPermissionCard] = []
+        var permissionCenterRequirements: [PermissionCenterRequirement] = []
+        var missingPermissionCardIDs = Set<String>()
+
+        for descriptor in descriptors {
+            let plugin = descriptor.plugin
+            var snapshot = derivedStateReadCache.value(for: plugin, projection: .permissions) {
+                makePermissionProjectionSnapshot(for: descriptor)
             }
+            if snapshot.pluginTitle != descriptor.metadata.title {
+                derivedStateReadCache.invalidate(pluginID: plugin.metadata.id)
+                snapshot = derivedStateReadCache.value(for: plugin, projection: .permissions) {
+                    makePermissionProjectionSnapshot(for: descriptor)
+                }
+            }
+            nextPermissionCards.append(contentsOf: snapshot.cards)
+            permissionCenterRequirements.append(contentsOf: snapshot.centerRequirements)
+            missingPermissionCardIDs.formUnion(snapshot.missingCardIDs)
+        }
+
+        if !Self.permissionCardsEqual(permissionCards, nextPermissionCards) {
+            permissionCards = nextPermissionCards
         }
         permissionCoordinator.replaceRequirements(permissionCenterRequirements)
         return missingPermissionCardIDs
+    }
+
+    private static func permissionCardsEqual(
+        _ lhs: [PluginPermissionCard],
+        _ rhs: [PluginPermissionCard]
+    ) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { left, right in
+            left.id == right.id
+                && left.pluginID == right.pluginID
+                && left.permissionID == right.permissionID
+                && left.title == right.title
+                && left.description == right.description
+                && left.iconSystemImage == right.iconSystemImage
+                && left.iconVisualScale == right.iconVisualScale
+                && left.statusText == right.statusText
+                && left.statusSystemImage == right.statusSystemImage
+                && left.statusTone == right.statusTone
+                && left.footnote == right.footnote
+                && left.buttonTitle == right.buttonTitle
+        }
     }
 
     private func rebuildDerivedState(
@@ -5441,9 +5507,7 @@ final class PluginHost: ObservableObject {
             key: key,
             schemaVersion: definition.parameterSchemaVersion
         )
-        guard actionRegistry.catalogEntries.contains(where: {
-            $0.reference == reference
-        }) else {
+        guard actionRegistry.hasCatalogEntry(for: reference) else {
             return nil
         }
         return reference

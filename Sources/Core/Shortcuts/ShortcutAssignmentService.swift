@@ -96,6 +96,7 @@ final class ShortcutAssignmentService {
     private var reservedRegistrations: [GlobalShortcutManager.Registration] = []
     private var reservedOwnerDescriptions: [String: String] = [:]
     private var referencesByShortcutID: [String: ActionReference] = [:]
+    private var settingsItemsByReference: [ActionReference: [ActionShortcutSettingsItem]] = [:]
 
     private(set) var settingsItems: [ActionShortcutSettingsItem] = []
     private(set) var revision: UInt64 = 0
@@ -119,11 +120,11 @@ final class ShortcutAssignmentService {
     }
 
     func settingsItem(for reference: ActionReference) -> ActionShortcutSettingsItem? {
-        settingsItems.first { $0.assignment.reference == reference }
+        settingsItemsByReference[reference]?.first
     }
 
     func settingsItems(for reference: ActionReference) -> [ActionShortcutSettingsItem] {
-        settingsItems.filter { $0.assignment.reference == reference }
+        settingsItemsByReference[reference] ?? []
     }
 
     func reference(forShortcutID shortcutID: String) -> ActionReference? {
@@ -727,6 +728,10 @@ final class ShortcutAssignmentService {
         }
         if settingsItems != nextSettingsItems {
             settingsItems = nextSettingsItems
+            settingsItemsByReference = Dictionary(
+                grouping: nextSettingsItems,
+                by: \.assignment.reference
+            )
             revision &+= 1
         }
     }

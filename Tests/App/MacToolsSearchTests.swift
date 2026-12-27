@@ -194,6 +194,94 @@ final class MacToolsSearchTests: XCTestCase {
         XCTAssertEqual(Set(results.map(\.id)), Set((discovery + [command, navigation]).map(\.id)))
     }
 
+    func testSearchRankingPreservesIDTieBreakerForEquivalentTitles() {
+        let items = [
+            searchResult(id: "z-item", kind: .navigation, title: "Alpha"),
+            searchResult(id: "a-item", kind: .navigation, title: "alpha"),
+            searchResult(id: "m-item", kind: .navigation, title: "Alpha 2"),
+            searchResult(id: "b-item", kind: .navigation, title: "Alpha 10")
+        ]
+        let index = MacToolsSearchIndex(items: items)
+
+        let exact = index.results(matching: "alpha")
+        XCTAssertEqual(Array(exact.prefix(2)).map(\.id), ["a-item", "z-item"])
+        XCTAssertEqual(Array(exact.dropFirst(2)).map(\.id), ["m-item", "b-item"])
+    }
+
+    func testActionShortcutCatalogFilterEvaluationCountsAndGroupsInSinglePass() {
+        let items: [ActionShortcutCatalogItem] = [
+            .init(
+                reference: ActionReference(key: ActionKey(providerID: "alpha", actionID: "a1")),
+                assignmentID: UUID(),
+                title: "Toggle Dark Mode",
+                ownerTitle: "Appearance",
+                description: "Switch theme",
+                permissionSummary: nil,
+                systemImage: "circle",
+                bindingText: "⌘⇧D",
+                status: .assigned,
+                canAssign: true
+            ),
+            .init(
+                reference: ActionReference(key: ActionKey(providerID: "beta", actionID: "b1")),
+                assignmentID: nil,
+                title: "Dark Overlay",
+                ownerTitle: "Display",
+                description: "Dim screen",
+                permissionSummary: nil,
+                systemImage: "sun.min",
+                bindingText: "",
+                status: .unassigned,
+                canAssign: true
+            ),
+            .init(
+                reference: ActionReference(key: ActionKey(providerID: "alpha", actionID: "a2")),
+                assignmentID: UUID(),
+                title: "Dark Conflict",
+                ownerTitle: "Appearance",
+                description: "Conflict item",
+                permissionSummary: nil,
+                systemImage: "exclamationmark.triangle",
+                bindingText: "⌘⇧D",
+                status: .conflicted("Other"),
+                canAssign: true
+            ),
+            .init(
+                reference: ActionReference(key: ActionKey(providerID: "gamma", actionID: "g1")),
+                assignmentID: nil,
+                title: "Unavailable Action",
+                ownerTitle: "Other",
+                description: "Hidden",
+                permissionSummary: nil,
+                systemImage: "slash.circle",
+                bindingText: "",
+                status: .unavailable("Missing"),
+                canAssign: false
+            )
+        ]
+
+        let evaluation = ActionShortcutCatalogFilterEvaluation.evaluate(
+            items: items,
+            query: "dark",
+            filter: .all
+        )
+        XCTAssertEqual(
+            evaluation.countsByFilter,
+            [.all: 3, .assigned: 1, .unassigned: 1, .conflicted: 1, .unavailable: 0]
+        )
+        XCTAssertEqual(evaluation.groups.map(\.providerID), ["alpha", "beta"])
+        XCTAssertEqual(evaluation.groups[0].items.map(\.reference.key.actionID), ["a1", "a2"])
+
+        let filtered = ActionShortcutCatalogFilterEvaluation.evaluate(
+            items: items,
+            query: "dark",
+            filter: .conflicted
+        )
+        XCTAssertEqual(filtered.countsByFilter, evaluation.countsByFilter)
+        XCTAssertEqual(filtered.groups.map(\.providerID), ["alpha"])
+        XCTAssertEqual(filtered.groups[0].items.map(\.reference.key.actionID), ["a2"])
+    }
+
     func testCommandResultsCarryCanonicalActionReferences() async throws {
         let plugin = SearchableTestPlugin()
         let host = makePluginHostForTests(plugins: [plugin])

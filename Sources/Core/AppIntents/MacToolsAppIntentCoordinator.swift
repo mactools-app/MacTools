@@ -58,6 +58,19 @@ enum AppIntentActionEligibility {
 struct MacToolsAppIntentActionCatalog {
     let registry: ActionRegistry
 
+    func eligibleActionCount(includeUnavailable: Bool) -> Int {
+        registry.catalogEntries.reduce(into: 0) { count, entry in
+            guard AppIntentActionEligibility.isDirectlyEligible(
+                entry.reference,
+                registry: registry,
+                requireAvailability: !includeUnavailable
+            ) else {
+                return
+            }
+            count += 1
+        }
+    }
+
     func actions(includeUnavailable: Bool) -> [MacToolsAppIntentAction] {
         registry.catalogEntries.compactMap { entry in
             guard AppIntentActionEligibility.isDirectlyEligible(
@@ -190,7 +203,7 @@ final class MacToolsAppIntentCoordinator {
     }
 
     var eligibleActionCount: Int {
-        catalog.actions(includeUnavailable: false).count
+        catalog.eligibleActionCount(includeUnavailable: false)
     }
 
     private var catalog: MacToolsAppIntentActionCatalog {

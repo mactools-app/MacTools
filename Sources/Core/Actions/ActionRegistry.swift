@@ -259,6 +259,10 @@ final class ActionRegistry: ObservableObject {
         definitions[key]
     }
 
+    func hasCatalogEntry(for reference: ActionReference) -> Bool {
+        catalogByReference[reference] != nil
+    }
+
     func portability(of reference: ActionReference) -> ActionReferencePortability {
         guard let definition = definitions[reference.key] else { return .unknown }
         guard case .success = registeredAction(for: reference) else {

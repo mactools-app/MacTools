@@ -140,11 +140,13 @@ struct ActionShortcutSettingsView: View {
     @ObservedObject var navigationCoordinator: SettingsNavigationCoordinator
     @State private var query = ""
     @State private var filter: ActionShortcutFilter = .all
-    @State private var groups: [ActionShortcutGroup] = []
+    @State private var filterEvaluation: ActionShortcutCatalogFilterEvaluation?
     @State private var pendingReplacement: PendingActionShortcutReplacement?
     @FocusState private var isSearchFocused: Bool
 
     var body: some View {
+        let currentEvaluation = filterEvaluation ?? evaluateFilter()
+
         ScrollView {
             LazyVStack(
                 alignment: .leading,
@@ -152,7 +154,7 @@ struct ActionShortcutSettingsView: View {
             ) {
                 introduction
                 appIntentsCard
-                controls
+                controls(countsByFilter: currentEvaluation.countsByFilter)
 
                 if let error = pluginHost.actionShortcutLoadError {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -163,7 +165,7 @@ struct ActionShortcutSettingsView: View {
                         .pluginSettingsCardBackground(.standard)
                 }
 
-                if groups.isEmpty {
+                if currentEvaluation.groups.isEmpty {
                     ContentUnavailableView(
                         FeatureL10n.string("没有匹配的操作"),
                         systemImage: "command",
@@ -171,7 +173,7 @@ struct ActionShortcutSettingsView: View {
                     )
                     .frame(maxWidth: .infinity, minHeight: 220)
                 } else {
-                    ForEach(groups, id: \.providerID) { group in
+                    ForEach(currentEvaluation.groups, id: \.providerID) { group in
                         actionGroup(group)
                     }
                 }
@@ -267,7 +269,7 @@ struct ActionShortcutSettingsView: View {
         .pluginSettingsCardBackground(.standard)
     }
 
-    private var controls: some View {
+    private func controls(countsByFilter: [ActionShortcutFilter: Int]) -> some View {
         SettingsSearchFilterBar(
             searchText: $query,
             isSearchFocused: $isSearchFocused,
@@ -296,46 +298,16 @@ struct ActionShortcutSettingsView: View {
         }
     }
 
-    private var countsByFilter: [ActionShortcutFilter: Int] {
-        Dictionary(uniqueKeysWithValues: ActionShortcutFilter.allCases.map { option in
-            (option, queryMatchingItems.filter { option.includes($0.status) }.count)
-        })
-    }
-
-    private var queryMatchingItems: [ActionShortcutCatalogItem] {
-        let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedQuery.isEmpty else {
-            return pluginHost.actionShortcutCatalogItems
-        }
-
-        return pluginHost.actionShortcutCatalogItems.filter { item in
-            [item.title, item.ownerTitle, item.description, item.bindingText]
-                .contains { $0.localizedCaseInsensitiveContains(normalizedQuery) }
-        }
+    private func evaluateFilter() -> ActionShortcutCatalogFilterEvaluation {
+        ActionShortcutCatalogFilterEvaluation.evaluate(
+            items: pluginHost.actionShortcutCatalogItems,
+            query: query,
+            filter: filter
+        )
     }
 
     private func refreshGroups() {
-        let matching = queryMatchingItems.filter { filter.includes($0.status) }
-
-        var order: [String] = []
-        var groupedItems: [String: [ActionShortcutCatalogItem]] = [:]
-        for item in matching {
-            let providerID = item.reference.key.providerID
-            if groupedItems[providerID] == nil {
-                order.append(providerID)
-            }
-            groupedItems[providerID, default: []].append(item)
-        }
-        groups = order.compactMap { providerID in
-            guard let items = groupedItems[providerID], let first = items.first else {
-                return nil
-            }
-            return ActionShortcutGroup(
-                providerID: providerID,
-                title: first.ownerTitle,
-                items: items
-            )
-        }
+        filterEvaluation = evaluateFilter()
     }
 
     private func actionGroup(_ group: ActionShortcutGroup) -> some View {
@@ -510,10 +482,83 @@ struct PluginActionShortcutRowsContent: View {
         }
     }
 }
-private struct ActionShortcutGroup {
+struct ActionShortcutGroup: Equatable {
     let providerID: String
     let title: String
     let items: [ActionShortcutCatalogItem]
+}
+
+struct ActionShortcutCatalogFilterEvaluation: Equatable {
+    let groups: [ActionShortcutGroup]
+    let countsByFilter: [ActionShortcutFilter: Int]
+
+    static func evaluate(
+        items: [ActionShortcutCatalogItem],
+        query: String,
+        filter: ActionShortcutFilter
+    ) -> Self {
+        let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasQuery = !normalizedQuery.isEmpty
+
+        var allCount = 0
+        var assignedCount = 0
+        var unassignedCount = 0
+        var conflictedCount = 0
+        var unavailableCount = 0
+        var order: [String] = []
+        var groupedItems: [String: [ActionShortcutCatalogItem]] = [:]
+
+        for item in items {
+            if hasQuery {
+                let matchesQuery = item.title.localizedCaseInsensitiveContains(normalizedQuery)
+                    || item.ownerTitle.localizedCaseInsensitiveContains(normalizedQuery)
+                    || item.description.localizedCaseInsensitiveContains(normalizedQuery)
+                    || item.bindingText.localizedCaseInsensitiveContains(normalizedQuery)
+                guard matchesQuery else { continue }
+            }
+
+            allCount += 1
+            switch item.status {
+            case .assigned:
+                assignedCount += 1
+            case .unassigned:
+                unassignedCount += 1
+            case .conflicted:
+                conflictedCount += 1
+            case .unavailable:
+                unavailableCount += 1
+            }
+
+            guard filter.includes(item.status) else { continue }
+            let providerID = item.reference.key.providerID
+            if groupedItems[providerID] == nil {
+                order.append(providerID)
+            }
+            groupedItems[providerID, default: []].append(item)
+        }
+
+        let groups = order.compactMap { providerID -> ActionShortcutGroup? in
+            guard let groupItems = groupedItems[providerID], let first = groupItems.first else {
+                return nil
+            }
+            return ActionShortcutGroup(
+                providerID: providerID,
+                title: first.ownerTitle,
+                items: groupItems
+            )
+        }
+
+        return ActionShortcutCatalogFilterEvaluation(
+            groups: groups,
+            countsByFilter: [
+                .all: allCount,
+                .assigned: assignedCount,
+                .unassigned: unassignedCount,
+                .conflicted: conflictedCount,
+                .unavailable: unavailableCount
+            ]
+        )
+    }
 }
 
 private struct ActionShortcutCatalogRow: View {

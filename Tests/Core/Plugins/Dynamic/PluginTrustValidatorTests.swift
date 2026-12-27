@@ -77,4 +77,28 @@ final class PluginTrustValidatorTests: XCTestCase {
             XCTAssertEqual(error as? PluginTrustValidatorError, .teamIdentifierUnavailable(pluginURL))
         }
     }
+
+    func testBatchValidationPreservesOrderAndOutcomesAcrossValidAndInvalidBundles() {
+        let validator = SameTeamPluginTrustValidator(
+            hostBundleURL: hostURL,
+            codeSignatureInfoProvider: SecurityCodeSignatureInfoProvider(),
+            allowsUntrustedHostTeam: true
+        )
+        let missingA = URL(fileURLWithPath: "/tmp/nonexistent-a-\(UUID().uuidString).bundle")
+        let validBinary = URL(fileURLWithPath: "/bin/ls")
+        let missingB = URL(fileURLWithPath: "/tmp/nonexistent-b-\(UUID().uuidString).bundle")
+
+        let results = validator.validatePluginBundles(at: [missingA, validBinary, missingB])
+
+        XCTAssertEqual(results.count, 3)
+        if case .success = results[0] {
+            XCTFail("Expected missing bundle at index 0 to fail")
+        }
+        if case let .failure(error) = results[1] {
+            XCTFail("Expected signed system binary at index 1 to pass, got \(error)")
+        }
+        if case .success = results[2] {
+            XCTFail("Expected missing bundle at index 2 to fail")
+        }
+    }
 }
