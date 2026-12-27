@@ -816,6 +816,10 @@ final class DynamicPluginManager: ObservableObject {
         InstalledPluginMetadata(records: packageStore.installedRecords())
     }
 
+    func invalidateInstalledRecordsCache() {
+        packageStore.invalidateInstalledRecordsCache()
+    }
+
     func installedPackageVersionsByID() -> [String: String] {
         Dictionary(
             uniqueKeysWithValues: packageStore.installedRecords().map {

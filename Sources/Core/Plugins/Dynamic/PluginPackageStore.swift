@@ -304,7 +304,7 @@ final class PluginPackageStore {
         }
     }
 
-    private func invalidateInstalledRecordsCache() {
+    func invalidateInstalledRecordsCache() {
         cachedInstalledRecords = nil
     }
 
