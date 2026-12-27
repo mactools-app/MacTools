@@ -41,6 +41,10 @@ struct WindowModifierDragSettingsView: View {
             }
             .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
             .padding(.vertical, PluginSettingsTheme.Spacing.interactiveRowVertical)
+            .pluginSettingsSearchAnchor(
+                pluginID: plugin.metadata.id,
+                entryID: WindowLayoutsSettingsSearchEntryID.modifierDragEnabled
+            )
 
             Divider()
                 .padding(.leading, PluginSettingsTheme.Spacing.rowHorizontal)
@@ -94,6 +98,10 @@ struct WindowModifierDragSettingsView: View {
             .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
             .padding(.vertical, PluginSettingsTheme.Spacing.interactiveRowVertical)
             .disabled(!plugin.isModifierDragEnabled)
+            .pluginSettingsSearchAnchor(
+                pluginID: plugin.metadata.id,
+                entryID: WindowLayoutsSettingsSearchEntryID.modifierDragModifiers
+            )
 
             Divider()
                 .padding(.leading, PluginSettingsTheme.Spacing.rowHorizontal)
@@ -126,6 +134,10 @@ struct WindowModifierDragSettingsView: View {
             .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
             .padding(.vertical, PluginSettingsTheme.Spacing.interactiveRowVertical)
             .disabled(!plugin.isModifierDragEnabled)
+            .pluginSettingsSearchAnchor(
+                pluginID: plugin.metadata.id,
+                entryID: WindowLayoutsSettingsSearchEntryID.modifierDragShowsIndicator
+            )
         }
     }
 

@@ -231,6 +231,7 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
                                 defaultValue: "打开容器或虚拟机交互式终端时使用的应用。"
                             ),
                             systemImage: "macwindow",
+                            keywords: terminalApplicationSearchKeywords(for: applications),
                             control: .picker(
                                 selectionID: selection.optionID,
                                 options: options,
@@ -241,6 +242,27 @@ final class ContainerIndicatorPlugin: MacToolsPlugin {
                 ),
             ]
         )
+    }
+
+    private func terminalApplicationSearchKeywords(
+        for applications: [ContainerTerminalApplication]
+    ) -> [String] {
+        var keywords = [
+            localization.string("metadata.title", defaultValue: "Apple Container状态"),
+            localization.string("panel.action.terminal", defaultValue: "打开终端"),
+            localization.string("panel.detail.containers", defaultValue: "容器"),
+            localization.string("panel.detail.machines", defaultValue: "虚拟机"),
+            "terminal",
+            "shell",
+            "cli",
+            "container",
+            "virtual machine",
+            "vm",
+        ]
+        if applications.contains(.iterm) {
+            keywords.append("iTerm2")
+        }
+        return keywords
     }
 
     func handleSettingsAction(_ action: PluginSettingsAction) {

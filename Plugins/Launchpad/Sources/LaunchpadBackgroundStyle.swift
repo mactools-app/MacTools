@@ -29,6 +29,31 @@ enum LaunchpadBackgroundStyle: String, CaseIterable, Identifiable {
         }
     }
 
+    func description(localization: PluginLocalization) -> String {
+        switch self {
+        case .clear:
+            localization.string(
+                "settings.background.style.clearDescription",
+                defaultValue: "更通透，桌面清晰可见"
+            )
+        case .standard:
+            localization.string(
+                "settings.background.style.standardDescription",
+                defaultValue: "默认观感，均衡的玻璃质感"
+            )
+        case .deep:
+            localization.string(
+                "settings.background.style.deepDescription",
+                defaultValue: "更暗更沉浸，聚焦图标"
+            )
+        case .custom:
+            localization.string(
+                "settings.background.style.customDescription",
+                defaultValue: "自选材质与暗化程度"
+            )
+        }
+    }
+
     /// Preset → rendering recipe. Pure; safe to call from any context.
     ///
     /// G1 regression anchor: `.standard` (the default) resolves to `.legacyUltraThin`, the

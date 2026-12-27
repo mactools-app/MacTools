@@ -276,12 +276,26 @@ final class MouseEnhancerPlugin:
     var shortcutDefinitions: [PluginShortcutDefinition] { [] }
 
     var settingsPage: PluginSettingsPage? {
+        let verticalKeyword = localization.string("summary.axis.vertical", defaultValue: "垂直")
+        let horizontalKeyword = localization.string("summary.axis.horizontal", defaultValue: "水平")
+        let scrollTuningKeyword = localization.string("summary.axis.tuning", defaultValue: "滚动调节")
+        let smoothScrollingTitle = localization.string("settings.mouse.smooth.title", defaultValue: "平滑滚动")
+
         var trackpadRows = [
             toggleRow(
                 id: SettingsID.trackpadVertical,
                 title: localization.string("settings.trackpad.vertical.title", defaultValue: "垂直反转"),
                 description: localization.string("settings.trackpad.vertical.description", defaultValue: "反转触控板和 Magic Mouse 上下滚动方向。"),
                 icon: "arrow.up.and.down",
+                keywords: [
+                    verticalKeyword,
+                    "trackpad",
+                    "Magic Mouse",
+                    "vertical",
+                    "reverse scrolling",
+                    "natural scrolling",
+                    "scroll direction"
+                ],
                 isOn: store.configuration.reverseTrackpadVertical
             ),
             toggleRow(
@@ -289,6 +303,15 @@ final class MouseEnhancerPlugin:
                 title: localization.string("settings.trackpad.horizontal.title", defaultValue: "水平反转"),
                 description: localization.string("settings.trackpad.horizontal.description", defaultValue: "反转触控板和 Magic Mouse 左右滚动方向。"),
                 icon: "arrow.left.and.right",
+                keywords: [
+                    horizontalKeyword,
+                    "trackpad",
+                    "Magic Mouse",
+                    "horizontal",
+                    "reverse scrolling",
+                    "natural scrolling",
+                    "scroll direction"
+                ],
                 isOn: store.configuration.reverseTrackpadHorizontal
             ),
             scrollStepRow(
@@ -298,6 +321,11 @@ final class MouseEnhancerPlugin:
                     "settings.trackpad.scrollStep.description",
                     defaultValue: "触控板每次滚动的最短距离，过小的滚动会被补足到该步长，0 为不调整。"
                 ),
+                keywords: [
+                    scrollTuningKeyword,
+                    "trackpad",
+                    "scroll step"
+                ],
                 value: store.configuration.trackpadScrollStep
             ),
             scrollGainRow(
@@ -307,6 +335,12 @@ final class MouseEnhancerPlugin:
                     "settings.trackpad.scrollGain.description",
                     defaultValue: "触控板滚动距离的增益倍数，1.0× 为不调整。"
                 ),
+                keywords: [
+                    scrollTuningKeyword,
+                    "trackpad",
+                    "scroll speed",
+                    "scroll gain"
+                ],
                 value: store.configuration.trackpadScrollGain
             )
         ]
@@ -317,6 +351,7 @@ final class MouseEnhancerPlugin:
                     title: localization.string("settings.middleClick.title", defaultValue: "模拟鼠标中键"),
                     description: localization.string("settings.middleClick.description", defaultValue: "触控板轻点模拟鼠标中键点击。"),
                     icon: "hand.tap",
+                    keywords: [],
                     isOn: store.configuration.middleClickEnabled
                 )
             )
@@ -355,6 +390,15 @@ final class MouseEnhancerPlugin:
                             title: localization.string("settings.mouse.vertical.title", defaultValue: "垂直反转"),
                             description: localization.string("settings.mouse.vertical.description", defaultValue: "反转鼠标上下滚动方向。"),
                             icon: "arrow.up.and.down",
+                            keywords: [
+                                verticalKeyword,
+                                "mouse",
+                                "vertical",
+                                "reverse scrolling",
+                                "natural scrolling",
+                                "scroll direction",
+                                "wheel"
+                            ],
                             isOn: store.configuration.reverseMouseVertical
                         ),
                         toggleRow(
@@ -362,6 +406,15 @@ final class MouseEnhancerPlugin:
                             title: localization.string("settings.mouse.horizontal.title", defaultValue: "水平反转"),
                             description: localization.string("settings.mouse.horizontal.description", defaultValue: "反转鼠标左右滚动方向。"),
                             icon: "arrow.left.and.right",
+                            keywords: [
+                                horizontalKeyword,
+                                "mouse",
+                                "horizontal",
+                                "reverse scrolling",
+                                "natural scrolling",
+                                "scroll direction",
+                                "wheel"
+                            ],
                             isOn: store.configuration.reverseMouseHorizontal
                         ),
                         scrollStepRow(
@@ -371,6 +424,12 @@ final class MouseEnhancerPlugin:
                                 "settings.mouse.scrollStep.description",
                                 defaultValue: "鼠标每格滚动的最短距离，过小的滚动会被补足到该步长，0 为不调整。"
                             ),
+                            keywords: [
+                                scrollTuningKeyword,
+                                "mouse",
+                                "scroll step",
+                                "wheel"
+                            ],
                             value: store.configuration.mouseScrollStep
                         ),
                         scrollGainRow(
@@ -380,16 +439,30 @@ final class MouseEnhancerPlugin:
                                 "settings.mouse.scrollGain.description",
                                 defaultValue: "鼠标滚动距离的增益倍数，1.0× 为不调整。"
                             ),
+                            keywords: [
+                                scrollTuningKeyword,
+                                "mouse",
+                                "scroll speed",
+                                "scroll gain",
+                                "wheel"
+                            ],
                             value: store.configuration.mouseScrollGain
                         ),
                         toggleRow(
                             id: SettingsID.mouseSmoothScrolling,
-                            title: localization.string("settings.mouse.smooth.title", defaultValue: "平滑滚动"),
+                            title: smoothScrollingTitle,
                             description: localization.string(
                                 "settings.mouse.smooth.description",
                                 defaultValue: "鼠标滚轮滚动改为平滑过渡，而非逐格跳动。"
                             ),
                             icon: "scroll",
+                            keywords: [
+                                scrollTuningKeyword,
+                                "mouse",
+                                "smooth scrolling",
+                                "glide",
+                                "wheel"
+                            ],
                             isOn: store.configuration.smoothScrollingEnabled
                         ),
                         scrollDurationRow(
@@ -399,6 +472,14 @@ final class MouseEnhancerPlugin:
                                 "settings.mouse.smoothDuration.description",
                                 defaultValue: "平滑滚动时每次滚动完成过渡所需的时间。"
                             ),
+                            keywords: [
+                                smoothScrollingTitle,
+                                scrollTuningKeyword,
+                                "mouse",
+                                "smooth scrolling",
+                                "scroll duration",
+                                "glide"
+                            ],
                             value: store.configuration.mouseScrollDuration
                         )
                     ]
@@ -507,6 +588,7 @@ final class MouseEnhancerPlugin:
         title: String,
         description: String,
         icon: String,
+        keywords: [String],
         isOn: Bool
     ) -> PluginSettingsRow {
         PluginSettingsRow(
@@ -514,6 +596,7 @@ final class MouseEnhancerPlugin:
             title: title,
             description: description,
             systemImage: icon,
+            keywords: keywords,
             control: .toggle(isOn: isOn)
         )
     }
@@ -522,6 +605,7 @@ final class MouseEnhancerPlugin:
         id: String,
         title: String,
         description: String,
+        keywords: [String],
         value: Double
     ) -> PluginSettingsRow {
         PluginSettingsRow(
@@ -529,6 +613,7 @@ final class MouseEnhancerPlugin:
             title: title,
             description: description,
             systemImage: "ruler",
+            keywords: keywords,
             control: .slider(
                 value: value,
                 range: MouseEnhancerConfiguration.scrollStepRange,
@@ -542,6 +627,7 @@ final class MouseEnhancerPlugin:
         id: String,
         title: String,
         description: String,
+        keywords: [String],
         value: Double
     ) -> PluginSettingsRow {
         PluginSettingsRow(
@@ -549,6 +635,7 @@ final class MouseEnhancerPlugin:
             title: title,
             description: description,
             systemImage: "speedometer",
+            keywords: keywords,
             control: .slider(
                 value: value,
                 range: MouseEnhancerConfiguration.scrollGainRange,
@@ -562,6 +649,7 @@ final class MouseEnhancerPlugin:
         id: String,
         title: String,
         description: String,
+        keywords: [String],
         value: Double
     ) -> PluginSettingsRow {
         PluginSettingsRow(
@@ -569,6 +657,7 @@ final class MouseEnhancerPlugin:
             title: title,
             description: description,
             systemImage: "timer",
+            keywords: keywords,
             isEnabled: store.configuration.smoothScrollingEnabled,
             isVisible: store.configuration.smoothScrollingEnabled,
             control: .slider(

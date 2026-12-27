@@ -28,7 +28,7 @@ private struct MenuBarHiddenPluginProvider: PluginProvider {
 }
 
 @MainActor
-final class MenuBarHiddenPlugin: MacToolsPlugin, PluginActionProviding, MenuBarHostStatusItemRecovering {
+final class MenuBarHiddenPlugin: MacToolsPlugin, PluginActionProviding, PluginSettingsSearchProviding, MenuBarHostStatusItemRecovering {
     var panelItems: [PluginPanelItem] {
         return [
             .row(id: "control", initialPlacement: .featurePanel,
@@ -308,15 +308,94 @@ final class MenuBarHiddenPlugin: MacToolsPlugin, PluginActionProviding, MenuBarH
         ]
     }
 
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        let localization = controller.localization
+        let behaviorTitle = localization.string("settings.behavior.title", defaultValue: "行为")
+        let layoutTitle = localization.string("settings.layout.title", defaultValue: "菜单栏布局")
+        let layoutDescription = localization.string(
+            "settings.layout.emptyDropTarget",
+            defaultValue: "拖入菜单栏图标到此区域"
+        )
+        let visibleSectionTitle = MenuBarHiddenSection.visible.title(localization: localization)
+        let hiddenSectionTitle = MenuBarHiddenSection.hidden.title(localization: localization)
+        let alwaysHiddenSectionTitle = MenuBarHiddenSection.alwaysHidden.title(localization: localization)
+        let alwaysHiddenToggleTitle = localization.string("settings.alwaysHidden.title", defaultValue: "永久隐藏")
+
+        var entries = [
+            PluginSettingsSearchEntry(
+                id: MenuBarHiddenSettingsSearchEntryID.hideIcons,
+                title: localization.string("settings.hideIcons.title", defaultValue: "隐藏菜单栏图标"),
+                description: localization.string(
+                    "settings.hideIcons.description",
+                    defaultValue: "开启后状态栏图标右侧的扩展条会隐藏其左侧的所有图标"
+                ),
+                keywords: [behaviorTitle, hiddenSectionTitle],
+                systemImage: "menubar.arrow.up.rectangle"
+            ),
+            PluginSettingsSearchEntry(
+                id: MenuBarHiddenSettingsSearchEntryID.showInPanel,
+                title: localization.string("settings.showInPanel.title", defaultValue: "面板中显示隐藏图标"),
+                description: localization.string(
+                    "settings.showInPanel.description",
+                    defaultValue: "开启后左键菜单面板显示隐藏图标卡片"
+                ),
+                keywords: [
+                    behaviorTitle,
+                    localization.string("popup.title", defaultValue: "隐藏图标"),
+                ],
+                systemImage: "menubar.dock.rectangle"
+            ),
+            PluginSettingsSearchEntry(
+                id: MenuBarHiddenSettingsSearchEntryID.alwaysHidden,
+                title: alwaysHiddenToggleTitle,
+                description: localization.string(
+                    "settings.alwaysHidden.description",
+                    defaultValue: "开启后可将图标放入永久隐藏栏，隐藏开关关闭时也不会显示"
+                ),
+                keywords: [behaviorTitle, alwaysHiddenSectionTitle],
+                systemImage: "eye.slash"
+            ),
+            PluginSettingsSearchEntry(
+                id: MenuBarHiddenSection.visible.settingsSearchEntryID,
+                title: "\(layoutTitle) · \(visibleSectionTitle)",
+                description: layoutDescription,
+                keywords: [layoutTitle, visibleSectionTitle],
+                systemImage: "rectangle.split.2x1"
+            ),
+            PluginSettingsSearchEntry(
+                id: MenuBarHiddenSection.hidden.settingsSearchEntryID,
+                title: "\(layoutTitle) · \(hiddenSectionTitle)",
+                description: layoutDescription,
+                keywords: [layoutTitle, hiddenSectionTitle],
+                systemImage: "rectangle.split.2x1"
+            ),
+        ]
+
+        if controller.isAlwaysHiddenEnabled {
+            entries.append(
+                PluginSettingsSearchEntry(
+                    id: MenuBarHiddenSection.alwaysHidden.settingsSearchEntryID,
+                    title: "\(layoutTitle) · \(alwaysHiddenSectionTitle)",
+                    description: layoutDescription,
+                    keywords: [layoutTitle, alwaysHiddenSectionTitle, alwaysHiddenToggleTitle],
+                    systemImage: "rectangle.split.2x1"
+                )
+            )
+        }
+
+        return entries
+    }
+
     var settingsPage: PluginSettingsPage? {
-        .form(description: metadata.defaultDescription, sections: [
+        let pluginID = metadata.id
+        return .form(description: metadata.defaultDescription, sections: [
             PluginSettingsSection(
                 id: "behavior",
                 title: controller.localization.string("settings.behavior.title", defaultValue: "行为"),
                 systemImage: "switch.2",
                 presentation: .edgeToEdge
             ) { [controller] _ in
-                MenuBarHiddenSettingsView(controller: controller, section: .behavior)
+                MenuBarHiddenSettingsView(controller: controller, pluginID: pluginID, section: .behavior)
             },
             PluginSettingsSection(
                 id: "layout",
@@ -324,7 +403,7 @@ final class MenuBarHiddenPlugin: MacToolsPlugin, PluginActionProviding, MenuBarH
                 systemImage: "rectangle.split.2x1",
                 presentation: .edgeToEdge
             ) { [controller] _ in
-                MenuBarHiddenSettingsView(controller: controller, section: .layout)
+                MenuBarHiddenSettingsView(controller: controller, pluginID: pluginID, section: .layout)
             }
         ])
         .onVisibilityChange { [controller] isVisible in

@@ -13,16 +13,20 @@ struct ZshSyntaxHighlightingEditor: NSViewRepresentable {
     var onChange: (() -> Void)? = nil
     /// Increment to trigger a one-shot scroll to the bottom of the document.
     var scrollToBottomID: Int = 0
+    var searchFocusController: ZshConfigSettingsSearchFocusController? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        if let textView = nsView.documentView as? ZshEditorTextView {
+            textView.onMoveToWindow = nil
+        }
         coordinator.cancelPendingHighlighting()
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSTextView.scrollableTextView()
-        guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
+        let scrollView = ZshEditorTextView.scrollableTextView()
+        guard let textView = scrollView.documentView as? ZshEditorTextView else { return scrollView }
 
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -46,14 +50,21 @@ struct ZshSyntaxHighlightingEditor: NSViewRepresentable {
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
         textView.typingAttributes = Self.baseAttributes
 
         if !text.isEmpty {
             textView.string = text
             Self.applyHighlighting(to: textView)
         }
+        textView.onMoveToWindow = { [weak coordinator = context.coordinator, weak textView] in
+            guard let coordinator, let textView else { return }
+            coordinator.presentPendingFindBarIfPossible(for: textView)
+        }
         // Store the initial content so `updateNSView` can detect external resets.
         context.coordinator.lastTextFedToBinding = text
+        context.coordinator.presentPendingFindBarIfPossible(for: textView)
         return scrollView
     }
 
@@ -79,6 +90,18 @@ struct ZshSyntaxHighlightingEditor: NSViewRepresentable {
         if scrollToBottomID != context.coordinator.lastScrollToBottomID {
             context.coordinator.lastScrollToBottomID = scrollToBottomID
             textView.scrollToEndOfDocument(nil)
+        }
+        context.coordinator.presentPendingFindBarIfPossible(for: textView)
+    }
+
+    @MainActor
+    final class ZshEditorTextView: NSTextView {
+        var onMoveToWindow: (() -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            onMoveToWindow?()
         }
     }
 
@@ -194,6 +217,26 @@ struct ZshSyntaxHighlightingEditor: NSViewRepresentable {
         func cancelPendingHighlighting() {
             pendingHighlightingWork?.cancel()
             pendingHighlightingWork = nil
+        }
+
+        func presentPendingFindBarIfPossible(for textView: NSTextView) {
+            guard let controller = parent.searchFocusController,
+                  textView.window != nil,
+                  controller.hasPendingFindBarPresentation else {
+                return
+            }
+            DispatchQueue.main.async { [weak textView, weak controller] in
+                guard let textView,
+                      let controller,
+                      let window = textView.window,
+                      controller.consumePendingFindBarPresentation() else {
+                    return
+                }
+                window.makeFirstResponder(textView)
+                let menuItem = NSMenuItem()
+                menuItem.tag = Int(NSFindPanelAction.showFindPanel.rawValue)
+                textView.performFindPanelAction(menuItem)
+            }
         }
 
         private func scheduleHighlighting(for textView: NSTextView) {

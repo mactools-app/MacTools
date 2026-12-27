@@ -22,13 +22,21 @@ struct R2SettingsView: View {
                 defaultValue: "配置指引"
             ), icon: "questionmark.circle.fill")
             configurationGuide
+                .pluginSettingsSearchAnchor(
+                    pluginID: plugin.metadata.id,
+                    entryID: R2SettingsSearchEntryID.guide
+                )
 
             sectionHeader(localization.string(
                 "settings.credentials.section",
                 defaultValue: "R2 凭据"
             ), icon: "key.fill")
             VStack(spacing: 0) {
-                fieldRow("Account ID", text: $store.accountID, prompt: "Cloudflare Account ID")
+                fieldRow(
+                    "Account ID",
+                    text: $store.accountID,
+                    prompt: "Cloudflare Account ID"
+                )
                 PluginSettingsListDivider()
                 fieldRow(
                     "Bucket",
@@ -44,6 +52,10 @@ struct R2SettingsView: View {
                 secureFieldRow
             }
             .pluginSettingsCardBackground(.standard)
+            .pluginSettingsSearchAnchor(
+                pluginID: plugin.metadata.id,
+                entryID: R2SettingsSearchEntryID.credentials
+            )
 
             sectionHeader(localization.string(
                 "settings.options.section",
@@ -91,6 +103,10 @@ struct R2SettingsView: View {
                 }
             }
             .pluginSettingsCardBackground(.standard)
+            .pluginSettingsSearchAnchor(
+                pluginID: plugin.metadata.id,
+                entryID: R2SettingsSearchEntryID.uploadOptions
+            )
 
             if let message = store.errorMessage {
                 Text(message).font(PluginSettingsTheme.Typography.rowDescription).foregroundStyle(.red)
@@ -260,7 +276,11 @@ struct R2SettingsView: View {
         .pluginSettingsListRowPadding(interactive: true)
     }
 
-    private func fieldRow(_ title: String, text: Binding<String>, prompt: String) -> some View {
+    private func fieldRow(
+        _ title: String,
+        text: Binding<String>,
+        prompt: String
+    ) -> some View {
         HStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
             Text(title).font(PluginSettingsTheme.Typography.rowTitle)
             Spacer()

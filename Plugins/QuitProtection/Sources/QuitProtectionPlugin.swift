@@ -17,6 +17,16 @@ private struct QuitProtectionProvider: PluginProvider {
     func makePlugins() -> [any MacToolsPlugin] { [QuitProtectionPlugin(context: context)] }
 }
 
+enum QuitProtectionSettingsSearchEntryID {
+    static let protectionEnabled = "master.enabled"
+    static let confirmationMode = "quit.mode"
+    static let confirmationDuration = "quit.duration"
+    static let voiceOverDuration = "quit.voiceOverDuration"
+    static let showsFeedback = "feedback.enabled"
+    static let appScope = "quit.scope"
+    static let appList = "quit.add"
+}
+
 @MainActor
 final class QuitProtectionPlugin: MacToolsPlugin, PluginApplicationActivityStateHandling, AccessibilityPermissionRefreshing,
     PluginPhysicalInputCompatibilityConsuming {
@@ -40,6 +50,7 @@ final class QuitProtectionPlugin: MacToolsPlugin, PluginApplicationActivityState
     private static let inputMonitoring = "input-monitoring"
     private let storage: any PluginStorage
     private let localization: PluginLocalization
+    private let isVoiceOverEnabled: () -> Bool
     private let session = QuitProtectionSession()
     private let feedback = QuitProtectionFeedback()
     private var settings: Settings
@@ -56,9 +67,13 @@ final class QuitProtectionPlugin: MacToolsPlugin, PluginApplicationActivityState
     var requestPermissionGuidance: ((String) -> Void)?
     var shortcutBindingResolver: ((String) -> ShortcutBinding?)?
 
-    init(context: PluginRuntimeContext) {
+    init(
+        context: PluginRuntimeContext,
+        isVoiceOverEnabled: @escaping () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
+    ) {
         storage = context.storage
         localization = PluginLocalization(bundle: context.resourceBundle)
+        self.isVoiceOverEnabled = isVoiceOverEnabled
         settings = storage.data(forKey: Self.storageKey)
             .flatMap { try? JSONDecoder().decode(Settings.self, from: $0) } ?? Settings()
         if let interval = settings.quit.voiceOverDoublePressInterval {
@@ -196,7 +211,7 @@ final class QuitProtectionPlugin: MacToolsPlugin, PluginApplicationActivityState
             let canRun = wantsProtection && QuitProtectionSession.hasRequiredPermissions
             session.update(
                 quit: settings.quit, enabled: canRun, showsFeedback: settings.showsFeedback,
-                voiceOverEnabled: NSWorkspace.shared.isVoiceOverEnabled
+                voiceOverEnabled: isVoiceOverEnabled()
             )
         }
         observePermissionChanges(wantsProtection)
@@ -221,11 +236,33 @@ final class QuitProtectionPlugin: MacToolsPlugin, PluginApplicationActivityState
         }
     }
 
+    private var confirmationModeID: String {
+        switch settings.quit.confirmation {
+        case .hold, .extraModifier: "hold"
+        case .doublePress: "double"
+        }
+    }
+
+    private var usesVoiceOverTiming: Bool {
+        confirmationModeID == "double" && settings.showsFeedback && isVoiceOverEnabled()
+    }
+
+    private var showsAppList: Bool {
+        settings.quit.scope != .all
+    }
+
     var settingsPage: PluginSettingsPage? {
         .form(sections: [
-            PluginSettingsSection(id: "master", rows: [
-                PluginSettingsRow(id: "master.enabled", title: text("Enable Protection"),
+            PluginSettingsSection(id: "master", systemImage: "shield.lefthalf.filled", rows: [
+                PluginSettingsRow(id: QuitProtectionSettingsSearchEntryID.protectionEnabled,
+                                  title: text("Enable Protection"),
                                   description: protectionStatus,
+                                  keywords: [
+                                      text("Quit Protection"),
+                                      text("Quit App (⌘Q)"),
+                                      text("Prevent accidental quits with a confirmation shortcut."),
+                                      "⌘Q"
+                                  ],
                                   control: .toggle(isOn: settings.protectionEnabled))
             ]),
             confirmationSection,
@@ -246,12 +283,17 @@ final class QuitProtectionPlugin: MacToolsPlugin, PluginApplicationActivityState
             PluginSettingsOption(id: "allExcept", title: text("All Apps Except"))
         ]
         var rows = [
-            PluginSettingsRow(id: "quit.scope", title: text("App Scope"),
+            PluginSettingsRow(id: QuitProtectionSettingsSearchEntryID.appScope, title: text("App Scope"),
                               description: PortableAppScope.canTransfer(rule) ? nil
                                   : text("App scope stays on this Mac until both lists have valid identifiers and at most 512 apps."),
+                              keywords: [
+                                  text("Quit Protection"),
+                                  text("Protected Apps"),
+                                  text("Excluded Apps")
+                              ],
                               control: .picker(selectionID: rule.scope.rawValue, options: scopeOptions, style: .menu))
         ]
-        if rule.scope != .all {
+        if showsAppList {
             let list = rule.scope == .selected ? rule.selectedApps : rule.excludedApps
             let description: String? = if appPickerRejectedSelection {
                 text("Apps couldn’t be added. Use valid app identifiers and keep each list to 512 apps.")
@@ -261,8 +303,17 @@ final class QuitProtectionPlugin: MacToolsPlugin, PluginApplicationActivityState
                 nil
             }
             rows.append(PluginSettingsRow(
-                id: "quit.add", title: text(rule.scope == .selected ? "Protected Apps" : "Excluded Apps"),
-                description: description, control: .action(title: text("Add Apps…"), role: .normal)
+                id: QuitProtectionSettingsSearchEntryID.appList,
+                title: text(rule.scope == .selected ? "Protected Apps" : "Excluded Apps"),
+                description: description,
+                keywords: [
+                    text("Quit Protection"),
+                    text("App Scope"),
+                    text(rule.scope == .selected ? "Selected Apps" : "All Apps Except"),
+                    text("Add Apps…"),
+                    text("Remove")
+                ],
+                control: .action(title: text("Add Apps…"), role: .normal)
             ))
             for identifier in list.sorted() {
                 let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier)
@@ -272,7 +323,8 @@ final class QuitProtectionPlugin: MacToolsPlugin, PluginApplicationActivityState
             }
         }
         return PluginSettingsSection(
-            id: "scope", footer: text("App switchers and forwarded shortcuts keep their normal behavior."), rows: rows
+            id: "scope", systemImage: "app.badge.checkmark",
+            footer: text("App switchers and forwarded shortcuts keep their normal behavior."), rows: rows
         )
     }
 
@@ -281,56 +333,90 @@ final class QuitProtectionPlugin: MacToolsPlugin, PluginApplicationActivityState
             PluginSettingsOption(id: "hold", title: text("Hold to Confirm")),
             PluginSettingsOption(id: "double", title: text("Double Press"))
         ]
-        let modeID: String
+        let modeID = confirmationModeID
         let duration: Duration
         switch settings.quit.confirmation {
-        case let .hold(value): modeID = "hold"; duration = value
-        case let .doublePress(value): modeID = "double"; duration = value
-        case .extraModifier: modeID = "hold"; duration = .milliseconds(800)
+        case let .hold(value): duration = value
+        case let .doublePress(value): duration = value
+        case .extraModifier: duration = .milliseconds(800)
         }
         var rows = [
-            PluginSettingsRow(id: "quit.mode", title: text("Confirm With"),
+            PluginSettingsRow(id: QuitProtectionSettingsSearchEntryID.confirmationMode, title: text("Confirm With"),
+                              keywords: [
+                                  text("Hold ⌘Q to quit"),
+                                  text("Press ⌘Q again to quit"),
+                                  "⌘Q"
+                              ],
                               control: .picker(selectionID: modeID, options: modes, style: .menu))
         ]
-        let voiceOverTiming = modeID == "double" && settings.showsFeedback && NSWorkspace.shared.isVoiceOverEnabled
+        let voiceOverTiming = usesVoiceOverTiming
         let timingTitle = if voiceOverTiming {
             "VoiceOver Time Between Presses"
         } else {
             modeID == "hold" ? "Hold Duration" : "Time Between Presses"
         }
+        let timingKeywords = if voiceOverTiming {
+            [
+                text("Double Press"),
+                text("Time Between Presses"),
+                text("Press ⌘Q again to quit"),
+                text("Show Confirmation Feedback"),
+                "VoiceOver",
+                "⌘Q"
+            ]
+        } else {
+            [
+                text("Confirm With"),
+                text(modeID == "hold" ? "Hold to Confirm" : "Double Press"),
+                text(modeID == "hold" ? "Hold ⌘Q to quit" : "Press ⌘Q again to quit"),
+                "⌘Q"
+            ]
+        }
         rows.append(PluginSettingsRow(
-            id: voiceOverTiming ? "quit.voiceOverDuration" : "quit.duration", title: text(timingTitle),
+            id: voiceOverTiming
+                ? QuitProtectionSettingsSearchEntryID.voiceOverDuration
+                : QuitProtectionSettingsSearchEntryID.confirmationDuration,
+            title: text(timingTitle),
+            keywords: timingKeywords,
             control: .slider(value: (voiceOverTiming ? settings.quit.voiceOverInterval : duration) / .seconds(1),
                              range: voiceOverTiming ? QuitProtectionRule.voiceOverTimingRange : QuitProtectionRule.standardTimingRange,
                              step: 0.1,
                              valueFormat: PluginSettingsSliderValueFormat(suffix: " s", fractionDigits: 1))
         ))
-        rows.append(PluginSettingsRow(id: "feedback.enabled", title: text("Show Confirmation Feedback"),
+        rows.append(PluginSettingsRow(id: QuitProtectionSettingsSearchEntryID.showsFeedback,
+                                      title: text("Show Confirmation Feedback"),
+                                      keywords: [
+                                          text("Hold ⌘Q to quit"),
+                                          text("Press ⌘Q again to quit"),
+                                          text("Release Q to quit"),
+                                          "HUD",
+                                          "⌘Q"
+                                      ],
                                       control: .toggle(isOn: settings.showsFeedback)))
-        return PluginSettingsSection(id: "quit", title: text("Quit App (⌘Q)"), rows: rows)
+        return PluginSettingsSection(id: "quit", title: text("Quit App (⌘Q)"), systemImage: "command", rows: rows)
     }
 
     func handleSettingsAction(_ action: PluginSettingsAction) {
         var next = settings
         switch action {
-        case let .setBoolean("master.enabled", enabled): next.protectionEnabled = enabled
-        case let .setBoolean("feedback.enabled", enabled): next.showsFeedback = enabled
+        case let .setBoolean(QuitProtectionSettingsSearchEntryID.protectionEnabled, enabled): next.protectionEnabled = enabled
+        case let .setBoolean(QuitProtectionSettingsSearchEntryID.showsFeedback, enabled): next.showsFeedback = enabled
         default:
             var rule = next.quit
             switch action {
-            case let .setSelection("quit.scope", selection):
+            case let .setSelection(QuitProtectionSettingsSearchEntryID.appScope, selection):
                 guard let scope = QuitProtectionRule.AppScope(rawValue: selection) else { return }
                 rule.scope = scope
-            case let .setSelection("quit.mode", selection):
+            case let .setSelection(QuitProtectionSettingsSearchEntryID.confirmationMode, selection):
                 switch selection {
                 case "hold": rule.confirmation = .hold(.milliseconds(800))
                 case "double": rule.confirmation = .doublePress(.milliseconds(600))
                 default: return
                 }
-            case let .setNumber("quit.voiceOverDuration", seconds, .committed):
+            case let .setNumber(QuitProtectionSettingsSearchEntryID.voiceOverDuration, seconds, .committed):
                 guard case .doublePress = rule.confirmation, QuitProtectionRule.voiceOverTimingRange.contains(seconds) else { return }
                 rule.voiceOverDoublePressInterval = .milliseconds(Int((seconds * 1_000).rounded()))
-            case let .setNumber("quit.duration", seconds, .committed):
+            case let .setNumber(QuitProtectionSettingsSearchEntryID.confirmationDuration, seconds, .committed):
                 guard QuitProtectionRule.standardTimingRange.contains(seconds) else { return }
                 let duration = Duration.milliseconds(Int((seconds * 1_000).rounded()))
                 switch rule.confirmation {
@@ -338,7 +424,7 @@ final class QuitProtectionPlugin: MacToolsPlugin, PluginApplicationActivityState
                 case .doublePress: rule.confirmation = .doublePress(duration)
                 case .extraModifier: return
                 }
-            case .invoke("quit.add"): chooseApps(); return
+            case .invoke(QuitProtectionSettingsSearchEntryID.appList): chooseApps(); return
             case let .invoke(id) where id.hasPrefix("quit.remove."):
                 let identifier = String(id.dropFirst("quit.remove.".count))
                 if rule.scope == .selected {

@@ -110,6 +110,61 @@ final class MenuBarHiddenPluginTests: XCTestCase {
         XCTAssertFalse(plugin.rowState.isOn)
     }
 
+    func testSettingsSearchEntriesExposeVisibleBehaviorAndLayoutControls() {
+        let plugin = makePlugin()
+        let entries = plugin.settingsSearchEntries
+
+        XCTAssertEqual(entries.map(\.id), [
+            MenuBarHiddenSettingsSearchEntryID.hideIcons,
+            MenuBarHiddenSettingsSearchEntryID.showInPanel,
+            MenuBarHiddenSettingsSearchEntryID.alwaysHidden,
+            MenuBarHiddenSection.visible.settingsSearchEntryID,
+            MenuBarHiddenSection.hidden.settingsSearchEntryID,
+        ])
+        XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
+        XCTAssertTrue(entries.allSatisfy {
+            !$0.title.isEmpty && !$0.description.isEmpty && !$0.keywords.isEmpty && !$0.systemImage.isEmpty
+        })
+    }
+
+    func testSettingsSearchEntriesGateAlwaysHiddenLayoutStripOnExactVisibility() throws {
+        let storage = MenuBarHiddenTestStorage()
+        storage.set(true, forKey: "is-always-hidden-enabled")
+        let plugin = makePlugin(storage: storage)
+
+        XCTAssertEqual(plugin.settingsSearchEntries.map(\.id), [
+            MenuBarHiddenSettingsSearchEntryID.hideIcons,
+            MenuBarHiddenSettingsSearchEntryID.showInPanel,
+            MenuBarHiddenSettingsSearchEntryID.alwaysHidden,
+            MenuBarHiddenSection.visible.settingsSearchEntryID,
+            MenuBarHiddenSection.hidden.settingsSearchEntryID,
+            MenuBarHiddenSection.alwaysHidden.settingsSearchEntryID,
+        ])
+
+        var stateChangeCount = 0
+        plugin.onStateChange = { stateChangeCount += 1 }
+
+        let disabledStore = MenuBarHiddenStore(storage: MenuBarHiddenMemoryStorage())
+        disabledStore.isAlwaysHiddenEnabled = false
+        let disabledBackup = try XCTUnwrap(disabledStore.portableBackup())
+        XCTAssertTrue(plugin.restorePortablePreferencesReportingResult(from: disabledBackup))
+        XCTAssertGreaterThanOrEqual(stateChangeCount, 1)
+        XCTAssertFalse(
+            plugin.settingsSearchEntries.contains {
+                $0.id == MenuBarHiddenSection.alwaysHidden.settingsSearchEntryID
+            }
+        )
+
+        disabledStore.isAlwaysHiddenEnabled = true
+        let enabledBackup = try XCTUnwrap(disabledStore.portableBackup())
+        XCTAssertTrue(plugin.restorePortablePreferencesReportingResult(from: enabledBackup))
+        XCTAssertTrue(
+            plugin.settingsSearchEntries.contains {
+                $0.id == MenuBarHiddenSection.alwaysHidden.settingsSearchEntryID
+            }
+        )
+    }
+
     private func makePlugin(storage providedStorage: MenuBarHiddenTestStorage? = nil) -> MenuBarHiddenPlugin {
         let storage = providedStorage ?? MenuBarHiddenTestStorage()
         return MenuBarHiddenPlugin(

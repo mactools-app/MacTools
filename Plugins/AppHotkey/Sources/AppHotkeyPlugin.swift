@@ -64,11 +64,24 @@ private struct AppHotkeyPluginProvider: PluginProvider {
     }
 }
 
+enum AppHotkeySettingsSearchEntryID {
+    static let bindings = "bindings"
+
+    static func entry(_ id: UUID) -> String {
+        "entry.\(id.uuidString.lowercased())"
+    }
+}
+
 // MARK: - Plugin
 
 @MainActor
 final class AppHotkeyPlugin:
-    MacToolsPlugin, PluginActionProviding, PluginLegacyActionShortcutProviding {
+    MacToolsPlugin,
+    PluginSettingsSearchProviding,
+    PluginSettingsSearchFocusing,
+    PluginSettingsSearchFocusMetadataProviding,
+    PluginActionProviding,
+    PluginLegacyActionShortcutProviding {
     var panelItems: [PluginPanelItem] {
         let state = rowState
         let descriptor = rowDescriptor
@@ -119,6 +132,7 @@ final class AppHotkeyPlugin:
     private let storage: PluginStorage
     private let localization: PluginLocalization
     private let applicationLauncher: any AppHotkeyApplicationLaunching
+    let settingsSearchFocusController = AppHotkeySettingsSearchFocusController()
     private var isEnabled: Bool
 
     // MARK: Init
@@ -159,8 +173,10 @@ final class AppHotkeyPlugin:
                 presentation: .edgeToEdge
             ) { [self] _ in
                 AppHotkeyManagerView(
+                    pluginID: self.metadata.id,
                     store: self.store,
                     localization: self.localization,
+                    searchFocusController: self.settingsSearchFocusController,
                     onUpdate: { [weak self] in
                         self?.onStateChange?()
                     }
@@ -185,6 +201,72 @@ final class AppHotkeyPlugin:
                 .controlSize(.small)
             }
         ])
+    }
+
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        let bindingsTitle = localization.string("settings.section.bindings", defaultValue: "应用绑定")
+        let pluginTitle = localization.string("metadata.title", defaultValue: "应用快捷键")
+        let configureInActions = localization.string(
+            "settings.configureInActions",
+            defaultValue: "前往“操作与快捷键”设置"
+        )
+        let launchTitle = localization.string("action.launch.title", defaultValue: "打开应用")
+
+        var entries: [PluginSettingsSearchEntry] = [
+            PluginSettingsSearchEntry(
+                id: AppHotkeySettingsSearchEntryID.bindings,
+                title: bindingsTitle,
+                description: localization.string(
+                    "metadata.description",
+                    defaultValue: "为常用应用绑定全局快捷键"
+                ),
+                keywords: [
+                    pluginTitle,
+                    configureInActions,
+                    localization.string("settings.deleteBinding", defaultValue: "删除此绑定"),
+                    localization.string("settings.add", defaultValue: "添加"),
+                    localization.string("openPanel.title", defaultValue: "选择应用"),
+                    localization.string("settings.empty", defaultValue: "点击「添加」选择应用并绑定快捷键"),
+                    launchTitle,
+                    localization.string("action.launch.app", defaultValue: "应用"),
+                ],
+                systemImage: "keyboard"
+            ),
+        ]
+
+        entries += store.entries.map { entry in
+            PluginSettingsSearchEntry(
+                id: AppHotkeySettingsSearchEntryID.entry(entry.id),
+                title: entry.displayName,
+                description: entry.bundleURL?.path(percentEncoded: false)
+                    ?? localization.string("settings.pathUnavailable", defaultValue: "应用路径不可用"),
+                keywords: [
+                    bindingsTitle,
+                    launchTitle,
+                    configureInActions,
+                ],
+                systemImage: "app.dashed"
+            )
+        }
+
+        return entries
+    }
+
+    var isSettingsSearchAvailable: Bool {
+        !store.entries.isEmpty
+    }
+
+    var settingsSearchFocusTarget: PluginSettingsSearchTarget? {
+        guard isSettingsSearchAvailable else { return nil }
+        return PluginSettingsSearchTarget(
+            pluginID: metadata.id,
+            entryID: AppHotkeySettingsSearchEntryID.bindings
+        )
+    }
+
+    func focusSettingsSearch() {
+        guard isSettingsSearchAvailable else { return }
+        settingsSearchFocusController.requestFocus()
     }
 
     // MARK: - Panel row
@@ -351,6 +433,9 @@ extension AppHotkeyPlugin: PluginPortablePreferencesProviding, PluginPortablePre
     func restorePortablePreferencesReportingResult(from data: Data) -> Bool {
         guard store.restorePortableBackup(data) else { return false }
         isEnabled = store.isEnabled
+        if store.entries.isEmpty {
+            settingsSearchFocusController.clearPendingFocusRequest()
+        }
         onStateChange?()
         return true
     }

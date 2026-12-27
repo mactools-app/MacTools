@@ -284,4 +284,84 @@ final class TrackpadScaleModelTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(model.capturedReading).grams, 30, accuracy: 0.1)
         XCTAssertTrue(try XCTUnwrap(model.capturedReading).wasCalibrated)
     }
+
+    func testSettingsSearchEntriesCoverMeasurementAndCalibrationSections() throws {
+        let context = PluginRuntimeContext(
+            pluginID: TrackpadScalePlugin.pluginID,
+            resourceBundle: Bundle(for: TrackpadScalePlugin.self),
+            storage: ScaleTestStorage()
+        )
+        let plugin = TrackpadScalePlugin(context: context)
+        let provider: any PluginSettingsSearchProviding = plugin
+        let entries = provider.settingsSearchEntries
+
+        XCTAssertEqual(
+            entries.map(\.id),
+            [
+                TrackpadScaleSettingsSearchEntryID.measurement,
+                TrackpadScaleSettingsSearchEntryID.calibration,
+            ]
+        )
+        XCTAssertEqual(entries.map(\.systemImage), ["scalemass", "slider.horizontal.3"])
+        for entry in entries {
+            XCTAssertFalse(entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(entry.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(entry.keywords.isEmpty)
+            XCTAssertTrue(entry.keywords.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        }
+
+        let settingsPage = try XCTUnwrap(plugin.settingsPage)
+        guard case let .form(sections) = settingsPage.body else {
+            return XCTFail("Expected TrackpadScale settings page to use a form body")
+        }
+        XCTAssertEqual(sections.map(\.id), entries.map(\.id))
+    }
+
+    func testCalibrationSearchTargetRevealsCalibrationWithoutCollapsingOnClear() throws {
+        let storage = ScaleTestStorage()
+        let scheduler = ScaleTestScheduler()
+        let service = ScaleTestService()
+        let model = TrackpadScaleModel(storage: storage, schedule: { scheduler.enqueue($0) })
+        model.setService(service)
+        model.start()
+        settle(service, scheduler, pressure: 10, from: 0, samples: 25)
+        settle(service, scheduler, pressure: 20, from: 1.25, samples: 25)
+        XCTAssertGreaterThan(model.measurement.captureProgress, 0)
+        XCTAssertFalse(model.isCalibrationExpanded)
+
+        let view = TrackpadScaleCalibrationView(
+            model: model,
+            localization: PluginLocalization(bundle: Bundle(for: TrackpadScalePlugin.self))
+        )
+
+        view.revealCalibrationIfNeeded(for: nil)
+        view.revealCalibrationIfNeeded(
+            for: PluginSettingsSearchTarget(
+                pluginID: TrackpadScalePlugin.pluginID,
+                entryID: TrackpadScaleSettingsSearchEntryID.measurement
+            )
+        )
+        view.revealCalibrationIfNeeded(
+            for: PluginSettingsSearchTarget(
+                pluginID: "other-plugin",
+                entryID: TrackpadScaleSettingsSearchEntryID.calibration
+            )
+        )
+        XCTAssertFalse(model.isCalibrationExpanded)
+        XCTAssertGreaterThan(model.measurement.captureProgress, 0)
+
+        view.revealCalibrationIfNeeded(
+            for: PluginSettingsSearchTarget(
+                pluginID: TrackpadScalePlugin.pluginID,
+                entryID: TrackpadScaleSettingsSearchEntryID.calibration
+            )
+        )
+        XCTAssertTrue(model.isCalibrationExpanded)
+        XCTAssertEqual(model.measurement.captureProgress, 0)
+
+        view.revealCalibrationIfNeeded(for: nil)
+        XCTAssertTrue(model.isCalibrationExpanded)
+
+        model.stop()
+    }
 }

@@ -598,15 +598,15 @@ public enum ContainerIndicatorParser {
         }
     }
 
+    private static let creationDateCache = ISO8601DateFormatterCache()
+
+    static func creationDate(from string: String) -> Date? {
+        creationDateCache.date(from: string)
+    }
+
     private static func date(_ value: Any?) -> Date? {
         guard let string = value as? String else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: string) {
-            return date
-        }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: string)
+        return creationDate(from: string)
     }
 
     private static func integer(_ value: Any?) -> Int? {
@@ -617,5 +617,32 @@ public enum ContainerIndicatorParser {
     private static func unsigned(_ value: Any?) -> UInt64? {
         guard let number = value as? NSNumber else { return nil }
         return number.uint64Value
+    }
+}
+
+private final class ISO8601DateFormatterCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private let fractionalFormatter: ISO8601DateFormatter
+    private let standardFormatter: ISO8601DateFormatter
+
+    init() {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        self.fractionalFormatter = fractional
+
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        self.standardFormatter = standard
+    }
+
+    func date(from string: String) -> Date? {
+        guard !string.isEmpty else { return nil }
+        let hasDecimalPoint = string.utf8.contains(UInt8(ascii: "."))
+        lock.lock()
+        defer { lock.unlock() }
+        if hasDecimalPoint, let date = fractionalFormatter.date(from: string) {
+            return date
+        }
+        return standardFormatter.date(from: string)
     }
 }

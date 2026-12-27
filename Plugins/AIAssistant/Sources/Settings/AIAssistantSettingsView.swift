@@ -152,6 +152,10 @@ struct AIAssistantServiceSettingsView: View {
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
             }
+            .pluginSettingsSearchAnchor(
+                pluginID: AIAssistantConstants.pluginID,
+                entryID: AIAssistantConstants.SettingsSearchEntryID.serviceBaseURL
+            )
 
             PluginSettingsListDivider()
 
@@ -171,10 +175,18 @@ struct AIAssistantServiceSettingsView: View {
                     serviceMessageIsError = false
                 }
             }
+            .pluginSettingsSearchAnchor(
+                pluginID: AIAssistantConstants.pluginID,
+                entryID: AIAssistantConstants.SettingsSearchEntryID.serviceAPIKey
+            )
 
             PluginSettingsListDivider()
 
             modelRow
+                .pluginSettingsSearchAnchor(
+                    pluginID: AIAssistantConstants.pluginID,
+                    entryID: AIAssistantConstants.SettingsSearchEntryID.serviceModel
+                )
 
             if let modelListError {
                 Text(modelListError)
@@ -199,6 +211,10 @@ struct AIAssistantServiceSettingsView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
             }
+            .pluginSettingsSearchAnchor(
+                pluginID: AIAssistantConstants.pluginID,
+                entryID: AIAssistantConstants.SettingsSearchEntryID.serviceReasoning
+            )
 
             PluginSettingsListDivider()
 
@@ -211,6 +227,10 @@ struct AIAssistantServiceSettingsView: View {
                     .onAppear { serviceCardWidth = proxy.size.width }
                     .onChange(of: proxy.size.width) { serviceCardWidth = proxy.size.width }
             }
+        )
+        .pluginSettingsSearchAnchor(
+            pluginID: AIAssistantConstants.pluginID,
+            entryID: AIAssistantConstants.SettingsSearchEntryID.service
         )
     }
 
@@ -470,6 +490,10 @@ struct AIAssistantPromptSettingsView: View {
                     .padding(.horizontal, PluginSettingsTheme.Spacing.rowHorizontal)
             }
         }
+        .pluginSettingsSearchAnchor(
+            pluginID: AIAssistantConstants.pluginID,
+            entryID: AIAssistantConstants.SettingsSearchEntryID.prompts
+        )
         .alert(
             localization.string("settings.prompt.deleteConfirm.title", defaultValue: "删除处理模板？"),
             isPresented: Binding(
@@ -494,12 +518,13 @@ struct AIAssistantPromptSettingsView: View {
         }
     }
 
+    @ViewBuilder
     private func promptRow(index: Int) -> some View {
         let prompt = editor.promptEditDrafts[editor.prompts[index].id] ?? editor.prompts[index]
         let isEditing = editor.isEditing(prompt.id)
         let isDisabled = !prompt.isEnabled
 
-        return Group {
+        let content = Group {
             if isEditing {
                 editingPromptCard(index: index, prompt: prompt, isDisabled: isDisabled)
             } else {
@@ -507,6 +532,15 @@ struct AIAssistantPromptSettingsView: View {
             }
         }
         .pluginSettingsListRowPadding(interactive: true)
+
+        if let item = shortcutItemProvider(prompt) {
+            content.pluginSettingsSearchAnchor(
+                pluginID: AIAssistantConstants.pluginID,
+                entryID: item.id
+            )
+        } else {
+            content
+        }
     }
 
     // MARK: - Collapsed Card

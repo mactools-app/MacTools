@@ -126,6 +126,122 @@ final class AIAssistantPluginTests: XCTestCase {
         XCTAssertNotNil(plugin.settingsPage)
     }
 
+    func testSettingsSearchEntriesCoverCustomSectionsWithoutDuplicatingDeclarativeRows() throws {
+        let plugin = makePlugin()
+        let entries = plugin.settingsSearchEntries
+
+        XCTAssertEqual(
+            entries.map(\.id),
+            [
+                AIAssistantConstants.SettingsSearchEntryID.service,
+                AIAssistantConstants.SettingsSearchEntryID.serviceBaseURL,
+                AIAssistantConstants.SettingsSearchEntryID.serviceAPIKey,
+                AIAssistantConstants.SettingsSearchEntryID.serviceModel,
+                AIAssistantConstants.SettingsSearchEntryID.serviceReasoning,
+                AIAssistantConstants.SettingsSearchEntryID.prompts,
+            ]
+        )
+        XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
+        for entry in entries {
+            XCTAssertFalse(entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(entry.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(entry.keywords.isEmpty)
+            XCTAssertFalse(entry.systemImage.isEmpty)
+        }
+
+        guard case let .form(sections) = try XCTUnwrap(plugin.settingsPage).body else {
+            return XCTFail("Expected form settings page")
+        }
+        let declarativeRowIDs = sections.flatMap { section -> [String] in
+            guard case let .rows(rows) = section.content else { return [] }
+            for row in rows {
+                XCTAssertFalse(row.keywords.isEmpty, "Declarative row \(row.id) should provide search keywords")
+                XCTAssertNotNil(row.systemImage, "Declarative row \(row.id) should provide a systemImage")
+            }
+            return rows.map(\.id)
+        }
+        XCTAssertEqual(
+            Set(declarativeRowIDs),
+            [
+                "preferences-backup.include-prompt-text",
+                AIAssistantConstants.StorageKey.shortcutUsesClipboard,
+                AIAssistantConstants.StorageKey.allowsSimulatedCopy,
+            ]
+        )
+        XCTAssertTrue(Set(entries.map(\.id)).isDisjoint(with: declarativeRowIDs))
+        XCTAssertFalse(entries.contains { $0.id == AIAssistantConstants.ShortcutGroupID.prompts })
+    }
+
+    func testSettingsSearchEntriesReflectDynamicProviderAndPromptChanges() {
+        let plugin = makePlugin()
+        let customProfile = AIAssistantProviderProfile(
+            id: "custom-provider",
+            name: "Local Gateway",
+            baseURL: "https://gateway.example/v1",
+            model: "qwen-max-latest"
+        )
+        let customPrompt = AIAssistantPrompt(
+            id: "explain-code",
+            name: "Explain Code",
+            template: "Explain {{text}}",
+            systemPrompt: nil,
+            isEnabled: true
+        )
+
+        XCTAssertNil(plugin.saveConfiguration(profiles: [customProfile], prompts: [customPrompt], apiKey: "sk-custom"))
+
+        let entriesByID = Dictionary(uniqueKeysWithValues: plugin.settingsSearchEntries.map { ($0.id, $0) })
+        XCTAssertTrue(entriesByID[AIAssistantConstants.SettingsSearchEntryID.service]?.keywords.contains("Local Gateway") == true)
+        XCTAssertTrue(entriesByID[AIAssistantConstants.SettingsSearchEntryID.serviceModel]?.keywords.contains("qwen-max-latest") == true)
+        XCTAssertTrue(entriesByID[AIAssistantConstants.SettingsSearchEntryID.prompts]?.keywords.contains("Explain Code") == true)
+    }
+
+    func testPluginHostAcceptsAllAdvertisedSettingsSearchTargets() throws {
+        let plugin = makePlugin()
+        let suite = "AIAssistantSettingsSearchTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = PluginHost(
+            plugins: [plugin],
+            shortcutStore: ShortcutStore(userDefaults: defaults),
+            pluginOrderingStore: .init(userDefaults: defaults),
+            preferencesBackupStore: PreferencesBackupStore(userDefaults: defaults),
+            globalShortcutManager: .init(registrar: FakeCarbonHotKeyRegistrar()),
+            loadDynamicPluginsOnInit: false
+        )
+        defer { host.deactivateAllPlugins() }
+
+        let customIDs = plugin.settingsSearchEntries.map(\.id)
+        let hostProvidedIDs = host.pluginSettingsSearchItems
+            .filter { $0.pluginID == plugin.metadata.id }
+            .map(\.entry.id)
+        XCTAssertEqual(hostProvidedIDs, customIDs)
+
+        let shortcutTargetIDs = plugin.shortcutDefinitions.map { "\(plugin.metadata.id).shortcut.\($0.id)" }
+        XCTAssertEqual(
+            shortcutTargetIDs,
+            [
+                "ai-assistant.shortcut.ai-assistant.prompt.translate",
+                "ai-assistant.shortcut.ai-assistant.prompt.summarize",
+                "ai-assistant.shortcut.ai-assistant.prompt.polish",
+            ]
+        )
+
+        let allExpectedTargetIDs = customIDs + [
+            "preferences-backup.include-prompt-text",
+            AIAssistantConstants.StorageKey.shortcutUsesClipboard,
+            AIAssistantConstants.StorageKey.allowsSimulatedCopy,
+        ] + shortcutTargetIDs
+        for entryID in allExpectedTargetIDs {
+            XCTAssertTrue(
+                host.hasPluginSettingsSearchTarget(
+                    PluginSettingsSearchTarget(pluginID: plugin.metadata.id, entryID: entryID)
+                ),
+                "Expected PluginHost to recognize search target \(entryID)"
+            )
+        }
+    }
+
     func testSelectionShortcutUsesHostTargetResolvedAtActionStart() async {
         let capture = RecordingTargetCapture()
         let plugin = makePlugin(strategies: [capture])

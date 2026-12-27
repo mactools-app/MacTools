@@ -346,6 +346,105 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
         XCTAssertEqual(plugin.store.mode, .holdAtLimit)
     }
 
+    func testSettingsSearchIndexesDeclarativeRowsWithoutDuplicates() async throws {
+        let plugin = makePlugin(
+            reader: MockBatteryReader(snapshot: makeSnapshot(level: 60)),
+            writer: MockBatteryWriter(capabilities: .none)
+        )
+        let host = makePluginHostForTests(plugins: [plugin], loadDynamicPluginsOnInit: false)
+        let index = try await MacToolsSearchIndexBuilder.build(pluginHost: host)
+
+        let entryIDs = batterySettingEntryIDs(in: index.items)
+        XCTAssertEqual(entryIDs.count, Set(entryIDs).count)
+        XCTAssertEqual(Set(entryIDs), ["battery-limit-slider", "no-auto-resume", "control-method"])
+        XCTAssertTrue(batterySettingEntryIDs(in: index.results(matching: "limit")).contains("battery-limit-slider"))
+        XCTAssertTrue(batterySettingEntryIDs(in: index.results(matching: "resume")).contains("no-auto-resume"))
+        XCTAssertTrue(batterySettingEntryIDs(in: index.results(matching: "SMC")).contains("control-method"))
+        XCTAssertTrue(batterySettingEntryIDs(in: index.results(matching: "CHTE")).isEmpty)
+        XCTAssertTrue(batterySettingEntryIDs(in: index.results(matching: "BCLM")).isEmpty)
+    }
+
+    func testSettingsSearchConditionalRowsMatchProbedHardwareCapabilities() async throws {
+        let appleSiliconPlugin = makePlugin(
+            reader: MockBatteryReader(snapshot: makeSnapshot(level: 85)),
+            writer: MockBatteryWriter(
+                capabilities: BatterySMCCapabilities(
+                    hasCHTE: false,
+                    hasCH0BC: true,
+                    hasBCLM: false,
+                    hasCH0I: true
+                )
+            )
+        )
+        defer { appleSiliconPlugin.deactivate(reason: .hostShutdown) }
+        appleSiliconPlugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+
+        let appleSiliconHost = makePluginHostForTests(
+            plugins: [appleSiliconPlugin],
+            loadDynamicPluginsOnInit: false
+        )
+        let appleSiliconIndex = try await MacToolsSearchIndexBuilder.build(pluginHost: appleSiliconHost)
+        let appleSiliconEntryIDs = batterySettingEntryIDs(in: appleSiliconIndex.items)
+        XCTAssertEqual(appleSiliconEntryIDs.count, Set(appleSiliconEntryIDs).count)
+        XCTAssertEqual(
+            Set(appleSiliconEntryIDs),
+            ["battery-limit-slider", "no-auto-resume", "control-method", "force-discharge"]
+        )
+        XCTAssertTrue(
+            batterySettingEntryIDs(in: appleSiliconIndex.results(matching: "CH0B")).contains("control-method")
+        )
+        XCTAssertTrue(
+            batterySettingEntryIDs(in: appleSiliconIndex.results(matching: "discharge")).contains("force-discharge")
+        )
+
+        let bclmPlugin = makePlugin(
+            reader: MockBatteryReader(snapshot: makeSnapshot(level: 85)),
+            writer: MockBatteryWriter(
+                capabilities: BatterySMCCapabilities(
+                    hasCHTE: false,
+                    hasCH0BC: false,
+                    hasBCLM: true,
+                    hasCH0I: false
+                )
+            )
+        )
+        defer { bclmPlugin.deactivate(reason: .hostShutdown) }
+        bclmPlugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+
+        let bclmHost = makePluginHostForTests(
+            plugins: [bclmPlugin],
+            loadDynamicPluginsOnInit: false
+        )
+        let bclmIndex = try await MacToolsSearchIndexBuilder.build(pluginHost: bclmHost)
+        let bclmEntryIDs = batterySettingEntryIDs(in: bclmIndex.items)
+        XCTAssertEqual(bclmEntryIDs.count, Set(bclmEntryIDs).count)
+        XCTAssertEqual(
+            Set(bclmEntryIDs),
+            ["battery-limit-slider", "no-auto-resume", "control-method", "intel-limit"]
+        )
+        XCTAssertEqual(
+            Set(batterySettingEntryIDs(in: bclmIndex.results(matching: "BCLM"))),
+            ["control-method", "intel-limit"]
+        )
+        XCTAssertTrue(
+            batterySettingEntryIDs(in: bclmIndex.results(matching: "Intel")).contains("intel-limit")
+        )
+    }
+
+    private func batterySettingEntryIDs(in results: [MacToolsSearchResult]) -> [String] {
+        results.compactMap { result in
+            guard result.kind == .setting,
+                  case let .navigate(
+                      destination: .plugins(.configuration("battery-charge-limit")),
+                      target: .plugin(target)
+                  ) = result.action
+            else {
+                return nil
+            }
+            return target.entryID
+        }
+    }
+
     // MARK: Permissions
     private func makePlugin(
         storage: PluginStorage? = nil,

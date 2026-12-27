@@ -61,10 +61,17 @@ private struct WindowSwitcherPluginProvider: PluginProvider {
     }
 }
 
+enum WindowSwitcherSettingsSearchEntryID {
+    static let behavior = "behavior-options"
+    static let order = "order-options"
+    static let shortcutGroup = "window-switcher"
+}
+
 @MainActor
 final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefreshing, DisplayTopologyRefreshing, PluginPhysicalInputClaimReporting,
     PluginShortcutEventHandling, PluginShortcutBindingChangeHandling, PluginFocusedWindowTargetConsuming,
-    PluginActionProviding, PluginActionPermissionProviding, PluginInlineShortcutSettingsContextConsuming {
+    PluginActionProviding, PluginActionPermissionProviding, PluginInlineShortcutSettingsContextConsuming,
+    PluginSettingsSearchProviding {
     private enum SettingsID {
         static let enabled = "enabled"
         static let mode = "mode"
@@ -238,7 +245,7 @@ final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
                 scope: .whilePluginActive,
                 defaultBinding: allWindowsDefaultBinding,
                 isRequired: true,
-                settingsGroupID: "window-switcher",
+                settingsGroupID: WindowSwitcherSettingsSearchEntryID.shortcutGroup,
                 settingsGroupTitle: localization.string("shortcut.group.title", defaultValue: "窗口切换"),
                 settingsGroupDescription: localization.string(
                     "shortcut.group.description",
@@ -253,7 +260,7 @@ final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
                 scope: .whilePluginActive,
                 defaultBinding: store.configuration.usesCompanionDefaults ? WindowSwitcherShortcutBindingStore.currentAppBinding : nil,
                 isRequired: false,
-                settingsGroupID: "window-switcher",
+                settingsGroupID: WindowSwitcherSettingsSearchEntryID.shortcutGroup,
                 settingsControlTitle: localization.string("chooser.current", defaultValue: "当前应用")
             ),
         ]
@@ -344,6 +351,39 @@ final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
         })
     }
 
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        [
+            PluginSettingsSearchEntry(
+                id: WindowSwitcherSettingsSearchEntryID.behavior,
+                title: localization.string("settings.mode.title", defaultValue: "默认行为"),
+                description: settingsModeDescription,
+                keywords: [
+                    localization.string("settings.mode.sectionTitle", defaultValue: "切换模式"),
+                    localization.string("settings.mode.search", defaultValue: "搜索选择"),
+                    localization.string("settings.mode.search.description", defaultValue: "输入搜索，按回车切换。"),
+                    localization.string("settings.mode.directCycle", defaultValue: "连续切换"),
+                    localization.string("settings.mode.directCycle.description", defaultValue: "按住快捷键循环选择，松开后切换窗口。"),
+                    localization.string("settings.mode.legacy", defaultValue: "按键直达"),
+                    localization.string("settings.mode.legacy.description", defaultValue: "按窗口对应的按键立即切换，点击按键标记可修改。"),
+                    localization.string("chooser.modeCycle", defaultValue: "循环切换"),
+                ],
+                systemImage: "keyboard"
+            ),
+            PluginSettingsSearchEntry(
+                id: WindowSwitcherSettingsSearchEntryID.order,
+                title: localization.string("settings.sort.title", defaultValue: "排序"),
+                description: settingsSortDescription,
+                keywords: [
+                    localization.string("settings.sort.recentUse", defaultValue: "最近使用"),
+                    localization.string("settings.sort.recentUse.description", defaultValue: "按窗口最近使用时间排列，便于回到上一个窗口。"),
+                    localization.string("settings.sort.fixed", defaultValue: "按名称排序"),
+                    localization.string("settings.sort.fixed.description", defaultValue: "先按应用名称，再按窗口标题排序。"),
+                ],
+                systemImage: "arrow.up.arrow.down"
+            ),
+        ]
+    }
+
     var settingsPage: PluginSettingsPage? {
         .form(
             description: metadata.defaultDescription,
@@ -360,6 +400,9 @@ final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
                                 ? localization.string("settings.status.enabled.description", defaultValue: "接管切换快捷键，显示并切换应用窗口。")
                                 : localization.string("settings.status.disabled.description", defaultValue: "暂停快捷键监听，系统默认切换保持不变。"),
                             systemImage: "rectangle.2.swap",
+                            keywords: [
+                                localization.string("shortcut.control.title", defaultValue: "切换快捷键"),
+                            ],
                             error: lastErrorMessage,
                             control: .toggle(isOn: store.configuration.isEnabled)
                         )
@@ -374,6 +417,9 @@ final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
                             id: SettingsID.preview, title: localization.string("settings.preview.title", defaultValue: "选中窗口预览"),
                             description: localization.string("settings.preview.description", defaultValue: "仅预览选中窗口。需在系统设置中允许录屏，不启用预览也可搜索和切换。"),
                             systemImage: "rectangle.on.rectangle",
+                            keywords: [
+                                localization.string("preview.zoom", defaultValue: "预览缩放"),
+                            ],
                             control: .toggle(isOn: store.configuration.showsPreview)
                         )
                     ]
@@ -402,11 +448,14 @@ final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
                             title: localization.string("settings.fullscreen.title", defaultValue: "包含全屏空间中的窗口"),
                             description: localization.string("settings.fullscreen.description", defaultValue: "包括全屏 App 所在的独立空间。"),
                             systemImage: "arrow.up.left.and.arrow.down.right",
+                            keywords: [
+                                localization.string("window.fullscreen", defaultValue: "全屏"),
+                            ],
                             control: .toggle(isOn: store.configuration.includesFullscreenSpaceWindows)
                         )
                     ]
                 ),
-                PluginSettingsSection(id: "behavior-options",
+                PluginSettingsSection(id: WindowSwitcherSettingsSearchEntryID.behavior,
                     title: localization.string("settings.mode.title", defaultValue: "默认行为"),
                     systemImage: "keyboard") { [weak self] _ in
                     if let self {
@@ -416,9 +465,13 @@ final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
                             }), sortMode: Binding(get: { self.store.configuration.sortMode }, set: {
                                 self.handleSettingsAction(.setSelection(controlID: SettingsID.sortMode, optionID: $0.rawValue))
                             }))
+                        .pluginSettingsSearchAnchor(
+                            pluginID: self.metadata.id,
+                            entryID: WindowSwitcherSettingsSearchEntryID.behavior
+                        )
                     }
                 },
-                PluginSettingsSection(id: "order-options",
+                PluginSettingsSection(id: WindowSwitcherSettingsSearchEntryID.order,
                     title: localization.string("settings.sort.title", defaultValue: "排序"),
                     systemImage: "arrow.up.arrow.down") { [weak self] _ in
                     if let self {
@@ -428,10 +481,14 @@ final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
                             }), sortMode: Binding(get: { self.store.configuration.sortMode }, set: {
                                 self.handleSettingsAction(.setSelection(controlID: SettingsID.sortMode, optionID: $0.rawValue))
                             }))
+                        .pluginSettingsSearchAnchor(
+                            pluginID: self.metadata.id,
+                            entryID: WindowSwitcherSettingsSearchEntryID.order
+                        )
                     }
                 },
                 PluginSettingsSection(id: "shortcut-hotkeys", title: localization.string("settings.hotkeys", defaultValue: "快捷键"),
-                    systemImage: "command", embeddedShortcutGroupIDs: ["window-switcher"]) { [weak self] context in
+                    systemImage: "command", embeddedShortcutGroupIDs: [WindowSwitcherSettingsSearchEntryID.shortcutGroup]) { [weak self] context in
                     if let self {
                         WindowSwitcherShortcutSettingsView(context: context, localization: localization,
                             onRecordingChange: { [weak self] in self?.setShortcutRecording($0) },
@@ -618,11 +675,11 @@ final class WindowSwitcherPlugin: MacToolsPlugin, AccessibilityPermissionRefresh
     private var settingsModeDescription: String {
         switch store.configuration.mode {
         case .keyWindow:
-            localization.string("settings.mode.legacy.description", defaultValue: "按已分配的按键直接打开窗口。点击搜索框开始搜索。")
+            localization.string("settings.mode.legacy.description", defaultValue: "按窗口对应的按键立即切换，点击按键标记可修改。")
         case .searchSelect:
             localization.string(
                 "settings.mode.search.description",
-                defaultValue: "输入搜索，按快捷键选择下一个窗口，按回车打开。"
+                defaultValue: "输入搜索，按回车切换。"
             )
         case .directCycle:
             localization.string(

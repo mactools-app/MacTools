@@ -122,6 +122,88 @@ final class QuitProtectionPreferencesTests: XCTestCase {
         XCTAssertEqual(storage.data(forKey: "settings"), raw)
     }
 
+    func testDeclarativeSettingsRowsExposeSingleSearchAnchorsAcrossStates() throws {
+        var voiceOverEnabled = false
+        let storage = try TestStorage(StoredSettings())
+        let plugin = makePlugin(storage, isVoiceOverEnabled: { voiceOverEnabled })
+
+        XCTAssertFalse((plugin as AnyObject) is any PluginSettingsSearchProviding)
+
+        var rows = try visibleDeclarativeRows(for: plugin)
+        XCTAssertEqual(
+            rows.map(\.id),
+            [
+                QuitProtectionSettingsSearchEntryID.protectionEnabled,
+                QuitProtectionSettingsSearchEntryID.confirmationMode,
+                QuitProtectionSettingsSearchEntryID.confirmationDuration,
+                QuitProtectionSettingsSearchEntryID.showsFeedback,
+                QuitProtectionSettingsSearchEntryID.appScope,
+                QuitProtectionSettingsSearchEntryID.appList
+            ]
+        )
+        try assertSearchMetadataPopulated(rows)
+
+        plugin.handleSettingsAction(.setSelection(controlID: QuitProtectionSettingsSearchEntryID.appScope, optionID: "all"))
+        rows = try visibleDeclarativeRows(for: plugin)
+        XCTAssertFalse(rows.contains { $0.id == QuitProtectionSettingsSearchEntryID.appList })
+        try assertSearchMetadataPopulated(rows)
+
+        plugin.handleSettingsAction(.setSelection(controlID: QuitProtectionSettingsSearchEntryID.appScope, optionID: "allExcept"))
+        rows = try visibleDeclarativeRows(for: plugin)
+        XCTAssertTrue(rows.contains { $0.id == QuitProtectionSettingsSearchEntryID.appList })
+        try assertSearchMetadataPopulated(rows)
+
+        voiceOverEnabled = true
+        rows = try visibleDeclarativeRows(for: plugin)
+        XCTAssertTrue(rows.contains { $0.id == QuitProtectionSettingsSearchEntryID.confirmationDuration })
+        XCTAssertFalse(rows.contains { $0.id == QuitProtectionSettingsSearchEntryID.voiceOverDuration })
+
+        plugin.handleSettingsAction(.setSelection(controlID: QuitProtectionSettingsSearchEntryID.confirmationMode, optionID: "double"))
+        rows = try visibleDeclarativeRows(for: plugin)
+        XCTAssertFalse(rows.contains { $0.id == QuitProtectionSettingsSearchEntryID.confirmationDuration })
+        XCTAssertTrue(rows.contains { $0.id == QuitProtectionSettingsSearchEntryID.voiceOverDuration })
+        let voiceOverRow = try XCTUnwrap(rows.first { $0.id == QuitProtectionSettingsSearchEntryID.voiceOverDuration })
+        XCTAssertTrue(voiceOverRow.keywords.contains("VoiceOver"))
+
+        plugin.handleSettingsAction(.setBoolean(controlID: QuitProtectionSettingsSearchEntryID.showsFeedback, value: false))
+        rows = try visibleDeclarativeRows(for: plugin)
+        XCTAssertTrue(rows.contains { $0.id == QuitProtectionSettingsSearchEntryID.confirmationDuration })
+        XCTAssertFalse(rows.contains { $0.id == QuitProtectionSettingsSearchEntryID.voiceOverDuration })
+    }
+
+    private func visibleDeclarativeRows(
+        for plugin: QuitProtectionPlugin,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> [PluginSettingsRow] {
+        let page = try XCTUnwrap(plugin.settingsPage, file: file, line: line)
+        guard case let .form(sections) = page.body else {
+            XCTFail("Expected declarative form settings page", file: file, line: line)
+            return []
+        }
+        let visibleSections = sections.filter(\.isVisible)
+        for section in visibleSections {
+            XCTAssertNotNil(section.systemImage, "Section \(section.id) should declare a search icon", file: file, line: line)
+        }
+        let rows = visibleSections.flatMap { section -> [PluginSettingsRow] in
+            guard case let .rows(rows) = section.content else { return [] }
+            return rows.filter(\.isVisible)
+        }
+        XCTAssertEqual(Set(rows.map(\.id)).count, rows.count, "Duplicate declarative row IDs", file: file, line: line)
+        return rows
+    }
+
+    private func assertSearchMetadataPopulated(
+        _ rows: [PluginSettingsRow],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        for row in rows where !row.id.hasPrefix("quit.remove.") {
+            XCTAssertFalse(row.title.isEmpty, "Row \(row.id) title is empty", file: file, line: line)
+            XCTAssertFalse(row.keywords.isEmpty, "Row \(row.id) keywords are empty", file: file, line: line)
+        }
+    }
+
     private func configuredSource() throws -> QuitProtectionPlugin {
         var settings = StoredSettings()
         settings.isEnabled = true
@@ -135,8 +217,14 @@ final class QuitProtectionPreferencesTests: XCTestCase {
         return makePlugin(try TestStorage(settings))
     }
 
-    private func makePlugin(_ storage: TestStorage) -> QuitProtectionPlugin {
-        QuitProtectionPlugin(context: PluginRuntimeContext(pluginID: "quit-protection", storage: storage))
+    private func makePlugin(
+        _ storage: TestStorage,
+        isVoiceOverEnabled: @escaping () -> Bool = { false }
+    ) -> QuitProtectionPlugin {
+        QuitProtectionPlugin(
+            context: PluginRuntimeContext(pluginID: "quit-protection", storage: storage),
+            isVoiceOverEnabled: isVoiceOverEnabled
+        )
     }
 
     private struct StoredSettings: Codable {

@@ -19,9 +19,15 @@ private struct SavedScriptsPluginProvider: PluginProvider {
     }
 }
 
+enum SavedScriptsSettingsSearchEntryID {
+    static let library = "library"
+    static let output = "output"
+    static let safety = "safety"
+}
+
 @MainActor
 final class SavedScriptsPlugin:
-    MacToolsPlugin, PluginActionProviding, PluginActionExecutionRevisionProviding, PluginSettingsPresenting, PluginSettingsSearchFocusing, PluginPortablePreferencesProviding, PluginPersistentPreferencesChangeSignaling, PluginPortablePreferencesRestorationReporting, PluginPortablePreferencesActionReferencesProviding, PluginActionReferenceBackupProviding {
+    MacToolsPlugin, PluginActionProviding, PluginActionExecutionRevisionProviding, PluginSettingsPresenting, PluginSettingsSearchProviding, PluginSettingsSearchFocusing, PluginSettingsSearchFocusMetadataProviding, PluginPortablePreferencesProviding, PluginPersistentPreferencesChangeSignaling, PluginPortablePreferencesRestorationReporting, PluginPortablePreferencesActionReferencesProviding, PluginActionReferenceBackupProviding {
     var panelItems: [PluginPanelItem] {
         var state = rowState
         state.indicator = rowIndicator
@@ -127,7 +133,87 @@ final class SavedScriptsPlugin:
         }
     }
 
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        var entries = [
+            PluginSettingsSearchEntry(
+                id: SavedScriptsSettingsSearchEntryID.library,
+                title: localization.string("settings.library.title", defaultValue: "脚本库"),
+                description: localization.string(
+                    "settings.empty.description",
+                    defaultValue: "添加 AppleScript 或 Shell 脚本，然后直接运行或在 MacTools 的其他操作入口中使用。"
+                ),
+                keywords: [
+                    localization.string("settings.search.placeholder", defaultValue: "搜索脚本"),
+                    localization.string("editor.add.title", defaultValue: "添加脚本"),
+                    kindTitle(.appleScript),
+                    kindTitle(.zsh),
+                    kindTitle(.bash),
+                    kindTitle(.sh),
+                    "AppleScript",
+                    "Shell",
+                    "script",
+                ],
+                systemImage: "books.vertical"
+            ),
+        ]
+
+        if let record = executionStore.mostRecentRecord {
+            entries.append(
+                PluginSettingsSearchEntry(
+                    id: SavedScriptsSettingsSearchEntryID.output,
+                    title: localization.string("settings.output.title", defaultValue: "最近输出"),
+                    description: localization.string("settings.output.show", defaultValue: "查看输出"),
+                    keywords: [
+                        localization.string("settings.output.stdout", defaultValue: "标准输出"),
+                        localization.string("settings.output.stderr", defaultValue: "错误输出"),
+                        record.scriptName,
+                    ],
+                    systemImage: "text.alignleft"
+                )
+            )
+        }
+
+        entries.append(
+            PluginSettingsSearchEntry(
+                id: SavedScriptsSettingsSearchEntryID.safety,
+                title: localization.string("settings.safety.title", defaultValue: "安全与共享"),
+                description: localization.string(
+                    "settings.safety.description",
+                    defaultValue: "脚本以当前用户权限运行。MacTools 不使用 sudo，也不会把脚本文本拼接到 Shell 命令中。输出仅保留到本次退出。备份和 Run Link 需要逐个脚本启用。"
+                ),
+                keywords: [
+                    localization.string(
+                        "editor.confirm.title",
+                        defaultValue: "从其他入口运行前要求确认"
+                    ),
+                    localization.string("editor.runLink.title", defaultValue: "允许 Run Link"),
+                    localization.string(
+                        "editor.backup.title",
+                        defaultValue: "在 MacTools 备份中包含脚本文本"
+                    ),
+                    "Run Link",
+                    "sudo",
+                ],
+                systemImage: "lock.shield"
+            )
+        )
+
+        return entries
+    }
+
+    var isSettingsSearchAvailable: Bool {
+        !store.scripts.isEmpty
+    }
+
+    var settingsSearchFocusTarget: PluginSettingsSearchTarget? {
+        PluginSettingsSearchTarget(
+            pluginID: metadata.id,
+            entryID: SavedScriptsSettingsSearchEntryID.library
+        )
+    }
+
     func focusSettingsSearch() {
+        guard isSettingsSearchAvailable else { return }
         settingsSearchFocusController.requestFocus()
     }
 
@@ -342,19 +428,33 @@ final class SavedScriptsPlugin:
         activeRuns[scriptID]?.task.cancel()
     }
 
+    func selectOutput(for scriptID: UUID) {
+        guard executionStore.record(for: scriptID) != nil else { return }
+        let previousSelected = executionStore.selectedScriptID
+        executionStore.selectedScriptID = scriptID
+        if previousSelected != scriptID {
+            onStateChange?()
+        }
+    }
+
     func saveScript(_ candidate: SavedScript) -> Result<SavedScript, Error> {
-        let previousScripts = scriptsByID
+        let previousScripts = store.scriptsByID
         let result = store.save(candidate)
-        guard case .success = result else { return result }
+        guard case let .success(saved) = result else { return result }
         reconcileActiveRuns(from: previousScripts)
+        if executionStore.updateScriptName(saved.name, for: saved.id) {
+            onStateChange?()
+        }
         return result
     }
 
     func deleteScript(id: UUID) -> Bool {
-        let previousScripts = scriptsByID
+        let previousScripts = store.scriptsByID
         guard store.remove(id: id) else { return false }
         reconcileActiveRuns(from: previousScripts)
-        executionStore.removeRecord(for: id)
+        if executionStore.removeRecord(for: id) {
+            onStateChange?()
+        }
         return true
     }
 
@@ -544,14 +644,33 @@ final class SavedScriptsPlugin:
     }
 
     private func restorePortablePreferencesAndCancelChangedRuns(from data: Data) -> Bool {
-        let previousScripts = scriptsByID
+        let previousScripts = store.scriptsByID
         guard store.restorePortableBackup(data) else { return false }
         reconcileActiveRuns(from: previousScripts)
+        if reconcileExecutionRecordsAfterRestore(from: previousScripts) {
+            onStateChange?()
+        }
         return true
     }
 
-    private var scriptsByID: [UUID: SavedScript] {
-        Dictionary(uniqueKeysWithValues: store.scripts.map { ($0.id, $0) })
+    private func reconcileExecutionRecordsAfterRestore(
+        from previousScripts: [UUID: SavedScript]
+    ) -> Bool {
+        let retainedIDs = Set(store.scriptsByID.compactMap { id, script -> UUID? in
+            guard let previous = previousScripts[id] else { return id }
+            guard previous.kind == script.kind && previous.source == script.source else {
+                return nil
+            }
+            return id
+        })
+        var didChange = executionStore.pruneRecords(keeping: retainedIDs)
+        for id in retainedIDs {
+            if let script = store.scriptsByID[id],
+               executionStore.updateScriptName(script.name, for: id) {
+                didChange = true
+            }
+        }
+        return didChange
     }
 
     private func reconcileActiveRuns(from previousScripts: [UUID: SavedScript]) {

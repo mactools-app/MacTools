@@ -77,6 +77,10 @@ struct WindowShortcutPresetSettingsView: View {
             .controlSize(.small)
             .accessibilityIdentifier("mactools.window-layouts.shortcut-presets.change")
         }
+        .pluginSettingsSearchAnchor(
+            pluginID: plugin.metadata.id,
+            entryID: WindowLayoutsSettingsSearchEntryID.shortcutPresets
+        )
         .sheet(item: $editorRequest) { request in
             WindowShortcutPresetEditorSheet(
                 plugin: plugin,

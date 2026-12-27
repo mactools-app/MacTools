@@ -14,6 +14,10 @@ struct TrackpadScaleView: View {
         PluginObservedContent(model) { _ in
             measurementContent
         }
+        .pluginSettingsSearchAnchor(
+            pluginID: TrackpadScalePlugin.pluginID,
+            entryID: TrackpadScaleSettingsSearchEntryID.measurement
+        )
     }
 
     private var measurementContent: some View {
@@ -287,6 +291,7 @@ private struct TrackpadScaleStep: View {
 struct TrackpadScaleCalibrationView: View {
     let model: TrackpadScaleModel
     let localization: PluginLocalization
+    @Environment(\.pluginSettingsSearchTarget) private var searchTarget
     @State private var knownGrams = ""
 
     private func localized(_ key: String, _ fallback: String) -> String {
@@ -316,6 +321,21 @@ struct TrackpadScaleCalibrationView: View {
                 if hasError { model.setCalibrationExpanded(true) }
             }
         }
+        .onChange(of: searchTarget, initial: true) { _, target in
+            revealCalibrationIfNeeded(for: target)
+        }
+        .pluginSettingsSearchAnchor(
+            pluginID: TrackpadScalePlugin.pluginID,
+            entryID: TrackpadScaleSettingsSearchEntryID.calibration
+        )
+    }
+
+    func revealCalibrationIfNeeded(for target: PluginSettingsSearchTarget?) {
+        guard target == PluginSettingsSearchTarget(
+            pluginID: TrackpadScalePlugin.pluginID,
+            entryID: TrackpadScaleSettingsSearchEntryID.calibration
+        ) else { return }
+        model.setCalibrationExpanded(true)
     }
 
     private var calibrationContent: some View {

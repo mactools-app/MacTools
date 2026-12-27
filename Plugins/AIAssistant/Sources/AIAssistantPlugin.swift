@@ -22,6 +22,7 @@ private struct AIAssistantPluginProvider: PluginProvider {
 final class AIAssistantPlugin:
     MacToolsPlugin,
     PluginSettingsPresenting,
+    PluginSettingsSearchProviding,
     PluginActionProviding,
     PluginActionPermissionProviding,
     PluginShortcutEventHandling,
@@ -288,7 +289,7 @@ final class AIAssistantPlugin:
     var shortcutSettingsGroups: [PluginShortcutSettingsGroupConfiguration] {
         [
             PluginShortcutSettingsGroupConfiguration(
-                id: "ai-assistant-prompts",
+                id: AIAssistantConstants.ShortcutGroupID.prompts,
                 title: localization.string("settings.shortcuts.title", defaultValue: "快捷键"),
                 systemImage: "command",
                 shortcutDefinitionIDs: Set(prompts.map { Self.shortcutID(for: $0.id) })
@@ -320,11 +321,118 @@ final class AIAssistantPlugin:
         return nil
     }
 
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        let serviceTitle = localization.string("settings.service.title", defaultValue: "AI 服务")
+        let providerNames = providerProfiles.map(\.normalizedName)
+        let providerModels = providerProfiles.map(\.model)
+
+        return [
+            PluginSettingsSearchEntry(
+                id: AIAssistantConstants.SettingsSearchEntryID.service,
+                title: serviceTitle,
+                description: localization.string(
+                    "settings.provider.baseURL.description",
+                    defaultValue: "OpenAI 或兼容网关地址。"
+                ),
+                keywords: [
+                    localization.string("settings.provider.name.title", defaultValue: "名称"),
+                    localization.string("settings.provider.baseURL.title", defaultValue: "服务地址"),
+                    localization.string("settings.provider.apiKey.title", defaultValue: "接口密钥"),
+                    localization.string("settings.provider.model.title", defaultValue: "模型"),
+                    localization.string("settings.provider.reasoning.title", defaultValue: "请求思考过程"),
+                    localization.string("settings.test.title", defaultValue: "测试连接"),
+                    localization.string("settings.action.restoreDefaults", defaultValue: "恢复默认"),
+                    localization.string("settings.action.saveService", defaultValue: "保存服务设置"),
+                    "OpenAI",
+                    "API",
+                ] + providerNames,
+                systemImage: "sparkles"
+            ),
+            PluginSettingsSearchEntry(
+                id: AIAssistantConstants.SettingsSearchEntryID.serviceBaseURL,
+                title: localization.string("settings.provider.baseURL.title", defaultValue: "服务地址"),
+                description: localization.string(
+                    "settings.provider.baseURL.description",
+                    defaultValue: "OpenAI 或兼容网关地址。"
+                ),
+                keywords: [
+                    serviceTitle,
+                    "Base URL",
+                    "Endpoint",
+                    "OpenAI",
+                ],
+                systemImage: "link"
+            ),
+            PluginSettingsSearchEntry(
+                id: AIAssistantConstants.SettingsSearchEntryID.serviceAPIKey,
+                title: localization.string("settings.provider.apiKey.title", defaultValue: "接口密钥"),
+                description: localization.string(
+                    "settings.provider.apiKey.description",
+                    defaultValue: "留空则保留当前钥匙串内容。"
+                ),
+                keywords: [
+                    serviceTitle,
+                    "API Key",
+                    "Keychain",
+                    "Token",
+                ],
+                systemImage: "key"
+            ),
+            PluginSettingsSearchEntry(
+                id: AIAssistantConstants.SettingsSearchEntryID.serviceModel,
+                title: localization.string("settings.provider.model.title", defaultValue: "模型"),
+                description: localization.string(
+                    "settings.provider.model.description",
+                    defaultValue: "用于处理的模型名称。"
+                ),
+                keywords: [
+                    serviceTitle,
+                    localization.string("settings.modelList.fetchHelp", defaultValue: "获取可用模型列表"),
+                    localization.string("settings.modelList.help", defaultValue: "从可用模型中选择"),
+                    "Model",
+                ] + providerModels,
+                systemImage: "cpu"
+            ),
+            PluginSettingsSearchEntry(
+                id: AIAssistantConstants.SettingsSearchEntryID.serviceReasoning,
+                title: localization.string("settings.provider.reasoning.title", defaultValue: "请求思考过程"),
+                description: localization.string(
+                    "settings.provider.reasoning.description",
+                    defaultValue: "为 DeepSeek / Qwen 等推理模型在请求中启用思考字段。"
+                ),
+                keywords: [
+                    serviceTitle,
+                    localization.string("panel.reasoning.title", defaultValue: "思考过程"),
+                    "DeepSeek",
+                    "Qwen",
+                    "Reasoning",
+                ],
+                systemImage: "brain"
+            ),
+            PluginSettingsSearchEntry(
+                id: AIAssistantConstants.SettingsSearchEntryID.prompts,
+                title: localization.string("settings.prompts.title", defaultValue: "处理模板"),
+                description: localization.string(
+                    "metadata.description",
+                    defaultValue: "划词调用 AI 翻译、总结、润色等"
+                ),
+                keywords: [
+                    localization.string("settings.prompt.template.title", defaultValue: "提示词模板 (Prompt Template)"),
+                    localization.string("settings.prompt.systemPrompt.title", defaultValue: "系统提示词 (System Prompt)"),
+                    localization.string("settings.prompt.temperature.title", defaultValue: "温度"),
+                    localization.string("settings.prompt.shortcutLabel", defaultValue: "全局快捷键"),
+                    "Prompt",
+                ] + prompts.map(\.normalizedName),
+                systemImage: "square.stack.3d.up"
+            ),
+        ]
+    }
+
     var settingsPage: PluginSettingsPage? {
         .form(description: metadata.defaultDescription, sections: [
             promptBackupSection,
             PluginSettingsSection(
-                id: "ai-service",
+                id: AIAssistantConstants.SettingsSectionID.service,
                 title: localization.string("settings.service.title", defaultValue: "AI 服务"),
                 systemImage: "sparkles",
                 presentation: .edgeToEdge
@@ -365,7 +473,7 @@ final class AIAssistantPlugin:
                 }
             },
             PluginSettingsSection(
-                id: "shortcut-input",
+                id: AIAssistantConstants.SettingsSectionID.shortcutInput,
                 title: localization.string("settings.shortcutInput.title", defaultValue: "快捷键输入"),
                 systemImage: "doc.on.clipboard",
                 rows: [
@@ -377,12 +485,16 @@ final class AIAssistantPlugin:
                             defaultValue: "优先处理选中文本；未选中且剪贴板未变化时，使用已复制的文本。"
                         ),
                         systemImage: "doc.on.clipboard",
+                        keywords: [
+                            localization.string("settings.shortcuts.title", defaultValue: "快捷键"),
+                            "Clipboard",
+                        ],
                         control: .toggle(isOn: shortcutUsesClipboard)
                     ),
                 ]
             ),
             PluginSettingsSection(
-                id: "selection-capture",
+                id: AIAssistantConstants.SettingsSectionID.selectionCapture,
                 title: localization.string("settings.capture.title", defaultValue: "划词捕获"),
                 systemImage: "text.cursor",
                 rows: [
@@ -394,16 +506,17 @@ final class AIAssistantPlugin:
                             defaultValue: "直接读取失败时模拟 ⌘C；复制内容可能进入剪贴板历史。"
                         ),
                         systemImage: "doc.on.doc",
+                        keywords: ["⌘C"],
                         control: .toggle(isOn: allowsSimulatedCopy)
                     ),
                 ]
             ),
             PluginSettingsSection(
-                id: "ai-prompts",
+                id: AIAssistantConstants.SettingsSectionID.prompts,
                 title: localization.string("settings.prompts.title", defaultValue: "处理模板"),
                 systemImage: "square.stack.3d.up",
                 presentation: .edgeToEdge,
-                embeddedShortcutGroupIDs: ["ai-assistant-prompts"]
+                embeddedShortcutGroupIDs: [AIAssistantConstants.ShortcutGroupID.prompts]
             ) { [weak self] settingsContext in
                 if let self {
                     let localization = self.localization
@@ -888,11 +1001,19 @@ extension AIAssistantPlugin {
     private var includesPromptText: Bool { storage.bool(forKey: Self.promptBackupKey) }
     private var promptBackupSection: PluginSettingsSection {
         PluginSettingsSection(
-            id: "preferences-backup", title: localization.string("settings.backup.title", defaultValue: "偏好设置备份"),
-            systemImage: "externaldrive", rows: [PluginSettingsRow(
+            id: AIAssistantConstants.SettingsSectionID.preferencesBackup,
+            title: localization.string("settings.backup.title", defaultValue: "偏好设置备份"),
+            systemImage: "externaldrive",
+            rows: [PluginSettingsRow(
                 id: Self.promptBackupKey,
                 title: localization.string("settings.backup.includePromptText", defaultValue: "将自定义提示词包含在备份中"),
                 description: localization.string("settings.backup.scope", defaultValue: "同时用于手动备份、自动备份和云同步。不包含 API 密钥。"),
+                systemImage: "externaldrive",
+                keywords: [
+                    localization.string("settings.prompts.title", defaultValue: "处理模板"),
+                    localization.string("settings.prompt.template.title", defaultValue: "提示词模板 (Prompt Template)"),
+                    localization.string("settings.prompt.systemPrompt.title", defaultValue: "系统提示词 (System Prompt)"),
+                ],
                 control: .toggle(isOn: includesPromptText)
             )]
         )

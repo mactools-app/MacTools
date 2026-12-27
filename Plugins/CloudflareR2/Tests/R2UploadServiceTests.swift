@@ -153,6 +153,73 @@ final class R2UploadServiceTests: XCTestCase {
                 "Credential=ACCESS/20150830/auto/s3/aws4_request") == true)
     }
 
+    func testSignerCachedDateFormatterPreservesExactUTCSigV4FormattingConcurrently() async throws {
+        let cases: [(date: Date, timestamp: String, day: String)] = [
+            (Date(timeIntervalSince1970: 0), "19700101T000000Z", "19700101"),
+            (Date(timeIntervalSince1970: 946_684_799), "19991231T235959Z", "19991231"),
+            (Date(timeIntervalSince1970: 946_684_800), "20000101T000000Z", "20000101"),
+            (Date(timeIntervalSince1970: 1_440_937_800), "20150830T123000Z", "20150830"),
+            (Date(timeIntervalSince1970: 1_709_251_199), "20240229T235959Z", "20240229"),
+        ]
+        let canonical = "/bucket/uploads/sample.txt"
+        let requestURL = try XCTUnwrap(
+            R2S3URIEncoder.requestURL(accountID: "example", canonicalURI: canonical)
+        )
+
+        var expectedAuthorizations: [String] = []
+        for testCase in cases {
+            var request = URLRequest(url: requestURL)
+            request.httpMethod = "PUT"
+            request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+            try R2RequestSigner.sign(
+                request: &request,
+                canonicalURI: canonical,
+                payloadHash: "UNSIGNED-PAYLOAD",
+                accessKeyID: "ACCESS",
+                secretAccessKey: "SECRET",
+                date: testCase.date
+            )
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Amz-Date"), testCase.timestamp)
+            let authorization = try XCTUnwrap(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertTrue(
+                authorization.contains("Credential=ACCESS/\(testCase.day)/auto/s3/aws4_request"),
+                authorization
+            )
+            expectedAuthorizations.append(authorization)
+        }
+
+        let expected = expectedAuthorizations
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for iteration in 0..<200 {
+                let index = iteration % cases.count
+                let testCase = cases[index]
+                let expectedAuth = expected[index]
+                group.addTask {
+                    var request = URLRequest(url: requestURL)
+                    request.httpMethod = "PUT"
+                    request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+                    try R2RequestSigner.sign(
+                        request: &request,
+                        canonicalURI: canonical,
+                        payloadHash: "UNSIGNED-PAYLOAD",
+                        accessKeyID: "ACCESS",
+                        secretAccessKey: "SECRET",
+                        date: testCase.date
+                    )
+                    XCTAssertEqual(
+                        request.value(forHTTPHeaderField: "X-Amz-Date"),
+                        testCase.timestamp
+                    )
+                    XCTAssertEqual(
+                        request.value(forHTTPHeaderField: "Authorization"),
+                        expectedAuth
+                    )
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+
     func testPreCancelledURLSessionOperationNeverResumesUploadTask() async throws {
         let fileURL = try makeFile("file.txt", Data("body".utf8))
         defer { removeParent(of: fileURL) }

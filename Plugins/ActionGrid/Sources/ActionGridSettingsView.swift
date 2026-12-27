@@ -100,19 +100,126 @@ private struct ActionGridKeyboardMoveModifier: ViewModifier {
     }
 }
 
+@MainActor
+final class ActionGridSettingsSearchFocusController: ObservableObject {
+    @Published private(set) var requestID: UInt = 0
+    private var consumedRequestID: UInt = 0
+
+    func requestFocus() {
+        requestID &+= 1
+    }
+
+    @discardableResult
+    func consumePendingFocusRequest() -> Bool {
+        guard consumedRequestID != requestID else { return false }
+        consumedRequestID = requestID
+        return true
+    }
+}
+
+enum ActionGridEntrySearchMatcher {
+    static func normalizedQuery(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func matches(
+        _ entry: ActionGridEntry,
+        query: String,
+        folderFallbackTitle: String,
+        unavailableActionTitle: String,
+        missingProviderTitle: String,
+        itemForReference: (ActionReference) -> ActionSurfaceCatalogItem?
+    ) -> Bool {
+        let normalized = normalizedQuery(query)
+        guard !normalized.isEmpty else { return true }
+        return matchesNormalized(
+            entry,
+            normalizedQuery: normalized,
+            folderFallbackTitle: folderFallbackTitle,
+            unavailableActionTitle: unavailableActionTitle,
+            missingProviderTitle: missingProviderTitle,
+            itemForReference: itemForReference
+        )
+    }
+
+    private static func matchesNormalized(
+        _ entry: ActionGridEntry,
+        normalizedQuery: String,
+        folderFallbackTitle: String,
+        unavailableActionTitle: String,
+        missingProviderTitle: String,
+        itemForReference: (ActionReference) -> ActionSurfaceCatalogItem?
+    ) -> Bool {
+        if let folder = entry.folder {
+            let folderFields: [String?] = [
+                entry.customTitle,
+                folderFallbackTitle,
+            ]
+            if folderFields.compactMap({ $0 }).contains(where: {
+                $0.localizedCaseInsensitiveContains(normalizedQuery)
+            }) {
+                return true
+            }
+            return folder.entries.contains {
+                matchesNormalized(
+                    $0,
+                    normalizedQuery: normalizedQuery,
+                    folderFallbackTitle: folderFallbackTitle,
+                    unavailableActionTitle: unavailableActionTitle,
+                    missingProviderTitle: missingProviderTitle,
+                    itemForReference: itemForReference
+                )
+            }
+        }
+        let item = itemForReference(entry.reference)
+        var fields: [String?] = [
+            entry.customTitle,
+            item?.title,
+            item?.subtitle,
+            item?.ownerTitle,
+        ]
+        if item == nil {
+            if entry.customTitle == nil {
+                fields.append(unavailableActionTitle)
+            }
+            fields.append(missingProviderTitle)
+        }
+        return fields.compactMap({ $0 }).contains {
+            $0.localizedCaseInsensitiveContains(normalizedQuery)
+        }
+    }
+}
+
 struct ActionGridSettingsView: View {
     let plugin: ActionGridPlugin
     @ObservedObject var store: ActionGridStore
+    @ObservedObject private var searchFocusController: ActionGridSettingsSearchFocusController
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.locale) private var locale
     @State private var confirmingReset = false
     @State private var folderPath: [UUID] = []
     @State private var editorRequest: ActionGridEditorRequest?
     @State private var dropTargetSlot: Int?
+    @State private var searchQuery = ""
+    @FocusState private var isSearchFocused: Bool
+
+    init(
+        plugin: ActionGridPlugin,
+        store: ActionGridStore,
+        searchFocusController: ActionGridSettingsSearchFocusController
+    ) {
+        self.plugin = plugin
+        self.store = store
+        _searchFocusController = ObservedObject(wrappedValue: searchFocusController)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.section) {
             gridEditor
+                .pluginSettingsSearchAnchor(
+                    pluginID: plugin.metadata.id,
+                    entryID: ActionGridSettingsSearchEntryID.grid
+                )
             if let error = store.loadError {
                 Label(
                     plugin.localizedFormat("无法读取已保存的网格：%@", error),
@@ -120,6 +227,10 @@ struct ActionGridSettingsView: View {
                 )
                     .foregroundStyle(.red)
                     .font(PluginSettingsTheme.Typography.rowDescription)
+                    .pluginSettingsSearchAnchor(
+                        pluginID: plugin.metadata.id,
+                        entryID: ActionGridSettingsSearchEntryID.loadError
+                    )
             }
         }
         .alert(plugin.localized("重置操作网格？"), isPresented: $confirmingReset) {
@@ -156,6 +267,18 @@ struct ActionGridSettingsView: View {
             .environment(\.layoutDirection, layoutDirection)
             .environment(\.locale, locale)
         }
+        .onAppear {
+            focusSearchIfRequested(deferred: true)
+        }
+        .onChange(of: searchFocusController.requestID) { _, _ in
+            focusSearchIfRequested(deferred: false)
+        }
+        .onChange(of: store.loadError) { _, loadError in
+            if loadError != nil {
+                searchQuery = ""
+                isSearchFocused = false
+            }
+        }
         .onChange(of: folderPath) { _, _ in
             dropTargetSlot = nil
         }
@@ -182,6 +305,17 @@ struct ActionGridSettingsView: View {
                     .foregroundStyle(.secondary)
 
                 Spacer()
+
+                if store.loadError == nil {
+                    TextField(plugin.localized("搜索操作"), text: $searchQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($isSearchFocused)
+                        .frame(minWidth: 140, idealWidth: 190, maxWidth: 240)
+                        .onExitCommand {
+                            searchQuery = ""
+                            isSearchFocused = false
+                        }
+                }
 
                 Button {
                     guard let slot = store.firstAvailableSlot(in: currentFolderID) else { return }
@@ -254,6 +388,8 @@ struct ActionGridSettingsView: View {
         let subtitle = entry.folder != nil
             ? plugin.localized("文件夹")
             : (item?.ownerTitle ?? plugin.localized("提供者缺失"))
+        let isSearchMatch = isSearchActive && entryMatchesSearch(entry)
+        let isDimmedBySearch = isSearchActive && !isSearchMatch
 
         return Button {
             if entry.folder != nil {
@@ -285,10 +421,16 @@ struct ActionGridSettingsView: View {
                 in: RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.card)
             )
             .overlay {
+                if isSearchMatch, dropTargetSlot != index {
+                    RoundedRectangle(cornerRadius: PluginSettingsTheme.Radius.card)
+                        .stroke(Color.accentColor, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
                 dropTargetOverlay(index: index, destinationTitle: title)
             }
         }
         .buttonStyle(.plain)
+        .opacity(isDimmedBySearch ? 0.35 : 1)
         .scaleEffect(dropTargetSlot == index ? 0.97 : 1)
         .draggable(dragPayload(for: entry.id)) {
             dragPreview(title: title, image: image, isFolder: entry.folder != nil)
@@ -374,6 +516,7 @@ struct ActionGridSettingsView: View {
             }
         }
         .buttonStyle(.plain)
+        .opacity(isSearchActive ? 0.35 : 1)
         .scaleEffect(dropTargetSlot == index ? 0.97 : 1)
         .dropDestination(for: String.self) { payloads, _ in
             guard let entryID = entryID(from: payloads.first) else { return false }
@@ -493,6 +636,35 @@ struct ActionGridSettingsView: View {
     }
 
     private var currentFolderID: UUID? { folderPath.last }
+
+    private var isSearchActive: Bool {
+        !ActionGridEntrySearchMatcher.normalizedQuery(searchQuery).isEmpty
+    }
+
+    private func entryMatchesSearch(_ entry: ActionGridEntry) -> Bool {
+        ActionGridEntrySearchMatcher.matches(
+            entry,
+            query: searchQuery,
+            folderFallbackTitle: plugin.localized("文件夹"),
+            unavailableActionTitle: plugin.localized("不可用操作"),
+            missingProviderTitle: plugin.localized("提供者缺失"),
+            itemForReference: { plugin.item(for: $0) }
+        )
+    }
+
+    private func focusSearchIfRequested(deferred: Bool) {
+        guard searchFocusController.consumePendingFocusRequest(),
+              store.loadError == nil else {
+            return
+        }
+        if deferred {
+            DispatchQueue.main.async {
+                isSearchFocused = true
+            }
+        } else {
+            isSearchFocused = true
+        }
+    }
 
     private var currentEntries: [ActionGridEntry] {
         store.entries(in: currentFolderID)

@@ -161,6 +161,25 @@ final class CloudflareR2PluginTests: XCTestCase {
         XCTAssertEqual(h.plugin.status, .idle)
     }
 
+    func testSettingsSearchEntriesCoverSettingsSections() {
+        let h = makeHarness()
+        let entries = h.plugin.settingsSearchEntries
+        XCTAssertEqual(
+            entries.map(\.id),
+            [
+                R2SettingsSearchEntryID.guide,
+                R2SettingsSearchEntryID.credentials,
+                R2SettingsSearchEntryID.uploadOptions,
+            ]
+        )
+        for entry in entries {
+            XCTAssertFalse(entry.title.isEmpty, entry.id)
+            XCTAssertFalse(entry.description.isEmpty, entry.id)
+            XCTAssertFalse(entry.keywords.isEmpty, entry.id)
+            XCTAssertFalse(entry.systemImage.isEmpty, entry.id)
+        }
+    }
+
     private func makeHarness(
         configured: Bool = true, fileURL: URL? = nil,
         uploader: R2UploaderMock = R2UploaderMock(

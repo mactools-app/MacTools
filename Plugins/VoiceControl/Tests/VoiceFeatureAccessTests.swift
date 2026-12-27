@@ -185,6 +185,89 @@ final class VoiceFeatureAccessTests: XCTestCase {
         XCTAssertFalse(storage.bool(forKey: "automaticallyAllowNewPlugins"))
     }
 
+    func testSettingsSearchEntriesCoverCustomSectionsWithoutDuplicatingHostIndexedItems() throws {
+        let plugin = makePlugin(storage: VoiceCredentialTestStorage())
+        let provider: any PluginSettingsSearchProviding = plugin
+        let entries = provider.settingsSearchEntries
+
+        let expectedIDs = [
+            VoiceControlSettingsSearchEntryID.credentials,
+            VoiceControlSettingsSearchEntryID.directControl,
+            VoiceControlSettingsSearchEntryID.connectOnSpeech,
+            VoiceControlSettingsSearchEntryID.idleTimeout,
+            VoiceControlSettingsSearchEntryID.allowedFeatures,
+            VoiceControlSettingsSearchEntryID.automaticallyAllowNewPlugins,
+            VoiceControlSettingsSearchEntryID.computerInteraction,
+            VoiceControlSettingsSearchEntryID.appReadingConsent
+        ]
+        XCTAssertEqual(entries.map(\.id), expectedIDs)
+        XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
+
+        for entry in entries {
+            XCTAssertFalse(entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Missing title for \(entry.id)")
+            XCTAssertFalse(entry.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Missing description for \(entry.id)")
+            XCTAssertFalse(entry.systemImage.isEmpty, "Missing systemImage for \(entry.id)")
+            XCTAssertFalse(entry.keywords.isEmpty, "Missing keywords for \(entry.id)")
+        }
+
+        let hostIndexedIDs = Set(
+            plugin.permissionRequirements.map(\.id)
+                + plugin.shortcutDefinitions.map(\.id)
+                + plugin.shortcutDefinitions.map { "\(plugin.metadata.id).shortcut.\($0.id)" }
+                + plugin.shortcutSettingsGroups.map(\.id)
+        )
+        XCTAssertTrue(Set(entries.map(\.id)).isDisjoint(with: hostIndexedIDs))
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        if case let .form(sections) = page.body {
+            for section in sections {
+                if case .rows = section.content {
+                    XCTFail("Declarative rows are indexed by the host and must not be duplicated in settingsSearchEntries")
+                }
+            }
+        } else {
+            XCTFail("Expected VoiceControl settingsPage to use a form layout")
+        }
+
+        let entriesByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+        XCTAssertTrue(entriesByID[VoiceControlSettingsSearchEntryID.credentials]?.keywords.contains("OpenAI") == true)
+        XCTAssertTrue(entriesByID[VoiceControlSettingsSearchEntryID.credentials]?.keywords.contains(VoiceTools.voiceModelID) == true)
+        XCTAssertTrue(entriesByID[VoiceControlSettingsSearchEntryID.connectOnSpeech]?.keywords.contains("Silero VAD") == true)
+    }
+
+    func testConversationSettingsExpandsMoreOptionsOnlyForDismissShortcutSearchTarget() {
+        let dismissID = "voice-control.shortcut.dismiss-assistant"
+        let toggleID = "voice-control.shortcut.toggle-assistant"
+        XCTAssertTrue(
+            VoiceConversationSettings.shouldExpandMoreOptions(
+                for: PluginSettingsSearchTarget(pluginID: VoiceControlPlugin.pluginID, entryID: dismissID),
+                pluginID: VoiceControlPlugin.pluginID,
+                dismissShortcutID: dismissID
+            )
+        )
+        XCTAssertFalse(
+            VoiceConversationSettings.shouldExpandMoreOptions(
+                for: PluginSettingsSearchTarget(pluginID: VoiceControlPlugin.pluginID, entryID: toggleID),
+                pluginID: VoiceControlPlugin.pluginID,
+                dismissShortcutID: dismissID
+            )
+        )
+        XCTAssertFalse(
+            VoiceConversationSettings.shouldExpandMoreOptions(
+                for: PluginSettingsSearchTarget(pluginID: "other-plugin", entryID: dismissID),
+                pluginID: VoiceControlPlugin.pluginID,
+                dismissShortcutID: dismissID
+            )
+        )
+        XCTAssertFalse(
+            VoiceConversationSettings.shouldExpandMoreOptions(
+                for: nil,
+                pluginID: VoiceControlPlugin.pluginID,
+                dismissShortcutID: dismissID
+            )
+        )
+    }
+
     private func makePlugin(storage: VoiceCredentialTestStorage) -> VoiceControlPlugin {
         let plugin = VoiceControlPlugin(context: .init(pluginID: "voice-control", storage: storage))
         plugin.voiceControlHostContext = .init(providers: { [providers] in providers },

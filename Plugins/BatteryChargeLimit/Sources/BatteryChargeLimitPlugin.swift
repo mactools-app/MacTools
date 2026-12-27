@@ -35,6 +35,20 @@ private enum ControlID {
     static let missingHelper   = "battery-missing-helper"
 }
 
+private enum SettingsSectionID {
+    static let chargeLimit           = "charge-limit"
+    static let chargingBehavior      = "charging-behavior"
+    static let hardwareCompatibility = "hardware-compatibility"
+}
+
+private enum SettingsRowID {
+    static let limitSlider    = ControlID.limitSlider
+    static let noAutoResume   = "no-auto-resume"
+    static let controlMethod  = "control-method"
+    static let forceDischarge = "force-discharge"
+    static let intelLimit     = "intel-limit"
+}
+
 // MARK: - Plugin
 
 @MainActor
@@ -327,18 +341,25 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
             description: metadata.defaultDescription,
             sections: [
                 PluginSettingsSection(
-                    id: "charge-limit",
+                    id: SettingsSectionID.chargeLimit,
                     title: localization.string("settings.limit.title", defaultValue: "充电上限"),
                     systemImage: "battery.75",
                     rows: [
                         PluginSettingsRow(
-                            id: ControlID.limitSlider,
+                            id: SettingsRowID.limitSlider,
                             title: localization.string("settings.limit.target", defaultValue: "目标电量"),
                             description: localization.string(
                                 "settings.limit.description",
                                 defaultValue: "达到此电量后自动停止充电。"
                             ),
                             systemImage: "battery.75percent",
+                            keywords: [
+                                localization.string("panel.action.stopCharging", defaultValue: "停止充电"),
+                                "battery",
+                                "charge",
+                                "limit",
+                                "percent",
+                            ],
                             control: .slider(
                                 value: Double(store.limitPercent),
                                 range: Double(BatteryChargeLimits.minimumPercent)...Double(BatteryChargeLimits.maximumPercent),
@@ -349,12 +370,12 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
                     ]
                 ),
                 PluginSettingsSection(
-                    id: "charging-behavior",
+                    id: SettingsSectionID.chargingBehavior,
                     title: localization.string("settings.behavior.title", defaultValue: "充电行为"),
                     systemImage: "bolt.badge.checkmark",
                     rows: [
                         PluginSettingsRow(
-                            id: "no-auto-resume",
+                            id: SettingsRowID.noAutoResume,
                             title: localization.string(
                                 "settings.behavior.noAutoResume.title",
                                 defaultValue: "不自动恢复充电"
@@ -364,6 +385,14 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
                                 defaultValue: "电量低于上限时不会自动充电，需要在菜单栏点击「开始充电」才会继续。"
                             ),
                             systemImage: "pause.circle",
+                            keywords: [
+                                localization.string("panel.action.startCharging", defaultValue: "开始充电"),
+                                localization.string("panel.action.stopCharging", defaultValue: "停止充电"),
+                                "battery",
+                                "charge",
+                                "resume",
+                                "behavior",
+                            ],
                             control: .status(
                                 text: localization.string("settings.status.enabled", defaultValue: "默认行为"),
                                 systemImage: "checkmark.circle.fill",
@@ -374,7 +403,7 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
                     ]
                 ),
                 PluginSettingsSection(
-                    id: "hardware-compatibility",
+                    id: SettingsSectionID.hardwareCompatibility,
                     title: localization.string("settings.compatibility.title", defaultValue: "硬件兼容"),
                     systemImage: "cpu",
                     rows: hardwareCompatibilityRows
@@ -470,13 +499,23 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     private var hardwareCompatibilityRows: [PluginSettingsRow] {
+        let controlMethodStatus = capabilityDescription
+
         var rows = [
             PluginSettingsRow(
-                id: "control-method",
+                id: SettingsRowID.controlMethod,
                 title: localization.string("settings.compatibility.controlMethod", defaultValue: "充电控制方式"),
                 systemImage: "cpu",
+                keywords: [
+                    controlMethodStatus,
+                    "SMC",
+                    "battery",
+                    "charge",
+                    "compatibility",
+                    "hardware",
+                ],
                 control: .status(
-                    text: capabilityDescription,
+                    text: controlMethodStatus,
                     systemImage: capabilities.canInhibit ? "checkmark.circle.fill" : "xmark.circle.fill",
                     tone: capabilities.canInhibit ? .positive : .caution,
                     actionTitle: nil
@@ -487,9 +526,19 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
         if capabilities.canForceDischarge {
             rows.append(
                 PluginSettingsRow(
-                    id: "force-discharge",
+                    id: SettingsRowID.forceDischarge,
                     title: localization.string("settings.compatibility.forceDischarge", defaultValue: "强制放电"),
                     systemImage: "battery.25",
+                    keywords: [
+                        localization.string(
+                            "action.manifest.discharge.title",
+                            defaultValue: "放电至充电上限"
+                        ),
+                        localization.string("panel.action.stopDischarging", defaultValue: "停止放电"),
+                        "SMC",
+                        "battery",
+                        "force discharge",
+                    ],
                     control: .status(
                         text: localization.string(
                             "settings.compatibility.forceDischarge.supported",
@@ -506,13 +555,21 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
         if capabilities.isBCLMOnly {
             rows.append(
                 PluginSettingsRow(
-                    id: "intel-limit",
+                    id: SettingsRowID.intelLimit,
                     title: localization.string("settings.compatibility.intelLimit.title", defaultValue: "Intel Mac 限制"),
                     description: localization.string(
                         "settings.compatibility.intelLimit.description",
                         defaultValue: "当前 Mac 仅支持 BCLM，电量低于上限时仍可能被系统自动充至上限。"
                     ),
                     systemImage: "exclamationmark.triangle",
+                    keywords: [
+                        "Intel",
+                        "BCLM",
+                        "SMC",
+                        "battery",
+                        "charge",
+                        "limit",
+                    ],
                     control: .status(
                         text: localization.string("settings.status.limited", defaultValue: "有限支持"),
                         systemImage: "exclamationmark.triangle.fill",

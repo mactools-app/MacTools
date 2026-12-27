@@ -20,6 +20,21 @@ final class LaunchpadPreferences: ObservableObject {
                 localization.string("windowMode.compact", defaultValue: "紧凑窗口")
             }
         }
+
+        func description(localization: PluginLocalization) -> String {
+            switch self {
+            case .fullscreen:
+                localization.string(
+                    "settings.window.mode.fullscreenDescription",
+                    defaultValue: "铺满当前屏幕，点击空白处关闭"
+                )
+            case .compact:
+                localization.string(
+                    "settings.window.mode.compactDescription",
+                    defaultValue: "屏幕中央的浮窗，点击窗外关闭"
+                )
+            }
+        }
     }
 
     /// Screen corner that summons the launcher when the cursor dwells there. `off` = none.

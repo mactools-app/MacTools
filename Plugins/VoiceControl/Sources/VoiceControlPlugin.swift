@@ -15,14 +15,27 @@ public final class VoiceControlPluginFactory: NSObject, MacToolsPluginBundleFact
     func makePlugins() -> [any MacToolsPlugin] { [VoiceControlPlugin(context: context)] }
 }
 
+enum VoiceControlSettingsSearchEntryID {
+    static let credentials = "credentials"
+    static let directControl = "direct-control"
+    static let connectOnSpeech = "connect-on-speech"
+    static let idleTimeout = "idle-timeout"
+    static let allowedFeatures = "allowed-features"
+    static let automaticallyAllowNewPlugins = "automatically-allow-new-plugins"
+    static let computerInteraction = "computer-interaction"
+    static let appReadingConsent = "app-reading-consent"
+}
+
 @MainActor
 final class VoiceControlPlugin: ObservableObject, MacToolsPlugin, PluginSettingsPresenting,
+    PluginSettingsSearchProviding,
     PluginVoiceControlHostContextConsuming, PluginApplicationActivityStateHandling, PluginGroupedShortcutSettingsProviding,
     PluginActionProviding, PluginActionExposureProviding, PluginVoiceSelfActionProviding,
     PluginVoiceConfirmationPresenting, PluginVoiceFunctionProviding,
     PluginVoiceSelfParameterizedActionProviding, PluginActionPermissionProviding, PluginActionConfirmationProviding,
     PluginPortablePreferencesProviding, PluginPortablePreferencesRestorationReporting,
     PluginPersistentPreferencesChangeSignaling {
+    static let pluginID = "voice-control"
     let conversation: VoiceConversation
     let assistant: VoiceAssistantPanel
     let computerUse: ComputerUseController
@@ -40,7 +53,7 @@ final class VoiceControlPlugin: ObservableObject, MacToolsPlugin, PluginSettings
         set { conversation.context = newValue }
     }
     var metadata: PluginMetadata {
-        .init(id: "voice-control", title: conversation.text("语音助手"), iconName: "waveform", iconTint: .purple,
+        .init(id: Self.pluginID, title: conversation.text("语音助手"), iconName: "waveform", iconTint: .purple,
               order: 102, defaultDescription: conversation.text("通过语音对话控制已启用的 MacTools 功能"))
     }
     init(context: PluginRuntimeContext, conversation providedConversation: VoiceConversation? = nil) {
@@ -132,22 +145,124 @@ final class VoiceControlPlugin: ObservableObject, MacToolsPlugin, PluginSettings
         allowsRecording = state.allowsBackgroundWork
         if !allowsRecording { conversation.stop() }
     }
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        [
+            .init(
+                id: VoiceControlSettingsSearchEntryID.credentials,
+                title: conversation.text("OpenAI 连接"),
+                description: conversation.text("密钥仅保存在本机钥匙串，费用由你的 OpenAI 账户承担。"),
+                keywords: [
+                    conversation.text("保存密钥"),
+                    conversation.text("更换密钥…"),
+                    conversation.text("忘记密钥"),
+                    conversation.text("测试扬声器"),
+                    conversation.text("语音模型"),
+                    conversation.text("指令模型"),
+                    conversation.text("模型与价格…"),
+                    conversation.text("本机语音检测"),
+                    "API Key",
+                    "OpenAI",
+                    "Silero VAD",
+                    VoiceTools.voiceModelID,
+                    VoiceTools.backendModelID
+                ],
+                systemImage: "key"
+            ),
+            .init(
+                id: VoiceControlSettingsSearchEntryID.directControl,
+                title: conversation.text("直接控制"),
+                description: conversation.text("对话期间直接执行明确请求的操作与命令。关闭时使用按钮逐项确认。此选择仅保存在本机。"),
+                keywords: [
+                    conversation.text("对话"),
+                    conversation.text("等待确认"),
+                    "direct control"
+                ],
+                systemImage: "hand.raised"
+            ),
+            .init(
+                id: VoiceControlSettingsSearchEntryID.connectOnSpeech,
+                title: conversation.text("说话后连接"),
+                description: conversation.text("先在本机检测语音，再连接 OpenAI。连接后正常传输对话音频。"),
+                keywords: [
+                    conversation.text("对话"),
+                    conversation.text("本机语音检测"),
+                    "Silero VAD",
+                    "VAD"
+                ],
+                systemImage: "waveform"
+            ),
+            .init(
+                id: VoiceControlSettingsSearchEntryID.idleTimeout,
+                title: conversation.text("自动结束闲置对话"),
+                description: conversation.text("闲置时停止录音并断开连接，浮动面板保持打开。"),
+                keywords: [
+                    conversation.text("对话"),
+                    "idle timeout"
+                ],
+                systemImage: "timer"
+            ),
+            .init(
+                id: VoiceControlSettingsSearchEntryID.allowedFeatures,
+                title: conversation.text("允许的功能"),
+                description: conversation.text("选择助手可使用的功能。更改将在下一次对话生效。"),
+                keywords: [
+                    conversation.text("管理功能…"),
+                    conversation.text("自动允许新安装的插件")
+                ],
+                systemImage: "checkmark.shield"
+            ),
+            .init(
+                id: VoiceControlSettingsSearchEntryID.automaticallyAllowNewPlugins,
+                title: conversation.text("自动允许新安装的插件"),
+                description: conversation.text("关闭后保留当前选择，新插件需手动允许。"),
+                keywords: [
+                    conversation.text("允许的功能"),
+                    "new plugins",
+                    "automatic access"
+                ],
+                systemImage: "checkmark.shield"
+            ),
+            .init(
+                id: VoiceControlSettingsSearchEntryID.computerInteraction,
+                title: conversation.text("允许电脑交互"),
+                description: conversation.text("支持网页、剪贴板、多步应用任务与命令。"),
+                keywords: [
+                    conversation.text("电脑交互"),
+                    conversation.text("运行命令"),
+                    conversation.text("打开网页"),
+                    conversation.text("复制文本")
+                ],
+                systemImage: "cursorarrow"
+            ),
+            .init(
+                id: VoiceControlSettingsSearchEntryID.appReadingConsent,
+                title: conversation.text("允许读取应用内容"),
+                description: conversation.text("对话期间，按请求读取的应用内容会发送到 OpenAI。"),
+                keywords: [
+                    conversation.text("电脑交互"),
+                    conversation.text("查看应用控件"),
+                    conversation.text("辅助功能")
+                ],
+                systemImage: "eye"
+            )
+        ]
+    }
     var settingsPage: PluginSettingsPage? {
         .form(description: metadata.defaultDescription, sections: [
             .init(id: "credentials", title: conversation.text("OpenAI 连接"), systemImage: "key",
-                  footer: conversation.text("密钥仅保存在本机钥匙串，费用由你的 OpenAI 账户承担。")) { [weak self] _ in
-                if let self { VoiceKeySettings(model: conversation) }
+                  footer: conversation.text("密钥仅保存在本机钥匙串，费用由你的 OpenAI 账户承担。")) { [weak self] context in
+                if let self { VoiceKeySettings(model: conversation, pluginID: context.pluginID) }
             },
             .init(id: "conversation", title: conversation.text("对话"), systemImage: "waveform",
                   embeddedShortcutGroupIDs: ["conversation"]) { [weak self] context in
                 if let self { VoiceConversationSettings(plugin: self, model: conversation, context: context) }
             },
             .init(id: "scope", title: conversation.text("允许的功能"), systemImage: "checkmark.shield",
-                  footer: conversation.text("对话音频和请求的功能数据会发送到 OpenAI，使用你的 API 额度。回复由 AI 生成；停止、锁屏或睡眠时结束录音。")) { [weak self] _ in
-                if let self { VoiceScopeSettings(plugin: self, model: conversation) }
+                  footer: conversation.text("对话音频和请求的功能数据会发送到 OpenAI，使用你的 API 额度。回复由 AI 生成；停止、锁屏或睡眠时结束录音。")) { [weak self] context in
+                if let self { VoiceScopeSettings(plugin: self, model: conversation, pluginID: context.pluginID) }
             },
-            .init(id: "computer-interaction", title: conversation.text("电脑交互"), systemImage: "cursorarrow") { [weak self] _ in
-                if let self { VoiceComputerSettings(plugin: self, model: conversation) }
+            .init(id: "computer-interaction", title: conversation.text("电脑交互"), systemImage: "cursorarrow") { [weak self] context in
+                if let self { VoiceComputerSettings(plugin: self, model: conversation, pluginID: context.pluginID) }
             }
         ])
     }

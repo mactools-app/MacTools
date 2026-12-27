@@ -20,6 +20,18 @@ private struct WindowLayoutsPluginProvider: PluginProvider {
     }
 }
 
+enum WindowLayoutsSettingsSearchEntryID {
+    static let modifierDragEnabled = "modifier-drag.enabled"
+    static let modifierDragModifiers = "modifier-drag.modifiers"
+    static let modifierDragShowsIndicator = "modifier-drag.shows-indicator"
+    static let shortcutPresets = "shortcut-presets"
+    static let shortcuts = PluginActionShortcutSettingsConfiguration.settingsSearchEntryID
+
+    static func customCommand(_ id: UUID) -> String {
+        "custom.\(id.uuidString.lowercased())"
+    }
+}
+
 @MainActor
 final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshing, DisplayTopologyRefreshing,
     PluginActionProviding, PluginActionPermissionProviding,
@@ -31,7 +43,8 @@ final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshi
     PluginFocusedWindowTargetConsuming, PluginInputGestureClaimProviding,
     PluginInputGestureConflictConsuming, PluginPortablePreferencesProviding,
     PluginPortablePreferencesRestorationReporting, PluginPersistentPreferencesChangeSignaling,
-    PluginPortablePreferencesActionReferencesProviding, PluginActionReferenceBackupProviding
+    PluginPortablePreferencesActionReferencesProviding, PluginActionReferenceBackupProviding,
+    PluginSettingsSearchProviding
 {
     private enum PermissionID { static let accessibility = "accessibility" }
     private enum SettingsID {
@@ -264,6 +277,126 @@ final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshi
 
     var settingsPage: PluginSettingsPage? {
         .form(description: metadata.defaultDescription, sections: settingsSections)
+    }
+
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        let modifierDragSectionTitle = localizedKey(
+            "settings.modifierDrag.sectionTitle",
+            "修饰键拖移"
+        )
+        var entries: [PluginSettingsSearchEntry] = [
+            PluginSettingsSearchEntry(
+                id: WindowLayoutsSettingsSearchEntryID.modifierDragEnabled,
+                title: localizedKey(
+                    "settings.modifierDrag.enabled.title",
+                    "按修饰键拖移窗口"
+                ),
+                description: localizedKey(
+                    "settings.modifierDrag.enabled.description",
+                    "移动指针即可拖移其下方窗口，不必按住鼠标按钮。"
+                ),
+                keywords: [
+                    modifierDragSectionTitle,
+                    localizedKey(
+                        "settings.modifierDrag.footer",
+                        "仅按住所选组合键并移动指针，即可拖移指针下方最上层窗口；无需点击。"
+                    ),
+                ],
+                systemImage: "cursorarrow.motionlines"
+            ),
+            PluginSettingsSearchEntry(
+                id: WindowLayoutsSettingsSearchEntryID.modifierDragModifiers,
+                title: localizedKey(
+                    "settings.modifierDrag.modifiers.title",
+                    "修饰键组合"
+                ),
+                description: localizedKey(
+                    "settings.modifierDrag.modifiers.description",
+                    "只能按住所选修饰键；按下其他修饰键将取消拖移。"
+                ),
+                keywords: [
+                    modifierDragSectionTitle,
+                    localizedKey("settings.modifierDrag.control", "Control"),
+                    localizedKey("settings.modifierDrag.option", "Option"),
+                    localizedKey("settings.modifierDrag.shift", "Shift"),
+                    localizedKey("settings.modifierDrag.command", "Command"),
+                ],
+                systemImage: "cursorarrow.motionlines"
+            ),
+            PluginSettingsSearchEntry(
+                id: WindowLayoutsSettingsSearchEntryID.modifierDragShowsIndicator,
+                title: localizedKey(
+                    "settings.modifierDrag.showsIndicator.title",
+                    "显示修饰键拖移指示器"
+                ),
+                description: localizedKey(
+                    "settings.modifierDrag.showsIndicator.description",
+                    "按住修饰键或拖移窗口时，在指针旁显示状态提示。"
+                ),
+                keywords: [
+                    modifierDragSectionTitle,
+                    "HUD",
+                ],
+                systemImage: "cursorarrow.motionlines"
+            ),
+            PluginSettingsSearchEntry(
+                id: WindowLayoutsSettingsSearchEntryID.shortcutPresets,
+                title: localizedKey("settings.preset.sectionTitle", "快捷键预设"),
+                description: localizedKey(
+                    "settings.preset.currentDescription",
+                    "打开预设助手，先查看更改和冲突，再决定是否应用。"
+                ),
+                keywords: [
+                    localizedKey("settings.preset.current", "当前快捷键方案"),
+                    localizedKey("settings.preset.changeButton", "更改…"),
+                    localizedKey("settings.preset.controlOption", "Control–Option (⌃⌥)"),
+                    localizedKey("settings.preset.optionCommand", "Option–Command (⌥⌘)"),
+                    localizedKey(
+                        "settings.preset.controlOptionCommand",
+                        "Control–Option–Command (⌃⌥⌘)"
+                    ),
+                ],
+                systemImage: "keyboard"
+            ),
+            PluginSettingsSearchEntry(
+                id: WindowLayoutsSettingsSearchEntryID.shortcuts,
+                title: localizedKey("settings.shortcuts.title", "窗口布局快捷键"),
+                description: localizedKey(
+                    "settings.shortcuts.description",
+                    "使用预设后，可单独修改任意全局快捷键。"
+                ),
+                keywords: [
+                    metadata.title,
+                    localizedKey("settings.preset.sectionTitle", "快捷键预设"),
+                ],
+                systemImage: "command"
+            ),
+        ]
+
+        let customKeywords = [
+            localizedKey("settings.custom.title", "自定义布局"),
+            localizedKey("settings.custom.preview", "布局预览"),
+            localizedKey("settings.custom.shortcut", "全局快捷键"),
+            localizedKey("settings.custom.name", "名称"),
+            localizedKey("settings.custom.widthMode", "宽度模式"),
+            localizedKey("settings.custom.width", "宽度"),
+            localizedKey("settings.custom.heightMode", "高度模式"),
+            localizedKey("settings.custom.height", "高度"),
+            localizedKey("settings.custom.anchor", "固定位置"),
+            localizedKey("settings.custom.offsetX", "水平偏移"),
+            localizedKey("settings.custom.offsetY", "垂直偏移"),
+            localizedKey("settings.custom.external", "允许 Run Link"),
+        ]
+        entries.append(contentsOf: store.customCommands.map { command in
+            PluginSettingsSearchEntry(
+                id: WindowLayoutsSettingsSearchEntryID.customCommand(command.id),
+                title: command.name,
+                description: customCommandSummary(command),
+                keywords: customKeywords + [anchorTitle(command.anchor)],
+                systemImage: "macwindow"
+            )
+        })
+        return entries
     }
 
     var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
@@ -722,6 +855,11 @@ final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshi
                         "同时应用于屏幕边缘和相邻平铺窗口。"
                     ),
                     systemImage: "rectangle.inset.filled",
+                    keywords: [
+                        localizedKey("settings.layout.title", "窗口间距"),
+                        "gap",
+                        "spacing",
+                    ],
                     control: .slider(
                         value: store.gap,
                         range: WindowLayoutsStore.gapRange,
@@ -736,6 +874,12 @@ final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshi
                         "settings.cycles.description",
                         "重复执行任一半屏命令时，在二分之一、三分之二和三分之一之间循环。"
                     ),
+                    keywords: [
+                        localizedKey("action.left-half.title", "左半屏"),
+                        localizedKey("action.right-half.title", "右半屏"),
+                        localizedKey("action.first-two-thirds.title", "左侧三分之二"),
+                        localizedKey("action.first-third.title", "左侧三分之一"),
+                    ],
                     control: .toggle(isOn: store.cyclesHalves)
                 ),
                 PluginSettingsRow(
@@ -745,12 +889,17 @@ final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshi
                         "settings.stageManager.description",
                         "台前调度缩略图可见时，不把窗口放到缩略图下方。"
                     ),
+                    keywords: ["Stage Manager"],
                     control: .toggle(isOn: store.respectsStageManager)
                 ),
                 PluginSettingsRow(
                     id: SettingsID.centeredGuidesEnabled,
                     title: localizedKey("settings.centeredGuides.title", "窗口居中参考线"),
                     description: centeredGuidesDescription,
+                    keywords: [
+                        localizedKey("action.center.title", "居中窗口"),
+                        localizedKey("permission.accessibility.title", "辅助功能"),
+                    ],
                     control: .toggle(isOn: store.centeredGuidesEnabled)
                 ),
                 PluginSettingsRow(
@@ -760,6 +909,7 @@ final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshi
                         "settings.feedback.description",
                         "使用全局快捷键或触控板手势时，短暂显示成功提示；失败始终显示。"
                     ),
+                    keywords: ["HUD"],
                     control: .toggle(isOn: store.showsCommandFeedback)
                 ),
                 PluginSettingsRow(
@@ -769,6 +919,7 @@ final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshi
                         "settings.reset.description",
                         "不会删除自定义命令。"
                     ),
+                    keywords: [localizedKey("settings.reset.button", "恢复")],
                     control: .action(
                         title: localizedKey("settings.reset.button", "恢复"),
                         role: .normal
@@ -803,6 +954,15 @@ final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshi
                 PluginSettingsRow(
                     id: SettingsID.addCustom,
                     title: localizedKey("settings.custom.add.title", "创建自定义布局"),
+                    keywords: [
+                        localizedKey("settings.custom.defaultName", "自定义布局"),
+                        localizedKey("settings.custom.add.button", "创建"),
+                        localizedKey(
+                            "settings.custom.description",
+                            "可组合相对或固定大小、九点定位和偏移，并作为快捷键或 Run Link 使用。"
+                        ),
+                        "Run Link",
+                    ],
                     control: .action(
                         title: localizedKey("settings.custom.add.button", "创建"),
                         role: .normal
@@ -813,9 +973,9 @@ final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshi
     }
 
     private func customCommandSection(_ command: WindowCustomCommand) -> PluginSettingsSection {
-        let prefix = "custom.\(command.id.uuidString.lowercased())"
+        let sectionID = WindowLayoutsSettingsSearchEntryID.customCommand(command.id)
         return PluginSettingsSection(
-            id: prefix,
+            id: sectionID,
             title: command.name,
             systemImage: "macwindow",
             presentation: .edgeToEdge
@@ -1284,6 +1444,22 @@ final class WindowLayoutsPlugin: MacToolsPlugin, AccessibilityPermissionRefreshi
 
     func localizedKey(_ key: String, _ fallback: String) -> String {
         localization.string(key, defaultValue: fallback)
+    }
+
+    func customCommandSummary(_ command: WindowCustomCommand) -> String {
+        "\(dimensionSummary(command.width)) × \(dimensionSummary(command.height)) · "
+            + anchorTitle(command.anchor)
+    }
+
+    private func dimensionSummary(_ dimension: WindowLayoutDimension) -> String {
+        switch dimension {
+        case .current:
+            localizedKey("settings.dimension.current", "保持当前")
+        case let .fraction(value):
+            "\(Int((value * 100).rounded()))%"
+        case let .points(value):
+            "\(Int(value.rounded())) pt"
+        }
     }
 
     func anchorTitle(_ anchor: WindowLayoutAnchor) -> String {

@@ -24,11 +24,23 @@ private enum RightClickPermissionID {
     static let finderExtension = "finder-extension"
 }
 
+enum RightClickSettingsSearchEntryID {
+    static let directoryActions = "directory-actions"
+    static let copyActions = "copy-actions"
+    static let openWith = "open-with"
+
+    static func openWithApp(_ id: UUID) -> String {
+        "open-with-app.\(id.uuidString.lowercased())"
+    }
+}
+
 @MainActor
-final class RightClickPlugin: MacToolsPlugin {
+final class RightClickPlugin: MacToolsPlugin, PluginSettingsSearchProviding {
+    static let pluginID = "right-click"
+
     var metadata: PluginMetadata {
         PluginMetadata(
-            id: "right-click",
+            id: Self.pluginID,
             title: localization.string("metadata.title", defaultValue: "右键工具"),
             iconName: "contextualmenu.and.cursorarrow",
             iconTint: Color(nsColor: .systemTeal),
@@ -45,7 +57,7 @@ final class RightClickPlugin: MacToolsPlugin {
     var shortcutBindingResolver: ((String) -> ShortcutBinding?)?
 
     private let configurationFileURL: URL
-    private let settingsSession: RightClickSettingsSession
+    let settingsSession: RightClickSettingsSession
     var onPersistentPreferencesChange: (() -> Void)?
     private let localization: PluginLocalization
     private let logger = Logger(
@@ -58,7 +70,12 @@ final class RightClickPlugin: MacToolsPlugin {
         self.localization = localization
         self.configurationFileURL = configurationFileURL
         self.settingsSession = RightClickSettingsSession(fileURL: configurationFileURL)
-        self.settingsSession.onCommit = { [weak self] in self?.onPersistentPreferencesChange?() }
+        self.settingsSession.onCommit = { [weak self] in
+            self?.onPersistentPreferencesChange?()
+        }
+        self.settingsSession.onOpenWithAppsChange = { [weak self] in
+            self?.onStateChange?()
+        }
     }
 
     func activate(context _: PluginRuntimeContext) {
@@ -104,6 +121,103 @@ final class RightClickPlugin: MacToolsPlugin {
         ]
     }
 
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        let newFolderTitle = localization.string("settings.newFolder.title", defaultValue: "新建文件夹")
+        let newFileTitle = localization.string("settings.newFile.title", defaultValue: "新建文件")
+        let newFileDescription = localization.string(
+            "settings.newFile.description",
+            defaultValue: "支持 .txt、.md、.json、.html 等常见扩展名"
+        )
+        let openTerminalTitle = localization.string("settings.openTerminal.title", defaultValue: "在终端打开")
+
+        let copyFileNameTitle = localization.string("settings.copyFileName.title", defaultValue: "复制文件名")
+        let copyAbsolutePathTitle = localization.string("settings.copyAbsolutePath.title", defaultValue: "复制绝对路径")
+        let copyRelativePathTitle = localization.string("settings.copyRelativePath.title", defaultValue: "复制相对路径")
+        let copyShellEscapedPathTitle = localization.string("settings.copyShellEscapedPath.title", defaultValue: "复制转义路径")
+        let copyShellEscapedPathDescription = localization.string(
+            "settings.copyShellEscapedPath.description",
+            defaultValue: "适合终端命令"
+        )
+        let copyFileURLTitle = localization.string("settings.copyFileURL.title", defaultValue: "复制 file:// 链接")
+
+        let openWithTitle = localization.string("settings.openWith.title", defaultValue: "用应用打开")
+        let openWithFootnote = localization.string(
+            "settings.openWith.footnote",
+            defaultValue: "扩展名留空表示对所有文件显示，多个扩展名用逗号分隔。"
+        )
+        let addAppTitle = localization.string("settings.addApp.button", defaultValue: "添加")
+        let extensionsPlaceholder = localization.string("settings.extensions.placeholder", defaultValue: "扩展名")
+        let deleteAppHelp = localization.string("settings.deleteApp.help", defaultValue: "删除应用")
+        let applicationUnavailable = localization.string(
+            "settings.applicationUnavailable",
+            defaultValue: "此 Mac 上找不到应用"
+        )
+
+        var entries: [PluginSettingsSearchEntry] = [
+            PluginSettingsSearchEntry(
+                id: RightClickSettingsSearchEntryID.directoryActions,
+                title: localization.string("settings.directory.title", defaultValue: "目录操作"),
+                description: [newFolderTitle, newFileTitle, openTerminalTitle].joined(separator: " · "),
+                keywords: [
+                    newFolderTitle,
+                    newFileTitle,
+                    newFileDescription,
+                    openTerminalTitle,
+                ],
+                systemImage: "folder"
+            ),
+            PluginSettingsSearchEntry(
+                id: RightClickSettingsSearchEntryID.copyActions,
+                title: localization.string("settings.copy.title", defaultValue: "复制菜单项"),
+                description: [
+                    copyFileNameTitle,
+                    copyAbsolutePathTitle,
+                    copyRelativePathTitle,
+                    copyShellEscapedPathTitle,
+                    copyFileURLTitle,
+                ].joined(separator: " · "),
+                keywords: [
+                    copyFileNameTitle,
+                    copyAbsolutePathTitle,
+                    copyRelativePathTitle,
+                    copyShellEscapedPathTitle,
+                    copyShellEscapedPathDescription,
+                    copyFileURLTitle,
+                ],
+                systemImage: "doc.on.doc"
+            ),
+            PluginSettingsSearchEntry(
+                id: RightClickSettingsSearchEntryID.openWith,
+                title: openWithTitle,
+                description: openWithFootnote,
+                keywords: [
+                    addAppTitle,
+                    extensionsPlaceholder,
+                ],
+                systemImage: "app.badge"
+            ),
+        ]
+
+        for app in settingsSession.configuration.openWithApps {
+            let description = app.isUnresolved ? applicationUnavailable : app.appPath
+            entries.append(
+                PluginSettingsSearchEntry(
+                    id: RightClickSettingsSearchEntryID.openWithApp(app.id),
+                    title: app.name,
+                    description: description,
+                    keywords: [
+                        openWithTitle,
+                        extensionsPlaceholder,
+                        deleteAppHelp,
+                    ] + app.fileExtensions,
+                    systemImage: app.isUnresolved ? "exclamationmark.triangle" : "app.badge"
+                )
+            )
+        }
+
+        return entries
+    }
+
     var settingsPage: PluginSettingsPage? {
         let session = settingsSession
         return .form(
@@ -113,7 +227,7 @@ final class RightClickPlugin: MacToolsPlugin {
             ),
             sections: [
                 PluginSettingsSection(
-                    id: "directory-actions",
+                    id: RightClickSettingsSearchEntryID.directoryActions,
                     title: localization.string("settings.directory.title", defaultValue: "目录操作"),
                     systemImage: "folder",
                     presentation: .edgeToEdge
@@ -125,7 +239,7 @@ final class RightClickPlugin: MacToolsPlugin {
                     )
                 },
                 PluginSettingsSection(
-                    id: "copy-actions",
+                    id: RightClickSettingsSearchEntryID.copyActions,
                     title: localization.string("settings.copy.title", defaultValue: "复制菜单项"),
                     systemImage: "doc.on.doc",
                     presentation: .edgeToEdge
@@ -137,7 +251,7 @@ final class RightClickPlugin: MacToolsPlugin {
                     )
                 },
                 PluginSettingsSection(
-                    id: "open-with",
+                    id: RightClickSettingsSearchEntryID.openWith,
                     title: localization.string("settings.openWith.title", defaultValue: "用应用打开"),
                     systemImage: "app.badge",
                     footer: localization.string(

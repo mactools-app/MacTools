@@ -182,7 +182,7 @@ enum SavedScriptRunStatus: Equatable, Sendable {
 struct SavedScriptRunRecord: Equatable, Identifiable, Sendable {
     let id: UUID
     let scriptID: UUID
-    let scriptName: String
+    var scriptName: String
     let startedAt: Date
     var finishedAt: Date?
     var status: SavedScriptRunStatus

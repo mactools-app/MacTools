@@ -18,6 +18,16 @@ private struct DeviceBatteryPluginProvider: PluginProvider {
     }
 }
 
+enum DeviceBatterySettingsSearchEntryID {
+    static let layout = "layout"
+    static let sourceInternal = "source.internal"
+    static let sourceAppleMobile = "source.apple-mobile"
+    static let sourceBluetooth = "source.bluetooth"
+    static let sourceVendorHID = "source.vendor-hid"
+    static let lowBatteryNotification = "notification.low-battery"
+    static let lowBatteryThreshold = "notification.threshold"
+}
+
 enum DeviceBatteryInputMonitoringAuthorizationStatus {
     case granted
     case denied
@@ -25,7 +35,8 @@ enum DeviceBatteryInputMonitoringAuthorizationStatus {
 }
 
 @MainActor
-final class DeviceBatteryPlugin: MacToolsPlugin, PluginApplicationActivityStateHandling {
+final class DeviceBatteryPlugin: MacToolsPlugin, PluginApplicationActivityStateHandling, PluginSettingsSearchProviding {
+    static let pluginID = "device-battery"
     var panelItems: [PluginPanelItem] {
         return [
             .widget(id: "widget", initialPlacement: .dashboard,
@@ -50,7 +61,7 @@ final class DeviceBatteryPlugin: MacToolsPlugin, PluginApplicationActivityStateH
 
     var metadata: PluginMetadata {
         PluginMetadata(
-            id: "device-battery",
+            id: Self.pluginID,
             title: localization.string("metadata.title", defaultValue: "设备电量"),
             iconName: "battery.75percent",
             iconTint: Color(nsColor: .systemGreen),
@@ -165,6 +176,97 @@ final class DeviceBatteryPlugin: MacToolsPlugin, PluginApplicationActivityStateH
         ]
     }
 
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        let sourcesSectionTitle = localization.string("settings.sources.title", defaultValue: "显示内容")
+        let notificationSectionTitle = localization.string("settings.notification.title", defaultValue: "低电量通知")
+        let lowBatteryTitle = localization.string(
+            "settings.notification.lowBattery.title",
+            defaultValue: "发送低电量通知"
+        )
+        var entries: [PluginSettingsSearchEntry] = [
+            PluginSettingsSearchEntry(
+                id: DeviceBatterySettingsSearchEntryID.layout,
+                title: localization.string("settings.layout.title", defaultValue: "组件布局"),
+                description: localization.string(
+                    "configuration.description",
+                    defaultValue: "选择组件面板布局和显示内容。"
+                ),
+                keywords: DeviceBatteryLayoutMode.allCases.flatMap { mode in
+                    [mode.title(localization: localization), mode.subtitle(localization: localization)]
+                },
+                systemImage: "rectangle.grid.2x2"
+            ),
+            PluginSettingsSearchEntry(
+                id: DeviceBatterySettingsSearchEntryID.sourceInternal,
+                title: localization.string("settings.source.internal.title", defaultValue: "Mac 内置电池"),
+                description: localization.string(
+                    "settings.source.internal.description",
+                    defaultValue: "显示本机电量、充电状态和剩余时间。"
+                ),
+                keywords: [sourcesSectionTitle],
+                systemImage: DeviceBatteryKind.internalBattery.iconName
+            ),
+            PluginSettingsSearchEntry(
+                id: DeviceBatterySettingsSearchEntryID.sourceAppleMobile,
+                title: localization.string(
+                    "settings.source.appleMobile.title",
+                    defaultValue: "iPhone、iPad 与 Apple Watch"
+                ),
+                description: localization.string(
+                    "settings.source.appleMobile.description",
+                    defaultValue: "读取已信任并通过 USB 或 Wi-Fi 连接的 Apple 移动设备。"
+                ),
+                keywords: [sourcesSectionTitle],
+                systemImage: DeviceBatteryKind.phone.iconName
+            ),
+            PluginSettingsSearchEntry(
+                id: DeviceBatterySettingsSearchEntryID.sourceBluetooth,
+                title: localization.string("settings.source.bluetooth.title", defaultValue: "蓝牙与 Apple 外设"),
+                description: localization.string(
+                    "settings.source.bluetooth.description",
+                    defaultValue: "读取系统可见的蓝牙设备、AirPods 分体电量和 Magic 外设。"
+                ),
+                keywords: [sourcesSectionTitle],
+                systemImage: DeviceBatteryKind.bluetooth.iconName
+            ),
+            PluginSettingsSearchEntry(
+                id: DeviceBatterySettingsSearchEntryID.sourceVendorHID,
+                title: localization.string("settings.source.vendorHID.title", defaultValue: "厂商 HID 鼠标"),
+                description: localization.string(
+                    "settings.source.vendorHID.description",
+                    defaultValue: "读取已适配鼠标的电量、充电状态、设备型号和名称。"
+                ),
+                keywords: [sourcesSectionTitle, "HID", "Rapoo", "MCHOSE"],
+                systemImage: DeviceBatteryKind.vendorHIDMouse.iconName
+            ),
+            PluginSettingsSearchEntry(
+                id: DeviceBatterySettingsSearchEntryID.lowBatteryNotification,
+                title: lowBatteryTitle,
+                description: localization.string(
+                    "settings.notification.lowBattery.description",
+                    defaultValue: "设备电量低于阈值时发送系统通知。"
+                ),
+                keywords: [notificationSectionTitle],
+                systemImage: "bell.badge"
+            ),
+        ]
+        if store.lowBatteryNotificationEnabled {
+            entries.append(
+                PluginSettingsSearchEntry(
+                    id: DeviceBatterySettingsSearchEntryID.lowBatteryThreshold,
+                    title: localization.string("settings.notification.threshold.title", defaultValue: "通知阈值"),
+                    description: localization.string(
+                        "settings.notification.threshold.description",
+                        defaultValue: "低于此百分比时提醒。"
+                    ),
+                    keywords: [notificationSectionTitle, lowBatteryTitle],
+                    systemImage: "bell.badge"
+                )
+            )
+        }
+        return entries
+    }
+
     var settingsPage: PluginSettingsPage? {
         .form(
             description: localization.string(
@@ -213,7 +315,7 @@ final class DeviceBatteryPlugin: MacToolsPlugin, PluginApplicationActivityStateH
                     title: localization.string("settings.notification.title", defaultValue: "低电量通知"),
                     systemImage: "bell.badge",
                     presentation: .edgeToEdge
-                ) { [store, viewModel, localization, lowBatteryNotificationController] _ in
+                ) { [store, viewModel, localization, lowBatteryNotificationController, weak self] _ in
                     DeviceBatterySettingsView(
                         store: store,
                         localization: localization,
@@ -238,6 +340,7 @@ final class DeviceBatteryPlugin: MacToolsPlugin, PluginApplicationActivityStateH
                                 threshold: store.lowBatteryNotificationThreshold,
                                 localization: localization
                             )
+                            self?.onStateChange?()
                         },
                         section: .notifications
                     )

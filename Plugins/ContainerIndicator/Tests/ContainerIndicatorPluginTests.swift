@@ -1472,6 +1472,86 @@ final class ContainerIndicatorPluginTests: XCTestCase {
         )
     }
 
+    func testCreationDateParserMatchesFreshISO8601FormatterAcrossFormatsAndTimeZones() {
+        let samples = [
+            "2026-10-01T12:00:00Z",
+            "2026-10-01T12:00:00.123Z",
+            "2026-10-01T12:00:00.123456Z",
+            "2026-10-01T20:00:00+08:00",
+            "2026-10-01T07:00:00-05:00",
+            "2026-10-01T20:00:00.5+08:00",
+            "1970-01-01T00:00:00Z",
+            "2026-10-01T12:00:00Z.",
+            "2026-10-01T12:00:00",
+            "",
+            "not-a-date",
+        ]
+        let originalDefaultTimeZone = NSTimeZone.default
+        defer { NSTimeZone.default = originalDefaultTimeZone }
+
+        for identifier in ["UTC", "Asia/Shanghai", "America/New_York", "Pacific/Auckland"] {
+            if let timeZone = TimeZone(identifier: identifier) {
+                NSTimeZone.default = timeZone
+            }
+            for sample in samples {
+                let reference = ISO8601DateFormatter()
+                reference.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let expected = reference.date(from: sample) ?? {
+                    reference.formatOptions = [.withInternetDateTime]
+                    return reference.date(from: sample)
+                }()
+                XCTAssertEqual(
+                    ContainerIndicatorParser.creationDate(from: sample),
+                    expected,
+                    "Mismatch for \(sample) under \(identifier)"
+                )
+            }
+        }
+    }
+
+    func testCreationDateParserHandlesSupportedFormatsAndInvalidInput() {
+        let utc = ContainerIndicatorParser.creationDate(from: "2026-10-01T12:00:00Z")
+        let fractional = ContainerIndicatorParser.creationDate(from: "2026-10-01T12:00:00.250Z")
+        let offset = ContainerIndicatorParser.creationDate(from: "2026-10-01T20:00:00+08:00")
+
+        XCTAssertNotNil(utc)
+        XCTAssertNotNil(fractional)
+        XCTAssertEqual(utc, offset)
+        XCTAssertNil(ContainerIndicatorParser.creationDate(from: "invalid"))
+    }
+
+    func testSettingsTerminalPickerExposesSearchMetadataWithoutDuplicateSearchProvider() throws {
+        let pluginWithITerm = makePlugin(
+            probe: CommandProbe(),
+            installedApplications: [.systemDefault, .iterm, .ghostty]
+        )
+        let pluginAsProtocol: any MacToolsPlugin = pluginWithITerm
+        XCTAssertFalse(
+            pluginAsProtocol is any PluginSettingsSearchProviding,
+            "Declarative form rows must not be duplicated via PluginSettingsSearchProviding"
+        )
+        let page = try XCTUnwrap(pluginWithITerm.settingsPage)
+        XCTAssertNoThrow(try PluginSettingsValidator.validate(page))
+
+        let rowWithITerm = try XCTUnwrap(settingsRows(of: pluginWithITerm).first)
+        XCTAssertEqual(rowWithITerm.systemImage, "macwindow")
+        XCTAssertTrue(rowWithITerm.keywords.contains("terminal"))
+        XCTAssertTrue(rowWithITerm.keywords.contains("shell"))
+        XCTAssertTrue(rowWithITerm.keywords.contains("container"))
+        XCTAssertTrue(rowWithITerm.keywords.contains("vm"))
+        XCTAssertTrue(rowWithITerm.keywords.contains("iTerm2"))
+
+        let pluginWithoutITerm = makePlugin(
+            probe: CommandProbe(),
+            installedApplications: [.systemDefault, .ghostty]
+        )
+        let rowWithoutITerm = try XCTUnwrap(settingsRows(of: pluginWithoutITerm).first)
+        XCTAssertFalse(
+            rowWithoutITerm.keywords.contains("iTerm2"),
+            "Uninstalled terminal aliases should not be advertised in search keywords"
+        )
+    }
+
     // MARK: - Helpers
 
     private func prepareContainerDeletion(
