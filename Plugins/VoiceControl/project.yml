@@ -5,7 +5,6 @@ settings:
 bundle:
   postBuildScripts:
     - name: Embed in-process Cua SDK
-      basedOnDependencyAnalysis: false
       script: |
         set -euo pipefail
         sdk="$SRCROOT/build/Dependencies/CuaDriver/0.38.0"
@@ -19,3 +18,12 @@ bundle:
         if [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]; then
           /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$destination/libcua_driver_sdk.dylib"
         fi
+      inputFiles:
+        - "$(SRCROOT)/scripts/plugins/prepare-cua-driver.py"
+        - "$(SRCROOT)/Plugins/VoiceControl/Vendor/CuaDriverABI/mactools-native.patch"
+        - "$(SRCROOT)/Plugins/VoiceControl/Vendor/CuaDriverABI/mactools_native.rs"
+        - "$(SRCROOT)/Plugins/VoiceControl/Vendor/CuaDriverABI/mactools_semantics.rs"
+      outputFiles:
+        - "$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Frameworks/libcua_driver_sdk.dylib"
+        - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/CuaDriver/LICENSE"
+        - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/CuaDriver/THIRD_PARTY_NOTICES.md"

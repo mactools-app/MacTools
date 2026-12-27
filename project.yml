@@ -206,10 +206,14 @@ targets:
       script: |
         "$SRCROOT/scripts/licenses/embed-app-legal-notices.sh" \
           --app-bundle "$TARGET_BUILD_DIR/$WRAPPER_NAME"
-      basedOnDependencyAnalysis: false
       inputFiles:
       - "$(SRCROOT)/LICENSE"
       - "$(SRCROOT)/Sources/Resources/ThirdPartyNotices/manifest.json"
+      - "$(SRCROOT)/Sources/Resources/ThirdPartyNotices/Sparkle-LICENSE.txt"
+      - "$(SRCROOT)/Sources/Resources/ThirdPartyNotices/PermissionFlow-LICENSE.txt"
+      - "$(SRCROOT)/Sources/Resources/ThirdPartyNotices/menubar_runcat-LICENSE.txt"
+      - "$(SRCROOT)/Sources/Resources/ThirdPartyNotices/tabler-icons-LICENSE.txt"
+      - "$(SRCROOT)/Sources/Resources/ThirdPartyNotices/MenuBarExtraAccess-LICENSE.txt"
       - "$(SRCROOT)/scripts/licenses/embed-app-legal-notices.sh"
       - "$(SRCROOT)/scripts/licenses/generate-third-party-notices.py"
       outputFiles:

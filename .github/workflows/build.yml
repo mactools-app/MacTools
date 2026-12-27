@@ -61,9 +61,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Install native Voice Assistant SDK toolchain
-        run: rustup toolchain install 1.97.1 --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
-
       - name: Show Xcode version
         id: xcode
         run: |
@@ -81,6 +78,10 @@ jobs:
             build/Dependencies/CuaDriver/0.38.0/LICENSE
             build/Dependencies/CuaDriver/0.38.0/THIRD_PARTY_NOTICES.md
           key: ${{ runner.os }}-${{ runner.arch }}-cua-sdk-v1-${{ steps.xcode.outputs.cache-key }}-${{ hashFiles('scripts/plugins/prepare-cua-driver.py', 'Plugins/VoiceControl/Vendor/CuaDriverABI/mactools-native.patch', 'Plugins/VoiceControl/Vendor/CuaDriverABI/mactools_native.rs', 'Plugins/VoiceControl/Vendor/CuaDriverABI/mactools_semantics.rs') }}
+
+      - name: Install native Voice Assistant SDK toolchain
+        if: steps.cua-sdk-cache.outputs.cache-hit != 'true'
+        run: rustup toolchain install 1.97.1 --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Install XcodeGen
         run: |
@@ -107,6 +108,12 @@ jobs:
       - name: Validate localization contracts and coverage
         run: make validate-localization
 
+      - name: Cache Swift packages
+        uses: actions/cache@v5
+        with:
+          path: build/SourcePackages
+          key: ${{ runner.os }}-spm-${{ hashFiles('project.yml') }}
+
       - name: Resolve Swift packages
         run: |
           set -euo pipefail
@@ -115,6 +122,7 @@ jobs:
               -project "${PROJECT_NAME}.xcodeproj" \
               -scheme "${SCHEME}" \
               -derivedDataPath "${DERIVED_DATA}" \
+              -clonedSourcePackagesDirPath build/SourcePackages \
               -resolvePackageDependencies; then
               exit 0
             fi
@@ -153,6 +161,7 @@ jobs:
             -configuration Debug \
             -destination "platform=macOS" \
             -derivedDataPath "${DERIVED_DATA}" \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             -disableAutomaticPackageResolution \
             -resultBundlePath build/CI-TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO \
@@ -189,10 +198,11 @@ jobs:
           PLUGIN_KIT_VERSION="$(scripts/nightly-release.py plugin-kit-version --plugins-dir Plugins)"
           xcodebuild \
             -project "${PROJECT_NAME}.xcodeproj" \
-            -scheme "${SCHEME}" \
+            -scheme MacToolsAppHost \
             -configuration Nightly \
             -destination "generic/platform=macOS" \
             -derivedDataPath "${DERIVED_DATA}" \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             -disableAutomaticPackageResolution \
             CURRENT_PROJECT_VERSION=1.1 \
             PLUGIN_CATALOG_URL="https://mactools.ggbond.app/nightly/plugins/v${PLUGIN_KIT_VERSION}/catalog.json" \
@@ -309,6 +319,7 @@ jobs:
             -configuration Release \
             -destination "generic/platform=macOS" \
             -derivedDataPath "${DERIVED_DATA}" \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             -disableAutomaticPackageResolution \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
