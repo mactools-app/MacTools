@@ -368,4 +368,137 @@ final class HomebrewPluginTests: XCTestCase {
         XCTAssertNotEqual(controller.brewPath, invalidBrewFile.path)
         XCTAssertTrue(controller.logs.contains { $0.isError })
     }
+
+    func testFormulaAndCaskWithSameNameKeepIsolatedMetadataAndDependencies() async throws {
+        let runner = FakeHomebrewCommandRunner()
+        runner.stubbedOutputs = [
+            "tap": "homebrew/core\n",
+            "list-formula": "docker 27.0.0\nhelper 1.0.0\n",
+            "list-cask": "docker 4.30.0\n",
+            "outdated": """
+            {"formulae":[{"name":"docker","installed_versions":["27.0.0"],"current_version":"27.1.0","pinned":true}],"casks":[{"name":"docker","installed_versions":["4.30.0"],"current_version":"4.32.0"}]}
+            """,
+            "info-installed": """
+            {"formulae":[{"name":"docker","desc":"Docker CLI","homepage":"https://example.com/cli","dependencies":["go"]},{"name":"helper","desc":"Helper","homepage":"https://example.com/helper","dependencies":["docker"]}],"casks":[{"token":"docker","name":["Docker Desktop"],"desc":"Docker Desktop app","homepage":"https://example.com/desktop"}]}
+            """,
+        ]
+
+        let controller = HomebrewController(runner: runner)
+        controller.isBrewAvailable = true
+        controller.brewPath = "/opt/homebrew/bin/brew"
+        controller.scanAll()
+
+        let deadline = Date().addingTimeInterval(5.0)
+        while controller.isBusy && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let formula = try XCTUnwrap(controller.installedPackages.first { $0.name == "docker" && !$0.isCask })
+        let cask = try XCTUnwrap(controller.installedPackages.first { $0.name == "docker" && $0.isCask })
+        let outdatedFormula = try XCTUnwrap(controller.outdatedPackages.first { $0.name == "docker" && !$0.isCask })
+        let outdatedCask = try XCTUnwrap(controller.outdatedPackages.first { $0.name == "docker" && $0.isCask })
+        XCTAssertEqual(formula.latestVersion, "27.1.0")
+        XCTAssertTrue(formula.isPinned)
+        XCTAssertEqual(formula.desc, "Docker CLI")
+        XCTAssertEqual(formula.homepage, "https://example.com/cli")
+        XCTAssertEqual(formula.dependencies, ["go"])
+        XCTAssertEqual(formula.requiredBy(in: controller.installedPackages), ["helper"])
+        XCTAssertEqual(outdatedFormula.desc, "Docker CLI")
+
+        XCTAssertEqual(cask.latestVersion, "4.32.0")
+        XCTAssertFalse(cask.isPinned)
+        XCTAssertEqual(cask.desc, "Docker Desktop app")
+        XCTAssertEqual(cask.homepage, "https://example.com/desktop")
+        XCTAssertEqual(cask.dependencies, [])
+        XCTAssertEqual(cask.requiredBy(in: controller.installedPackages), [])
+        XCTAssertEqual(outdatedCask.desc, "Docker Desktop app")
+    }
+
+    func testNewSearchSupersedesInFlightSearchAndEmptyQueryClears() async throws {
+        let runner = FakeHomebrewCommandRunner()
+        runner.suspendNextRun = true
+        runner.stubbedOutputs = [
+            "search-formula": "ripgrep\n",
+            "search-cask": "",
+        ]
+        let controller = HomebrewController(runner: runner)
+        controller.isBrewAvailable = true
+        controller.brewPath = "/opt/homebrew/bin/brew"
+
+        controller.search(query: "old")
+        let startDeadline = Date().addingTimeInterval(2.0)
+        while runner.runCalls.isEmpty && Date() < startDeadline {
+            await Task.yield()
+        }
+        XCTAssertEqual(runner.runCalls.first, ["search", "--formula", "old"])
+        controller.search(query: "ripgrep")
+
+        let deadline = Date().addingTimeInterval(5.0)
+        while controller.isSearching && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(controller.searchQuery, "ripgrep")
+        XCTAssertEqual(controller.searchResults.map(\.name), ["ripgrep"])
+        XCTAssertGreaterThanOrEqual(runner.cancelCount, 1)
+
+        runner.suspendNextRun = true
+        controller.search(query: "hanging")
+        let hangDeadline = Date().addingTimeInterval(2.0)
+        while !runner.runCalls.contains(["search", "--formula", "hanging"]) && Date() < hangDeadline {
+            await Task.yield()
+        }
+        controller.search(query: "   ")
+        XCTAssertEqual(controller.searchQuery, "")
+        XCTAssertTrue(controller.searchResults.isEmpty)
+        XCTAssertFalse(controller.isSearching)
+        let cancelDeadline = Date().addingTimeInterval(2.0)
+        while runner.cancelCount < 2 && Date() < cancelDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(runner.cancelCount, 2)
+
+        let idleCancels = runner.cancelCount
+        controller.cancelCurrentOperation()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(runner.cancelCount, idleCancels)
+    }
+
+    func testBusyCommandCancelsSearchBeforeEmptySearchRaceAndHonorsCancelDuringPriorCancel() async throws {
+        let runner = FakeHomebrewCommandRunner()
+        runner.suspendNextRun = true
+        runner.suspendCancelCompletion = true
+        let controller = HomebrewController(runner: runner)
+        controller.isBrewAvailable = true
+        controller.brewPath = "/opt/homebrew/bin/brew"
+
+        controller.search(query: "alpha")
+        let startDeadline = Date().addingTimeInterval(2.0)
+        while runner.runCalls.isEmpty && Date() < startDeadline {
+            await Task.yield()
+        }
+
+        let pkg = BrewPackage(
+            name: "wget",
+            version: "",
+            latestVersion: "",
+            isCask: false,
+            desc: "",
+            homepage: "",
+            isOutdated: false,
+            isPinned: false
+        )
+        controller.install(package: pkg)
+        controller.search(query: "")
+        controller.search(query: "blocked-while-busy")
+        controller.cancelCurrentOperation()
+        runner.releaseCancelCompletion()
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while controller.isBusy && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(runner.runCalls, [["search", "--formula", "alpha"]])
+        XCTAssertGreaterThanOrEqual(runner.cancelCount, 1)
+    }
 }

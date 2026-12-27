@@ -73,11 +73,20 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
     private let ejectVolume: @Sendable (EjectableVolume) async throws -> Void
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools", category: "EjectDiskPlugin")
     private var isEjecting = false
-    private var isDetecting = false
+    private var isCanonicalDiscovering = false
     private var ejectableVolumes: [EjectableVolume] = []
     private var lastErrorMessage: String?
-    private var discoveryTask: Task<Void, Never>?
+    private var panelDiscoveryTask: Task<Void, Never>?
+    private var panelDiscoveryToken: UUID?
     private var visiblePanelItems: Set<String> = []
+
+    private var isDetecting: Bool {
+        panelDiscoveryToken != nil || isCanonicalDiscovering
+    }
+
+    private var isBusy: Bool {
+        isDetecting || isEjecting
+    }
 
     init(
         localization: PluginLocalization = PluginLocalization(bundle: .main),
@@ -98,7 +107,7 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
         PluginPanelRowState(
             subtitle: subtitle,
             isOn: false,
-            isEnabled: !isDetecting && !isEjecting && !ejectableVolumes.isEmpty,
+            isEnabled: !isBusy && !ejectableVolumes.isEmpty,
             isAvailable: true,
             detail: nil,
             errorMessage: lastErrorMessage
@@ -133,7 +142,7 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
         guard reference.key.actionID == ActionID.ejectAll else {
             return .unavailable(PluginKitLocalization.actionUnavailable)
         }
-        return isDetecting || isEjecting
+        return isBusy
             ? .unavailable(subtitle)
             : .available
     }
@@ -142,9 +151,7 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
 
     func deactivate(reason _: PluginDeactivationReason) {
         visiblePanelItems.removeAll()
-        discoveryTask?.cancel()
-        discoveryTask = nil
-        isDetecting = false
+        cancelPanelDiscovery()
     }
 
     func panelItemDidBecomeVisible(_ surface: String) {
@@ -153,7 +160,9 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
         }
         let wasHidden = visiblePanelItems.isEmpty
         visiblePanelItems.insert(surface)
-        if wasHidden { discoverEjectableVolumes() }
+        if wasHidden, !isCanonicalDiscovering, !isEjecting {
+            discoverEjectableVolumes()
+        }
     }
 
     func panelItemDidBecomeHidden(_ surface: String) {
@@ -161,9 +170,7 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
             return
         }
 
-        discoveryTask?.cancel()
-        discoveryTask = nil
-        isDetecting = false
+        cancelPanelDiscovery()
     }
 
     func handleAction(_ action: PluginPanelAction) {
@@ -190,6 +197,11 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
         }
 
+        guard !isBusy else {
+            let reason = subtitle
+            return ActionExecutionHandle { .failed(message: reason) }
+        }
+
         return ActionExecutionHandle { [weak self] in
             guard let self else { return .cancelled }
             return await self.performCanonicalEject()
@@ -197,6 +209,23 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     // MARK: - Private
+
+    private func nonEmptyErrorMessage(_ message: String) -> String {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty
+            ? localization.string("error.ejectFailed", defaultValue: "推出失败")
+            : trimmed
+    }
+
+    private func cancelPanelDiscovery() {
+        let wasPanelDetecting = panelDiscoveryToken != nil
+        panelDiscoveryTask?.cancel()
+        panelDiscoveryTask = nil
+        panelDiscoveryToken = nil
+        if wasPanelDetecting {
+            onStateChange?()
+        }
+    }
 
     private var subtitle: String {
         if isEjecting {
@@ -216,38 +245,40 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     private func discoverEjectableVolumes() {
-        discoveryTask?.cancel()
-        isDetecting = true
+        panelDiscoveryTask?.cancel()
+        let token = UUID()
+        panelDiscoveryToken = token
         lastErrorMessage = nil
         onStateChange?()
 
-        discoveryTask = Task { @MainActor [weak self] in
+        panelDiscoveryTask = Task { @MainActor [weak self] in
             guard let self else { return }
 
             do {
                 let volumes = try await self.discoverVolumes()
-                guard !Task.isCancelled else { return }
+                guard self.panelDiscoveryToken == token else { return }
+                self.panelDiscoveryToken = nil
+                self.panelDiscoveryTask = nil
 
                 self.ejectableVolumes = volumes
-                self.isDetecting = false
-                self.discoveryTask = nil
                 self.logger.debug("Found \(volumes.count) ejectable mounted volumes")
                 self.onStateChange?()
             } catch {
-                guard !Task.isCancelled else { return }
+                guard self.panelDiscoveryToken == token else { return }
+                self.panelDiscoveryToken = nil
+                self.panelDiscoveryTask = nil
 
+                let message = self.nonEmptyErrorMessage(error.localizedDescription)
                 self.ejectableVolumes = []
-                self.isDetecting = false
-                self.discoveryTask = nil
-                self.lastErrorMessage = error.localizedDescription
-                self.logger.error("Failed to discover ejectable disks: \(error.localizedDescription)")
+                self.lastErrorMessage = message
+                self.logger.error("Failed to discover ejectable disks: \(message)")
                 self.onStateChange?()
             }
         }
     }
 
     private func ejectAllDisks() {
-        guard !isDetecting, !isEjecting, !ejectableVolumes.isEmpty else { return }
+        guard !isBusy, !ejectableVolumes.isEmpty else { return }
 
         isEjecting = true
         lastErrorMessage = nil
@@ -273,16 +304,32 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
         var successCount = 0
         var failedVolumes: [EjectableVolume] = []
         var errorMessages: [String] = []
+        var wasCancelled = false
 
-        for volume in volumes {
+        for (index, volume) in volumes.enumerated() {
+            if Task.isCancelled {
+                wasCancelled = true
+                failedVolumes.append(contentsOf: volumes[index...])
+                break
+            }
             do {
                 try await ejectVolume(volume)
                 successCount += 1
                 logger.info("Successfully ejected volume: \(volume.id)")
+            } catch is CancellationError {
+                wasCancelled = true
+                failedVolumes.append(contentsOf: volumes[index...])
+                break
             } catch {
+                if Task.isCancelled {
+                    wasCancelled = true
+                    failedVolumes.append(contentsOf: volumes[index...])
+                    break
+                }
+                let message = nonEmptyErrorMessage(error.localizedDescription)
                 failedVolumes.append(volume)
-                errorMessages.append("- \(volume.name): \(error.localizedDescription)")
-                logger.error("Failed to eject volume '\(volume.id)': \(error.localizedDescription)")
+                errorMessages.append("- \(volume.name): \(message)")
+                logger.error("Failed to eject volume '\(volume.id)': \(message)")
             }
         }
 
@@ -295,35 +342,51 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
                 errorMessages.count,
                 errorMessages.joined(separator: "\n")
             )
-        return EjectOutcome(failedVolumes: failedVolumes, errorMessage: errorMessage)
+        return EjectOutcome(
+            failedVolumes: failedVolumes,
+            errorMessage: errorMessage,
+            wasCancelled: wasCancelled
+        )
     }
 
     private func performCanonicalEject() async -> ActionExecutionResult {
-        guard !isDetecting, !isEjecting else {
+        guard !Task.isCancelled else {
+            return .cancelled
+        }
+        guard !isBusy else {
             return .failed(message: subtitle)
         }
 
-        isDetecting = true
+        isCanonicalDiscovering = true
         lastErrorMessage = nil
         onStateChange?()
 
         let volumes: [EjectableVolume]
         do {
             volumes = try await discoverVolumes()
-        } catch {
-            isDetecting = false
-            lastErrorMessage = error.localizedDescription
+        } catch is CancellationError {
+            isCanonicalDiscovering = false
             onStateChange?()
-            return .failed(message: error.localizedDescription)
+            return .cancelled
+        } catch {
+            isCanonicalDiscovering = false
+            if Task.isCancelled {
+                onStateChange?()
+                return .cancelled
+            }
+            let message = nonEmptyErrorMessage(error.localizedDescription)
+            lastErrorMessage = message
+            onStateChange?()
+            return .failed(message: message)
         }
 
         guard !Task.isCancelled else {
-            isDetecting = false
+            isCanonicalDiscovering = false
             onStateChange?()
             return .cancelled
         }
 
-        isDetecting = false
+        isCanonicalDiscovering = false
         ejectableVolumes = volumes
         guard !volumes.isEmpty else {
             onStateChange?()
@@ -341,7 +404,7 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
         lastErrorMessage = outcome.errorMessage
         onStateChange?()
 
-        if Task.isCancelled {
+        if outcome.wasCancelled || Task.isCancelled {
             return .cancelled
         }
         if let errorMessage = outcome.errorMessage {
@@ -354,4 +417,5 @@ final class EjectDiskPlugin: MacToolsPlugin, PluginActionProviding {
 private struct EjectOutcome {
     let failedVolumes: [EjectableVolume]
     let errorMessage: String?
+    let wasCancelled: Bool
 }

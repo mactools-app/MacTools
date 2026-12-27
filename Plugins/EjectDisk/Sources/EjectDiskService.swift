@@ -33,7 +33,7 @@ struct EjectableVolume: Equatable, Sendable {
     }
 
     var id: String {
-        deviceIdentifier ?? mountURLs[0].standardizedFileURL.path
+        deviceIdentifier ?? mountURLs.first?.standardizedFileURL.path ?? name
     }
 }
 
@@ -166,31 +166,167 @@ enum EjectDiskService {
     }
 
     static func eject(_ volume: EjectableVolume) async throws {
-        guard let mountURL = volume.mountURLs.first(where: isMounted) else {
-            return
+        try await eject(
+            volume,
+            mountedVolumePaths: currentMountedVolumePaths,
+            unmountAndEject: defaultUnmountAndEject,
+            unmountVolume: defaultUnmountVolume,
+            runDiskutil: defaultRunDiskutil
+        )
+    }
+
+    static func eject(
+        _ volume: EjectableVolume,
+        mountedVolumePaths: @escaping @Sendable () -> Set<String>?,
+        unmountAndEject: @escaping @Sendable (URL) async throws -> Void,
+        unmountVolume: @escaping @Sendable (URL) async throws -> Void,
+        runDiskutil: @escaping @Sendable ([String]) async throws -> DiskutilResult
+    ) async throws {
+        try Task.checkCancellation()
+        guard !volume.mountURLs.isEmpty else {
+            throw EjectDiskServiceError.missingMountPoint
         }
 
-        do {
-            try await Task.detached(priority: .userInitiated) {
-                try NSWorkspace.shared.unmountAndEjectDevice(at: mountURL)
-            }.value
-            return
-        } catch {
-            guard isMounted(mountURL) else {
+        let targetURLs: [URL]
+        if let initialMounted = mountedVolumePaths() {
+            let currentlyMounted = volume.mountURLs.filter {
+                initialMounted.contains($0.standardizedFileURL.path)
+            }
+            guard !currentlyMounted.isEmpty else {
                 return
             }
+            targetURLs = currentlyMounted
+        } else {
+            targetURLs = volume.mountURLs
+        }
 
-            if volume.isLocal == false {
-                try await unmountVolume(at: mountURL)
-                return
+        for (index, mountURL) in targetURLs.enumerated() {
+            try Task.checkCancellation()
+            if index > 0,
+               let currentMounted = mountedVolumePaths(),
+               !currentMounted.contains(mountURL.standardizedFileURL.path) {
+                continue
             }
 
-            let result = try await runDiskutil(arguments: ["eject", mountURL.path])
-            guard result.terminationStatus == 0 else {
-                throw EjectDiskServiceError.ejectFailed(
-                    primaryError: error.localizedDescription,
-                    fallbackError: result.errorOutput
-                )
+            do {
+                try await unmountAndEject(mountURL)
+            } catch {
+                if error is CancellationError || Task.isCancelled {
+                    throw CancellationError()
+                }
+
+                if let currentMounted = mountedVolumePaths(),
+                   !currentMounted.contains(mountURL.standardizedFileURL.path) {
+                    continue
+                }
+
+                if volume.isLocal == false {
+                    do {
+                        try await unmountVolume(mountURL)
+                    } catch let fallbackError {
+                        if fallbackError is CancellationError || Task.isCancelled {
+                            throw CancellationError()
+                        }
+                        if let currentMounted = mountedVolumePaths(),
+                           !currentMounted.contains(mountURL.standardizedFileURL.path) {
+                            continue
+                        }
+                        throw EjectDiskServiceError.ejectFailed(
+                            primaryError: error.localizedDescription,
+                            fallbackError: fallbackError.localizedDescription
+                        )
+                    }
+                    continue
+                }
+
+                let result: DiskutilResult
+                do {
+                    result = try await runDiskutil(["eject", mountURL.path])
+                } catch let fallbackError {
+                    if fallbackError is CancellationError || Task.isCancelled {
+                        throw CancellationError()
+                    }
+                    if let currentMounted = mountedVolumePaths(),
+                       !currentMounted.contains(mountURL.standardizedFileURL.path) {
+                        continue
+                    }
+                    throw EjectDiskServiceError.ejectFailed(
+                        primaryError: error.localizedDescription,
+                        fallbackError: fallbackError.localizedDescription
+                    )
+                }
+
+                guard result.succeeded else {
+                    throw EjectDiskServiceError.ejectFailed(
+                        primaryError: error.localizedDescription,
+                        fallbackError: result.failureDescription(primaryError: error.localizedDescription)
+                    )
+                }
+            }
+        }
+    }
+
+    static func runProcess(
+        executableURL: URL,
+        arguments: [String]
+    ) async throws -> DiskutilResult {
+        try Task.checkCancellation()
+        let processBox = LockedProcessBox()
+
+        return try await withTaskCancellationHandler {
+            let process = Process()
+            process.executableURL = executableURL
+            process.arguments = arguments
+
+            let standardOutput = Pipe()
+            let standardError = Pipe()
+            process.standardOutput = standardOutput
+            process.standardError = standardError
+
+            let exitStream = AsyncStream<Void>.makeStream()
+            process.terminationHandler = { _ in
+                exitStream.continuation.yield()
+                exitStream.continuation.finish()
+            }
+
+            do {
+                try processBox.launch(process)
+            } catch {
+                process.terminationHandler = nil
+                exitStream.continuation.finish()
+                throw error
+            }
+            defer {
+                processBox.clear()
+            }
+
+            async let outputData = drainPipe(standardOutput)
+            async let errorData = drainPipe(standardError)
+
+            var exitIterator = exitStream.stream.makeAsyncIterator()
+            _ = await exitIterator.next()
+
+            let (stdout, stderr) = await (outputData, errorData)
+            if processBox.isCancelled || Task.isCancelled {
+                throw CancellationError()
+            }
+
+            return DiskutilResult(
+                terminationStatus: process.terminationStatus,
+                terminationReason: process.terminationReason,
+                standardOutput: stdout,
+                standardError: stderr
+            )
+        } onCancel: {
+            processBox.cancel()
+        }
+    }
+
+    private static func drainPipe(_ pipe: Pipe) async -> Data {
+        let handle = pipe.fileHandleForReading
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: (try? handle.readToEnd()) ?? Data())
             }
         }
     }
@@ -213,15 +349,23 @@ enum EjectDiskService {
         return String(cString: bsdName)
     }
 
-    private static func isMounted(_ url: URL) -> Bool {
-        let targetPath = url.standardizedFileURL.path
-        return FileManager.default.mountedVolumeURLs(
+    private static func currentMountedVolumePaths() -> Set<String>? {
+        guard let urls = FileManager.default.mountedVolumeURLs(
             includingResourceValuesForKeys: nil,
             options: []
-        )?.contains { $0.standardizedFileURL.path == targetPath } == true
+        ) else {
+            return nil
+        }
+        return Set(urls.map { $0.standardizedFileURL.path })
     }
 
-    private static func unmountVolume(at url: URL) async throws {
+    private static func defaultUnmountAndEject(at url: URL) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try NSWorkspace.shared.unmountAndEjectDevice(at: url)
+        }.value
+    }
+
+    private static func defaultUnmountVolume(at url: URL) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             FileManager.default.unmountVolume(at: url, options: []) { error in
                 if let error {
@@ -233,55 +377,127 @@ enum EjectDiskService {
         }
     }
 
-    private static func runDiskutil(arguments: [String]) async throws -> DiskutilResult {
-        try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
-            process.arguments = arguments
-
-            let standardOutput = Pipe()
-            let standardError = Pipe()
-            process.standardOutput = standardOutput
-            process.standardError = standardError
-
-            try process.run()
-            let outputData = standardOutput.fileHandleForReading.readDataToEndOfFile()
-            let errorData = standardError.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-
-            return DiskutilResult(
-                terminationStatus: process.terminationStatus,
-                standardOutput: outputData,
-                standardError: errorData
-            )
-        }.value
+    private static func defaultRunDiskutil(arguments: [String]) async throws -> DiskutilResult {
+        try await runProcess(
+            executableURL: URL(fileURLWithPath: "/usr/sbin/diskutil"),
+            arguments: arguments
+        )
     }
 }
 
-private struct DiskutilResult: Sendable {
+struct DiskutilResult: Equatable, Sendable {
     let terminationStatus: Int32
+    let terminationReason: Process.TerminationReason
     let standardOutput: Data
     let standardError: Data
+
+    init(
+        terminationStatus: Int32,
+        terminationReason: Process.TerminationReason = .exit,
+        standardOutput: Data = Data(),
+        standardError: Data = Data()
+    ) {
+        self.terminationStatus = terminationStatus
+        self.terminationReason = terminationReason
+        self.standardOutput = standardOutput
+        self.standardError = standardError
+    }
+
+    var succeeded: Bool {
+        terminationReason == .exit && terminationStatus == 0
+    }
 
     var errorOutput: String {
         let error = String(data: standardError, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard error.isEmpty else { return error }
+        if !error.isEmpty {
+            return error
+        }
         return String(data: standardOutput, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
+
+    var processFailureSummary: String {
+        switch terminationReason {
+        case .exit:
+            return "diskutil exited with status \(terminationStatus)"
+        case .uncaughtSignal:
+            return "diskutil terminated by signal \(terminationStatus)"
+        @unknown default:
+            return "diskutil failed with status \(terminationStatus)"
+        }
+    }
+
+    func failureDescription(primaryError: String) -> String {
+        let output = errorOutput
+        if !output.isEmpty {
+            return output
+        }
+        let trimmedPrimary = primaryError.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedPrimary.isEmpty {
+            return processFailureSummary
+        }
+        return "\(trimmedPrimary) (\(processFailureSummary))"
+    }
 }
 
-private enum EjectDiskServiceError: LocalizedError {
+enum EjectDiskServiceError: LocalizedError, Equatable {
     case volumeEnumerationFailed
+    case missingMountPoint
     case ejectFailed(primaryError: String, fallbackError: String)
 
     var errorDescription: String? {
         switch self {
         case .volumeEnumerationFailed:
             return "Unable to enumerate mounted volumes"
+        case .missingMountPoint:
+            return "No mount point available for volume"
         case let .ejectFailed(primaryError, fallbackError):
-            return fallbackError.isEmpty ? primaryError : fallbackError
+            let trimmedFallback = fallbackError.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedFallback.isEmpty {
+                return trimmedFallback
+            }
+            let trimmedPrimary = primaryError.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedPrimary.isEmpty {
+                return trimmedPrimary
+            }
+            return "Eject failed"
+        }
+    }
+}
+
+private final class LockedProcessBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    func launch(_ process: Process) throws {
+        try lock.withLock {
+            guard !cancelled else {
+                throw CancellationError()
+            }
+            try process.run()
+            self.process = process
+        }
+    }
+
+    func clear() {
+        lock.withLock {
+            self.process = nil
+        }
+    }
+
+    func cancel() {
+        let runningProcess: Process? = lock.withLock {
+            cancelled = true
+            return process
+        }
+        if let runningProcess, runningProcess.isRunning {
+            runningProcess.terminate()
         }
     }
 }

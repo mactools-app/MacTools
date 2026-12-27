@@ -17,11 +17,37 @@ enum RecognitionKind: Sendable {
     }
 }
 
-struct RecognitionResult: Sendable {
+struct RecognitionResult: Sendable, Equatable {
     let lines: [String]
     /// Vision uses normalized rectangles with a bottom-left origin.
-
     var barcodeRects: [CGRect] = []
+
+    static func clampNormalizedRect(_ rect: CGRect) -> CGRect? {
+        guard !rect.isInfinite,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite else {
+            return nil
+        }
+        let x0 = rect.origin.x
+        let x1 = x0 + rect.size.width
+        let y0 = rect.origin.y
+        let y1 = y0 + rect.size.height
+        if rect.size.width > 0, rect.size.height > 0,
+           x0 >= 0, x0 < 1, x1 <= 1,
+           y0 >= 0, y0 < 1, y1 <= 1 {
+            return rect
+        }
+        let minX = max(0, min(x0, x1))
+        let maxX = min(1, max(x0, x1))
+        let minY = max(0, min(y0, y1))
+        let maxY = min(1, max(y0, y1))
+        let width = maxX - minX
+        let height = maxY - minY
+        guard width > 0, height > 0 else {
+            return nil
+        }
+        return CGRect(x: minX, y: minY, width: width, height: height)
+    }
 }
 
 /// Reject stale results even when Vision finishes after cancellation.
@@ -31,6 +57,7 @@ final class RecognitionSession {
 
     private let recognize: Recognize
     private var task: Task<Void, Never>?
+    private var generation: UInt64 = 0
 
     init(recognize: @escaping Recognize = { image, kind in
         try await VisionRecognition.shared.recognize(image, kind: kind)
@@ -44,14 +71,24 @@ final class RecognitionSession {
     func start(_ image: CGImage, kind: RecognitionKind,
                onResult: @escaping @MainActor (Result<RecognitionResult, Error>) -> Void) -> Task<Void, Never> {
         cancel()
+        let activeGeneration = generation
         let work = Task { [weak self, recognize] in
+            defer {
+                if let self, self.generation == activeGeneration {
+                    self.task = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
+
             let result: Result<RecognitionResult, Error>
             do {
                 result = .success(try await recognize(image, kind))
+            } catch is CancellationError {
+                return
             } catch {
                 result = .failure(error)
             }
-            guard !Task.isCancelled, let self else { return }
+            guard let self, self.generation == activeGeneration, !Task.isCancelled else { return }
             self.task = nil
             onResult(result)
         }
@@ -60,6 +97,7 @@ final class RecognitionSession {
     }
 
     func cancel() {
+        generation &+= 1
         task?.cancel()
         task = nil
     }
@@ -67,37 +105,94 @@ final class RecognitionSession {
 
 /// Serialize expensive requests away from the main actor.
 actor VisionRecognition {
+    struct TextObservation: Sendable {
+        let text: String?
+        let boundingBox: CGRect
+    }
+
+    struct BarcodeObservation: Sendable {
+        let payload: String?
+        let boundingBox: CGRect
+    }
+
     static let shared = VisionRecognition()
     static let languages = ["zh-Hans", "en-US"]
 
+    static func textResult(from observations: [TextObservation]) -> RecognitionResult {
+        let fragments = observations.compactMap { observation -> TextLayout.Fragment? in
+            guard let rawText = observation.text else { return nil }
+            let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty,
+                  let box = RecognitionResult.clampNormalizedRect(observation.boundingBox) else {
+                return nil
+            }
+            return TextLayout.Fragment(text: text, box: box)
+        }
+        return RecognitionResult(lines: TextLayout.lines(from: fragments))
+    }
+
+    static func barcodeResult(from observations: [BarcodeObservation]) -> RecognitionResult {
+        var payloads: [String] = []
+        var rects: [CGRect] = []
+        for observation in observations {
+            if let payload = observation.payload?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !payload.isEmpty {
+                payloads.append(payload)
+            }
+            if let rect = RecognitionResult.clampNormalizedRect(observation.boundingBox) {
+                rects.append(rect)
+            }
+        }
+        return RecognitionResult(lines: payloads, barcodeRects: rects)
+    }
+
     func recognize(_ image: CGImage, kind: RecognitionKind) async throws -> RecognitionResult {
         try Task.checkCancellation()
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        let result: RecognitionResult
         switch kind {
         case .text:
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
             request.recognitionLanguages = Self.languages
-            try handler.perform([request])
-            let fragments = (request.results ?? []).compactMap { observation -> TextLayout.Fragment? in
-                guard let text = observation.topCandidates(1).first?.string else { return nil }
-                return TextLayout.Fragment(text: text, box: observation.boundingBox)
+            try await perform(request, on: image)
+            let observations = (request.results ?? []).map { observation in
+                TextObservation(
+                    text: observation.topCandidates(1).first?.string,
+                    boundingBox: observation.boundingBox
+                )
             }
-            result = RecognitionResult(lines: TextLayout.lines(from: fragments))
+            return Self.textResult(from: observations)
         case .barcode:
             let request = VNDetectBarcodesRequest()
-            try handler.perform([request])
-            let found = request.results ?? []
-            result = RecognitionResult(lines: found.compactMap(\.payloadStringValue),
-                                       barcodeRects: found.map(\.boundingBox))
+            try await perform(request, on: image)
+            let observations = (request.results ?? []).map { observation in
+                BarcodeObservation(
+                    payload: observation.payloadStringValue,
+                    boundingBox: observation.boundingBox
+                )
+            }
+            return Self.barcodeResult(from: observations)
+        }
+    }
+
+    private func perform(_ request: VNRequest, on image: CGImage) async throws {
+        nonisolated(unsafe) let cancellableRequest = request
+        try await withTaskCancellationHandler {
+            let handler = VNImageRequestHandler(cgImage: image, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                try Task.checkCancellation()
+                throw error
+            }
+        } onCancel: {
+            cancellableRequest.cancel()
         }
         try Task.checkCancellation()
-        return result
     }
 
     func warmUp() async {
+        guard !Task.isCancelled else { return }
         guard let ctx = CGContext(data: nil, width: 200, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)

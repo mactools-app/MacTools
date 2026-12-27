@@ -333,4 +333,92 @@ final class DeviceBatterySamplingPolicyTests: XCTestCase {
         XCTAssertNil(reading)
     }
 
+    func testJBLSensorParserHandlesTruncatedPacketsAndSlicesSafely() {
+        let headerAndPrefix: [UInt8] = [
+            0x00, 0xDD, 0x03, 0x00, 0x01, 0x00,
+            0x2F, 0x00, 0x00, 0x00,
+            0x0C, 0x00, 0x03, 0x00, 0x1A, 0x04, 0x0A, 0x00,
+            0x10, 0x01, 0x00, 0x80, 0x12, 0x00, 0x02, 0x00,
+            0x08, 0x87
+        ]
+        let leftFeature: [UInt8] = [0x0D, 0x00, 0x01, 0x00, 0x64]
+        let rightFeature: [UInt8] = [0x0E, 0x00, 0x01, 0x00, 0x64]
+        let caseFeature: [UInt8] = [0x03, 0x1F, 0x01, 0x00, 0x34]
+        let trailingFooter: [UInt8] = [
+            0x34, 0x00, 0x01, 0x00, 0xFF,
+            0x01, 0x1F, 0x03, 0x00, 0x19, 0x0A, 0x0A
+        ]
+        let fullBytes = headerAndPrefix + leftFeature + rightFeature + caseFeature + trailingFooter
+
+        for length in 0...14 {
+            XCTAssertNil(
+                JBLSenseLiteBLEBatteryParser.parseBatteryNotification(Data(fullBytes.prefix(length)))
+            )
+        }
+
+        let truncatedBeforeLeftLevel = Data(headerAndPrefix + leftFeature.dropLast())
+        XCTAssertNil(
+            JBLSenseLiteBLEBatteryParser.parseBatteryNotification(truncatedBeforeLeftLevel)
+        )
+
+        let truncatedBeforeRightLevel = Data(headerAndPrefix + leftFeature + rightFeature.dropLast())
+        XCTAssertEqual(
+            JBLSenseLiteBLEBatteryParser.parseBatteryNotification(truncatedBeforeRightLevel),
+            JBLSenseLiteBLEBatteryParser.BatteryReading(
+                leftBattery: 100,
+                rightBattery: nil,
+                caseBattery: nil,
+                isValid: true
+            )
+        )
+
+        let padded = Data([0xAA, 0xBB, 0xCC]) + Data(fullBytes) + Data([0xDD])
+        let nonZeroStartSlice = padded[3..<(3 + fullBytes.count)]
+        XCTAssertEqual(nonZeroStartSlice.startIndex, 3)
+        XCTAssertEqual(
+            JBLSenseLiteBLEBatteryParser.parseBatteryNotification(nonZeroStartSlice),
+            JBLSenseLiteBLEBatteryParser.BatteryReading(
+                leftBattery: 100,
+                rightBattery: 100,
+                caseBattery: 52,
+                isValid: true
+            )
+        )
+    }
+
+    func testJBLSensorParserIgnoresHeaderBytesAndOutOfRangeBatteryLevels() {
+        let featureInHeaderLengthField = Data([
+            0x00, 0xDD, 0x03, 0x00, 0x01, 0x00,
+            0x0D, 0x00, 0x01, 0x00,
+            0x50, 0x00, 0x00, 0x00, 0x00
+        ])
+        XCTAssertNil(JBLSenseLiteBLEBatteryParser.parseBatteryNotification(featureInHeaderLengthField))
+
+        let mixedBoundaryAndSentinelPacket = Data([
+            0x00, 0xDD, 0x03, 0x00, 0x01, 0x00,
+            0x0F, 0x00, 0x00, 0x00,
+            0x0D, 0x00, 0x01, 0x00, 0x00,
+            0x0E, 0x00, 0x01, 0x00, 0x64,
+            0x03, 0x1F, 0x01, 0x00, 0xFF
+        ])
+        XCTAssertEqual(
+            JBLSenseLiteBLEBatteryParser.parseBatteryNotification(mixedBoundaryAndSentinelPacket),
+            JBLSenseLiteBLEBatteryParser.BatteryReading(
+                leftBattery: 0,
+                rightBattery: 100,
+                caseBattery: nil,
+                isValid: true
+            )
+        )
+
+        let allOutOfRangePacket = Data([
+            0x00, 0xDD, 0x03, 0x00, 0x01, 0x00,
+            0x0F, 0x00, 0x00, 0x00,
+            0x0D, 0x00, 0x01, 0x00, 0x65,
+            0x0E, 0x00, 0x01, 0x00, 0x7F,
+            0x03, 0x1F, 0x01, 0x00, 0xFF
+        ])
+        XCTAssertNil(JBLSenseLiteBLEBatteryParser.parseBatteryNotification(allOutOfRangePacket))
+    }
+
 }

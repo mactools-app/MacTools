@@ -77,6 +77,38 @@ final class EmptyTrashPluginTests: XCTestCase {
         XCTAssertEqual(requestCount, 1)
     }
 
+    func testStaleCountRefreshDoesNotOverwriteNewerCount() async throws {
+        let firstGate = AsyncGate()
+        let callCounter = TrashCountProbe(itemCount: 5)
+        let plugin = EmptyTrashPlugin(
+            countItems: {
+                let callNumber = await callCounter.nextCallNumber()
+                if callNumber == 1 {
+                    await firstGate.enterAndWait()
+                    return 99
+                }
+                return 5
+            },
+            countRefreshDelay: .zero
+        )
+
+        plugin.panelItemDidBecomeVisible("control")
+        await firstGate.waitUntilEntered()
+
+        plugin.refresh()
+        await waitForRequestCount(2, counter: callCounter)
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        XCTAssertEqual(plugin.rowState.subtitle, "5 个项目")
+
+        await firstGate.resume()
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        XCTAssertEqual(plugin.rowState.subtitle, "5 个项目")
+    }
+
     func testCanonicalActionCountsAndEmptiesWithoutOpeningThePanel() async throws {
         let counter = TrashCountProbe(itemCount: 3)
         let emptyProbe = TrashEmptyProbe()
@@ -131,6 +163,88 @@ final class EmptyTrashPluginTests: XCTestCase {
         XCTAssertEqual(emptyCount, 0)
     }
 
+    func testUserCancelledAppleScriptEmptyReturnsCancelledWithoutPermissionError() async throws {
+        var guidanceRequests: [String] = []
+        let plugin = EmptyTrashPlugin(
+            countItems: { 3 },
+            emptyItems: {
+                try await EmptyTrashPlugin.emptyTrashViaAppleScript { _ in
+                    (output: nil, errorNumber: -128, errorMessage: "User canceled.")
+                }
+            },
+            countRefreshDelay: .zero
+        )
+        plugin.requestPermissionGuidance = { guidanceRequests.append($0) }
+        let reference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+
+        let result = try await plugin.beginAction(
+            ActionInvocation(reference: reference, source: .test, mode: .background)
+        ).result()
+
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertNil(plugin.rowState.errorMessage)
+        XCTAssertEqual(plugin.rowState.subtitle, "3 个项目")
+        XCTAssertTrue(plugin.permissionState(for: "automation").isGranted)
+        XCTAssertTrue(guidanceRequests.isEmpty)
+        XCTAssertEqual(plugin.actionAvailability(for: reference), .available)
+    }
+
+    func testAppleScriptAutomationDeniedMarksPermissionAndRequestsGuidance() async throws {
+        var guidanceRequests: [String] = []
+        let plugin = EmptyTrashPlugin(
+            countItems: { 2 },
+            emptyItems: {
+                try await EmptyTrashPlugin.emptyTrashViaAppleScript { _ in
+                    (output: nil, errorNumber: -1743, errorMessage: "Not authorized to send Apple events to Finder.")
+                }
+            },
+            countRefreshDelay: .zero
+        )
+        plugin.requestPermissionGuidance = { guidanceRequests.append($0) }
+        let reference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+
+        let result = try await plugin.beginAction(
+            ActionInvocation(reference: reference, source: .test, mode: .background)
+        ).result()
+
+        guard case let .failed(message) = result else {
+            return XCTFail("Expected permission denial failure, got \(result)")
+        }
+        XCTAssertFalse(message.isEmpty)
+        XCTAssertEqual(plugin.rowState.errorMessage, message)
+        XCTAssertFalse(plugin.permissionState(for: "automation").isGranted)
+        XCTAssertEqual(plugin.permissionState(for: "automation").footnote, message)
+        XCTAssertEqual(guidanceRequests, ["automation"])
+    }
+
+    func testAppleScriptGeneralFinderErrorSurfacesDetailWithoutPermissionError() async throws {
+        var guidanceRequests: [String] = []
+        let detail = "The operation can’t be completed because the item is in use."
+        let plugin = EmptyTrashPlugin(
+            countItems: { 2 },
+            emptyItems: {
+                try await EmptyTrashPlugin.emptyTrashViaAppleScript { _ in
+                    (output: nil, errorNumber: -8072, errorMessage: detail)
+                }
+            },
+            countRefreshDelay: .zero
+        )
+        plugin.requestPermissionGuidance = { guidanceRequests.append($0) }
+        let reference = try XCTUnwrap(plugin.actionCatalogEntries.first?.reference)
+
+        let result = try await plugin.beginAction(
+            ActionInvocation(reference: reference, source: .test, mode: .background)
+        ).result()
+
+        guard case let .failed(message) = result else {
+            return XCTFail("Expected Finder failure, got \(result)")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(plugin.rowState.errorMessage, detail)
+        XCTAssertTrue(plugin.permissionState(for: "automation").isGranted)
+        XCTAssertTrue(guidanceRequests.isEmpty)
+    }
+
     private func waitForRequestCount(
         _ expectedRequestCount: Int,
         counter: TrashCountProbe,
@@ -163,6 +277,11 @@ private actor TrashCountProbe {
         self.itemCount = itemCount
     }
 
+    func nextCallNumber() -> Int {
+        requestCount += 1
+        return requestCount
+    }
+
     func countItems() async -> Int {
         requestCount += 1
         return itemCount
@@ -182,5 +301,35 @@ private actor TrashEmptyProbe {
 
     func emptyCount() -> Int {
         count
+    }
+}
+
+private actor AsyncGate {
+    private var entered = false
+    private var resumed = false
+    private var enterWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+    func enterAndWait() async {
+        entered = true
+        enterWaiter?.resume()
+        enterWaiter = nil
+        guard !resumed else { return }
+        await withCheckedContinuation { continuation in
+            releaseWaiter = continuation
+        }
+    }
+
+    func waitUntilEntered() async {
+        guard !entered else { return }
+        await withCheckedContinuation { continuation in
+            enterWaiter = continuation
+        }
+    }
+
+    func resume() {
+        resumed = true
+        releaseWaiter?.resume()
+        releaseWaiter = nil
     }
 }

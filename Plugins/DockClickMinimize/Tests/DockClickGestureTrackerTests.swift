@@ -89,6 +89,25 @@ final class DockClickGestureTrackerTests: XCTestCase {
                                     frontmostApplication: previousApp, observedAt: 3_000_000_000))
     }
 
+    func testSubsequentMouseDownAdvancesGenerationToInvalidatePreviousClick() throws {
+        var tracker = DockClickGestureTracker()
+        tracker.reset(frontmostApplication: destinationApp, at: 1_000_000_000)
+
+        let firstDown = try event(.leftMouseDown, at: 2_000_000_000)
+        let firstUp = try event(.leftMouseUp, at: 2_100_000_000)
+        XCTAssertNil(tracker.handle(type: .leftMouseDown, event: firstDown,
+                                    frontmostApplication: destinationApp, observedAt: 2_000_000_001))
+        let completedGeneration = tracker.generation
+        XCTAssertEqual(tracker.handle(type: .leftMouseUp, event: firstUp,
+                                      frontmostApplication: destinationApp, observedAt: 2_100_000_001), destinationApp)
+        XCTAssertEqual(tracker.generation, completedGeneration)
+
+        let secondDown = try event(.leftMouseDown, at: 2_150_000_000, flags: .maskCommand)
+        XCTAssertNil(tracker.handle(type: .leftMouseDown, event: secondDown,
+                                    frontmostApplication: destinationApp, observedAt: 2_150_000_001))
+        XCTAssertNotEqual(tracker.generation, completedGeneration)
+    }
+
     private func event(
         _ type: CGEventType,
         at timestamp: CGEventTimestamp,

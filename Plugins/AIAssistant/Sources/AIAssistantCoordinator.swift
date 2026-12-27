@@ -31,7 +31,7 @@ final class AIAssistantCoordinator {
     private weak var panelController: AIAssistantPanelControlling?
     private let localization: PluginLocalization
 
-    private var sessionID = UUID()
+    private var requestGeneration: UInt64 = 0
     private var activeTask: Task<Void, Never>?
     private var lastSourceText: String?
     private var lastPrompt: AIAssistantPrompt?
@@ -69,12 +69,15 @@ final class AIAssistantCoordinator {
 
     // MARK: - Session state
 
-    /// Whether a session for this prompt still holds recoverable state (a
-    /// running task or a finished snapshot). Used to reopen instead of
-    /// recapturing.
+    /// Whether a session for this prompt currently has a presentable snapshot
+    /// that can be reopened without recapturing.
     func hasSession(forPromptID promptID: String) -> Bool {
         guard lastPrompt?.id == promptID else { return false }
-        return activeTask != nil || finishedSnapshot != nil || snapshot.phase != .idle
+        return hasPresentableSession
+    }
+
+    private var hasPresentableSession: Bool {
+        snapshot.phase != .idle
     }
 
     var isPanelVisible: Bool {
@@ -84,6 +87,7 @@ final class AIAssistantCoordinator {
     /// Shows the retained session again without recapturing text or issuing a
     /// new provider request.
     func reopenSession() {
+        guard hasPresentableSession else { return }
         isPanelDismissedByUser = false
         panelController?.show(snapshot: snapshot)
     }
@@ -95,19 +99,43 @@ final class AIAssistantCoordinator {
         context: SelectedTextCaptureContext = SelectedTextCaptureContext(),
         useClipboardWhenNoSelection: Bool = false
     ) {
-        lastUsesClipboardFallback = useClipboardWhenNoSelection
+        let isSamePrompt = lastPrompt?.id == prompt.id
+        let retainedResult: AIProcessResult?
+        if isSamePrompt {
+            retainedResult = snapshot.result ?? snapshot.retainedResult
+        } else {
+            finishedSnapshot = nil
+            if snapshot != .idle {
+                snapshot = .idle
+            }
+            retainedResult = nil
+        }
+
+        lastPrompt = prompt
+        lastSourceText = nil
         lastCaptureContext = context
-        let changeCount = clipboardChangeCountProvider()
-        let clipboardText = useClipboardWhenNoSelection ? clipboardTextProvider() : nil
-        let stableClipboardText = clipboardChangeCountProvider() == changeCount ? clipboardText : nil
-        retainResultForRerun()
-        activeTask?.cancel()
-        activeTask = Task { [weak self] in
-            await self?.runProcessing(
+        lastUsesClipboardFallback = useClipboardWhenNoSelection
+
+        let clipboardChangeCount: Int?
+        let stableClipboardText: String?
+        if useClipboardWhenNoSelection {
+            let changeCount = clipboardChangeCountProvider()
+            let clipboardText = clipboardTextProvider()
+            stableClipboardText = clipboardChangeCountProvider() == changeCount ? clipboardText : nil
+            clipboardChangeCount = changeCount
+        } else {
+            clipboardChangeCount = nil
+            stableClipboardText = nil
+        }
+
+        launchTask { coordinator, generation in
+            await coordinator.runProcessing(
                 prompt: prompt,
                 context: context,
                 clipboardText: stableClipboardText,
-                clipboardChangeCount: useClipboardWhenNoSelection ? changeCount : nil
+                clipboardChangeCount: clipboardChangeCount,
+                retainedResult: retainedResult,
+                generation: generation
             )
         }
     }
@@ -145,23 +173,20 @@ final class AIAssistantCoordinator {
     /// Cancels the in-flight task and restores the last finished view without
     /// discarding the session.
     func stop() {
-        activeTask?.cancel()
-        activeTask = nil
         if let finishedSnapshot {
+            cancelActiveRequest()
+            lastSourceText = finishedSnapshot.sourceText
+            isPanelDismissedByUser = false
             snapshot = finishedSnapshot
+            panelController?.show(snapshot: snapshot)
         } else {
-            sessionID = UUID()
-            snapshot = .idle
+            discard()
         }
-        isPanelDismissedByUser = false
-        panelController?.show(snapshot: snapshot)
     }
 
     /// Cancels the task and discards the session, closing the panel.
     func discard() {
-        sessionID = UUID()
-        activeTask?.cancel()
-        activeTask = nil
+        cancelActiveRequest()
         lastSourceText = nil
         lastPrompt = nil
         lastCaptureContext = nil
@@ -180,16 +205,41 @@ final class AIAssistantCoordinator {
 
     // MARK: - Processing
 
+    private func cancelActiveRequest() {
+        requestGeneration &+= 1
+        activeTask?.cancel()
+        activeTask = nil
+    }
+
+    private func isActiveGeneration(_ generation: UInt64) -> Bool {
+        !Task.isCancelled && requestGeneration == generation
+    }
+
+    private func launchTask(
+        _ operation: @escaping @MainActor (AIAssistantCoordinator, UInt64) async -> Void
+    ) {
+        cancelActiveRequest()
+        let generation = requestGeneration
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.requestGeneration == generation {
+                    self.activeTask = nil
+                }
+            }
+            guard self.isActiveGeneration(generation) else { return }
+            await operation(self, generation)
+        }
+    }
+
     private func runProcessing(
         prompt: AIAssistantPrompt,
         context: SelectedTextCaptureContext,
         clipboardText: String?,
-        clipboardChangeCount: Int?
+        clipboardChangeCount: Int?,
+        retainedResult: AIProcessResult?,
+        generation: UInt64
     ) async {
-        let currentSessionID = UUID()
-        sessionID = currentSessionID
-        lastSourceText = nil
-        lastPrompt = prompt
         panelController?.close()
 
         // Metadata only: never log the prompt name or captured user text.
@@ -198,7 +248,7 @@ final class AIAssistantCoordinator {
         // Capture before showing the panel, using the target resolved when the action began.
         let result = await selectedTextCapturePipeline.capture(context: context)
 
-        guard !Task.isCancelled, sessionID == currentSessionID else { return }
+        guard isActiveGeneration(generation) else { return }
 
         guard let sourceText = result.text?.trimmingCharacters(in: .whitespacesAndNewlines),
               !sourceText.isEmpty
@@ -208,20 +258,35 @@ final class AIAssistantCoordinator {
                 if let text = clipboardText?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !text.isEmpty {
                     lastSourceText = text
-                    await process(sourceText: text, prompt: prompt, sessionID: currentSessionID)
+                    await process(
+                        sourceText: text,
+                        prompt: prompt,
+                        retainedResult: retainedResult,
+                        generation: generation
+                    )
                 } else {
-                    setError(.missingClipboardText, sourceText: nil)
-                    present(snapshot)
+                    presentFinishedError(
+                        .missingClipboardText,
+                        sourceText: nil,
+                        retainedResult: retainedResult
+                    )
                 }
                 return
             }
             AIAssistantLog.capture.error("Capture failed, reason: \(result.failureReason ?? "missingSelection", privacy: .public)")
             if result.failureReason == AIAssistantPanelError.permissionRequired.message(localization: localization) {
-                setError(.permissionRequired, sourceText: nil)
+                presentFinishedError(
+                    .permissionRequired,
+                    sourceText: nil,
+                    retainedResult: retainedResult
+                )
             } else {
-                setError(.missingSelection, sourceText: nil)
+                presentFinishedError(
+                    .missingSelection,
+                    sourceText: nil,
+                    retainedResult: retainedResult
+                )
             }
-            present(snapshot)
             return
         }
 
@@ -230,40 +295,60 @@ final class AIAssistantCoordinator {
 
         lastSourceText = sourceText
         if result.strategyID == .simulatedCopy {
-            retainResultForRerun()
             present(AIAssistantPanelSnapshot(
                 phase: .awaitingConfirmation,
                 sourceText: sourceText,
                 result: nil,
                 errorMessage: nil,
-                retainedResult: snapshot.retainedResult
+                retainedResult: retainedResult
             ))
             return
         }
-        await process(sourceText: sourceText, prompt: prompt, sessionID: currentSessionID)
+        await process(
+            sourceText: sourceText,
+            prompt: prompt,
+            retainedResult: retainedResult,
+            generation: generation
+        )
     }
 
     private func process(
         sourceText: String,
         prompt: AIAssistantPrompt,
-        sessionID currentSessionID: UUID
+        retainedResult: AIProcessResult?,
+        generation: UInt64
     ) async {
-        guard !Task.isCancelled, sessionID == currentSessionID else { return }
-
-        let retained = snapshot.result ?? snapshot.retainedResult
-
         let providerResult = providerFactory()
         let provider: ResolvedAIProvider
         switch providerResult {
         case let .success(resolved):
             provider = resolved
         case let .failure(error):
-            present(AIAssistantPanelSnapshot(
+            let trimmedMessage = error.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = trimmedMessage.isEmpty
+                ? AIAssistantPanelError.missingConfiguration.message(localization: localization)
+                : trimmedMessage
+            presentFinished(AIAssistantPanelSnapshot(
                 phase: .error(.missingConfiguration),
                 sourceText: sourceText,
                 result: nil,
-                errorMessage: error.message,
-                retainedResult: retained
+                errorMessage: message,
+                retainedResult: retainedResult
+            ))
+            return
+        }
+
+        let renderedPrompt: String
+        do {
+            renderedPrompt = try PromptRenderer(template: prompt.template).render(text: sourceText)
+        } catch {
+            let message = Self.userFacingMessage(for: error, localization: localization)
+            presentFinished(AIAssistantPanelSnapshot(
+                phase: .error(.requestFailed(message)),
+                sourceText: sourceText,
+                result: nil,
+                errorMessage: message,
+                retainedResult: retainedResult
             ))
             return
         }
@@ -273,12 +358,10 @@ final class AIAssistantCoordinator {
             sourceText: sourceText,
             result: nil,
             errorMessage: nil,
-            retainedResult: retained
+            retainedResult: retainedResult
         ))
 
         do {
-            try Task.checkCancellation()
-            let renderedPrompt = try PromptRenderer(template: prompt.template).render(text: sourceText)
             var configuration = provider.configuration
             configuration.temperature = prompt.temperature
             var result = try await provider.client.complete(
@@ -291,7 +374,7 @@ final class AIAssistantCoordinator {
             result.sourceText = sourceText
             result.promptName = prompt.normalizedName
 
-            guard !Task.isCancelled, sessionID == currentSessionID else { return }
+            guard isActiveGeneration(generation) else { return }
 
             finish(AIAssistantPanelSnapshot(
                 phase: .success,
@@ -303,7 +386,7 @@ final class AIAssistantCoordinator {
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, sessionID == currentSessionID else { return }
+            guard isActiveGeneration(generation) else { return }
 
             let message = Self.userFacingMessage(for: error, localization: localization)
             finish(AIAssistantPanelSnapshot(
@@ -311,7 +394,7 @@ final class AIAssistantCoordinator {
                 sourceText: sourceText,
                 result: nil,
                 errorMessage: message,
-                retainedResult: retained
+                retainedResult: retainedResult
             ))
         }
     }
@@ -323,6 +406,25 @@ final class AIAssistantCoordinator {
         isPanelDismissedByUser = false
         snapshot = newSnapshot
         panelController?.show(snapshot: snapshot)
+    }
+
+    private func presentFinished(_ newSnapshot: AIAssistantPanelSnapshot) {
+        finishedSnapshot = newSnapshot
+        present(newSnapshot)
+    }
+
+    private func presentFinishedError(
+        _ error: AIAssistantPanelError,
+        sourceText: String?,
+        retainedResult: AIProcessResult?
+    ) {
+        presentFinished(AIAssistantPanelSnapshot(
+            phase: .error(error),
+            sourceText: sourceText,
+            result: nil,
+            errorMessage: error.message(localization: localization),
+            retainedResult: retainedResult
+        ))
     }
 
     /// Applies a run completion (success or failure). When the user hid the
@@ -341,12 +443,14 @@ final class AIAssistantCoordinator {
               let sourceText = lastSourceText, !sourceText.isEmpty,
               let prompt = lastPrompt else { return }
 
-        activeTask?.cancel()
-        activeTask = Task { [weak self] in
-            guard let self else { return }
-            let currentSessionID = UUID()
-            self.sessionID = currentSessionID
-            await self.process(sourceText: sourceText, prompt: prompt, sessionID: currentSessionID)
+        let retainedResult = snapshot.result ?? snapshot.retainedResult
+        launchTask { coordinator, generation in
+            await coordinator.process(
+                sourceText: sourceText,
+                prompt: prompt,
+                retainedResult: retainedResult,
+                generation: generation
+            )
         }
     }
 
@@ -354,13 +458,15 @@ final class AIAssistantCoordinator {
         guard snapshot.phase != .awaitingConfirmation else { return }
         guard let prompt = lastPrompt else { return }
 
-        if let sourceText = lastSourceText {
-            activeTask?.cancel()
-            activeTask = Task { [weak self] in
-                guard let self else { return }
-                let currentSessionID = UUID()
-                self.sessionID = currentSessionID
-                await self.process(sourceText: sourceText, prompt: prompt, sessionID: currentSessionID)
+        if let sourceText = lastSourceText, !sourceText.isEmpty {
+            let retainedResult = snapshot.result ?? snapshot.retainedResult
+            launchTask { coordinator, generation in
+                await coordinator.process(
+                    sourceText: sourceText,
+                    prompt: prompt,
+                    retainedResult: retainedResult,
+                    generation: generation
+                )
             }
         } else {
             // The previous run failed before any text was captured.
@@ -376,33 +482,16 @@ final class AIAssistantCoordinator {
         let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let prompt = lastPrompt else { return }
 
+        let retainedResult = snapshot.result ?? snapshot.retainedResult
         lastSourceText = trimmed
-        activeTask?.cancel()
-        activeTask = Task { [weak self] in
-            guard let self else { return }
-            let currentSessionID = UUID()
-            self.sessionID = currentSessionID
-            await self.process(sourceText: trimmed, prompt: prompt, sessionID: currentSessionID)
+        launchTask { coordinator, generation in
+            await coordinator.process(
+                sourceText: trimmed,
+                prompt: prompt,
+                retainedResult: retainedResult,
+                generation: generation
+            )
         }
-    }
-
-    /// Keeps the most recent successful result visible across a rerun so
-    /// editing the source or a failed request never blanks the output.
-    private func retainResultForRerun() {
-        if let current = snapshot.result ?? snapshot.retainedResult, snapshot.phase == .success {
-            snapshot.retainedResult = current
-        }
-    }
-
-    private func setError(_ error: AIAssistantPanelError, sourceText: String?) {
-        snapshot = AIAssistantPanelSnapshot(
-            phase: .error(error),
-            sourceText: sourceText,
-            result: nil,
-            errorMessage: error.message(localization: localization),
-            retainedResult: snapshot.retainedResult
-        )
-        finishedSnapshot = snapshot
     }
 
     private func copy(_ text: String?) {

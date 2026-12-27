@@ -35,6 +35,8 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
         configuration: OpenAICompatibleConfiguration,
         apiKey: String
     ) async throws -> AIProcessResult {
+        try Task.checkCancellation()
+
         var messages: [OpenAIChatCompletionsRequest.Message] = []
         if let systemPrompt, !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             messages.append(
@@ -62,34 +64,8 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
         request.setValue(apiKey, forHTTPHeaderField: "api-key")
         request.httpBody = try JSONEncoder().encode(requestBody)
 
-        let data: Data
-        let response: HTTPURLResponse
-
-        do {
-            (data, response) = try await httpClient.data(for: request)
-        } catch let error as OpenAICompatibleClientError {
-            throw error
-        } catch {
-            AIAssistantLog.provider.error("completion request transport error")
-            throw OpenAICompatibleClientError.requestFailed
-        }
-
-        guard (200 ... 299).contains(response.statusCode) else {
-            let serverMessage = Self.extractErrorMessage(from: data)
-            // Log the status code only: response bodies can echo prompt content.
-            AIAssistantLog.provider.error(
-                "completion request failed with status \(response.statusCode, privacy: .private)"
-            )
-
-            if response.statusCode == 401 || response.statusCode == 403 {
-                throw OpenAICompatibleClientError.unauthorized(message: serverMessage)
-            }
-
-            let detail = serverMessage ?? "HTTP \(response.statusCode)"
-            throw OpenAICompatibleClientError.requestFailed(message: detail)
-        }
-
-        let decoded = try decodeResponse(from: data)
+        let (data, response) = try await performDataRequest(request, operation: "completion")
+        let decoded = try decodeResponse(from: data, response: response)
         return AIProcessResult(
             providerTitle: localization.string("openAIClient.providerTitle", defaultValue: "AI 助手"),
             text: decoded.content,
@@ -105,6 +81,8 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
         configuration: OpenAICompatibleConfiguration,
         apiKey: String
     ) async throws -> [String] {
+        try Task.checkCancellation()
+
         var request = URLRequest(
             url: try configuration.modelsEndpointURL(),
             cachePolicy: .reloadIgnoringLocalCacheData,
@@ -115,23 +93,40 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue(apiKey, forHTTPHeaderField: "api-key")
 
+        let (data, _) = try await performDataRequest(request, operation: "models")
+        return try decodeModelsResponse(from: data)
+    }
+
+    private func performDataRequest(
+        _ request: URLRequest,
+        operation: String
+    ) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: HTTPURLResponse
 
         do {
             (data, response) = try await httpClient.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
         } catch let error as OpenAICompatibleClientError {
             throw error
         } catch {
-            AIAssistantLog.provider.error("models request transport error")
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            AIAssistantLog.provider.error("\(operation, privacy: .public) request transport error")
             throw OpenAICompatibleClientError.requestFailed
         }
+
+        try Task.checkCancellation()
 
         guard (200 ... 299).contains(response.statusCode) else {
             let serverMessage = Self.extractErrorMessage(from: data)
             // Log the status code only: response bodies can echo prompt content.
             AIAssistantLog.provider.error(
-                "models request failed with status \(response.statusCode, privacy: .private)"
+                "\(operation, privacy: .public) request failed with status \(response.statusCode, privacy: .private)"
             )
 
             if response.statusCode == 401 || response.statusCode == 403 {
@@ -142,75 +137,227 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
             throw OpenAICompatibleClientError.requestFailed(message: detail)
         }
 
-        return try decodeModelsResponse(from: data)
+        return (data, response)
     }
 
     /// Extracts a user-presentable error message from a non-2xx response body.
     /// For valid JSON (object or array) only an explicit message-like field is
     /// used; JSON payloads without such a field return `nil` so raw provider
-    /// text (which can echo prompt content) is never surfaced. The trimmed
-    /// raw-text fallback applies only to non-JSON bodies.
+    /// text (which can echo prompt content) is never surfaced.
     private static func extractErrorMessage(from data: Data) -> String? {
-        if let json = try? JSONSerialization.jsonObject(with: data) {
-            guard let json = json as? [String: Any] else { return nil }
-            if let errorObj = json["error"] as? [String: Any],
-               let msg = errorObj["message"] as? String,
-               !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return msg.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if let msg = json["message"] as? String,
-               !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return msg.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+        let cleanData = strippingUTF8BOM(from: data)
+        guard !cleanData.isEmpty else { return nil }
+
+        switch extractJSONError(from: cleanData, allowTopLevelMessage: true) {
+        case let .message(message):
+            return message
+        case .jsonWithoutMessage:
+            return nil
+        case .notJSON:
+            break
+        }
+
+        guard let text = String(data: cleanData, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !text.isEmpty,
+            !text.hasPrefix("{"),
+            !text.hasPrefix("["),
+            text.count <= 400,
+            !looksLikeMarkup(text)
+        else {
             return nil
         }
-        if let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !text.isEmpty,
-           text.count <= 400,
-           !text.lowercased().contains("<html") {
-            return text
+        return text
+    }
+
+    private enum JSONErrorExtraction {
+        case notJSON
+        case jsonWithoutMessage
+        case message(String)
+    }
+
+    private static func extractJSONError(
+        from data: Data,
+        allowTopLevelMessage: Bool
+    ) -> JSONErrorExtraction {
+        guard let json = try? JSONSerialization.jsonObject(with: data) else {
+            return .notJSON
+        }
+
+        if let dict = json as? [String: Any] {
+            if let message = extractErrorMessage(from: dict, allowTopLevelMessage: allowTopLevelMessage) {
+                return .message(message)
+            }
+            return .jsonWithoutMessage
+        }
+
+        if let array = json as? [[String: Any]] {
+            for dict in array {
+                if let message = extractErrorMessage(from: dict, allowTopLevelMessage: allowTopLevelMessage) {
+                    return .message(message)
+                }
+            }
+            return .jsonWithoutMessage
+        }
+
+        return .jsonWithoutMessage
+    }
+
+    private static func extractErrorMessage(
+        from json: [String: Any],
+        allowTopLevelMessage: Bool
+    ) -> String? {
+        if let errorObj = json["error"] as? [String: Any] {
+            if let message = trimmedNonEmptyString(errorObj["message"]) {
+                return message
+            }
+            if let detail = trimmedNonEmptyString(errorObj["detail"]) {
+                return detail
+            }
+        }
+        if let errorString = trimmedNonEmptyString(json["error"]) {
+            return errorString
+        }
+        if allowTopLevelMessage {
+            if let message = trimmedNonEmptyString(json["message"]) {
+                return message
+            }
+            if let detail = trimmedNonEmptyString(json["detail"]) {
+                return detail
+            }
+            if let detailObj = json["detail"] as? [String: Any],
+               let message = trimmedNonEmptyString(detailObj["message"]) {
+                return message
+            }
         }
         return nil
     }
 
+    private static func looksLikeMarkup(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        return lowered.contains("<html")
+            || lowered.contains("<!doctype")
+            || lowered.contains("<body")
+            || lowered.contains("<head")
+            || lowered.hasPrefix("<?xml")
+    }
+
+    private static func trimmedNonEmptyString(_ value: Any?) -> String? {
+        guard let text = value as? String else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func strippingUTF8BOM(from data: Data) -> Data {
+        let bom: [UInt8] = [0xEF, 0xBB, 0xBF]
+        guard data.starts(with: bom) else { return data }
+        return Data(data.dropFirst(bom.count))
+    }
+
     private func decodeModelsResponse(from data: Data) throws -> [String] {
+        let cleanData = Self.strippingUTF8BOM(from: data)
         let response: OpenAIModelsResponse
 
         do {
-            response = try JSONDecoder().decode(OpenAIModelsResponse.self, from: data)
+            response = try JSONDecoder().decode(OpenAIModelsResponse.self, from: cleanData)
         } catch {
+            if case let .message(serverMessage) = Self.extractJSONError(
+                from: cleanData,
+                allowTopLevelMessage: false
+            ) {
+                throw OpenAICompatibleClientError.requestFailed(message: serverMessage)
+            }
             throw OpenAICompatibleClientError.parseFailed
         }
 
-        let models = response.data
+        if let error = response.error, error.isActive {
+            throw OpenAICompatibleClientError.requestFailed(message: error.message)
+        }
+
+        guard let entries = response.data else {
+            throw OpenAICompatibleClientError.parseFailed
+        }
+
+        return entries
             .map(\.id)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-
-        return models
     }
 
-    private func decodeResponse(from data: Data) throws -> (content: String, reasoningContent: String?) {
-        let response: OpenAIChatCompletionsResponse
+    private func decodeResponse(
+        from data: Data,
+        response: HTTPURLResponse
+    ) throws -> (content: String, reasoningContent: String?) {
+        let cleanData = Self.strippingUTF8BOM(from: data)
 
-        do {
-            response = try JSONDecoder().decode(OpenAIChatCompletionsResponse.self, from: data)
-        } catch {
+        if let decoded = try? JSONDecoder().decode(OpenAIChatCompletionsResponse.self, from: cleanData) {
+            if let error = decoded.error, error.isActive {
+                throw OpenAICompatibleClientError.requestFailed(message: error.message)
+            }
+
+            guard let content = decoded.choices?.first?.message.content else {
+                throw OpenAICompatibleClientError.parseFailed
+            }
+
+            let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedContent.isEmpty else {
+                throw OpenAICompatibleClientError.emptyResponse
+            }
+
+            let trimmedReasoning = decoded.choices?.first?.message.reasoningContent?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmedContent, trimmedReasoning?.isEmpty == false ? trimmedReasoning : nil)
+        }
+
+        if case let .message(serverMessage) = Self.extractJSONError(
+            from: cleanData,
+            allowTopLevelMessage: false
+        ) {
+            throw OpenAICompatibleClientError.requestFailed(message: serverMessage)
+        }
+
+        return try decodeSSEResponse(from: cleanData, response: response)
+    }
+
+    /// Fallback for proxies that return complete SSE bodies despite `stream: false`.
+    private func decodeSSEResponse(
+        from data: Data,
+        response: HTTPURLResponse
+    ) throws -> (content: String, reasoningContent: String?) {
+        let text = String(decoding: data, as: UTF8.self)
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard response.mimeType?.lowercased() == "text/event-stream" || lines.contains(where: { $0.hasPrefix("data:") }) else {
             throw OpenAICompatibleClientError.parseFailed
         }
 
-        guard let content = response.choices.first?.message.content else {
-            throw OpenAICompatibleClientError.parseFailed
+        let decoder = JSONDecoder()
+        var content = ""
+        var reasoning = ""
+        var sawPayload = false
+
+        for line in lines where line.hasPrefix("data:") {
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard !payload.isEmpty else { continue }
+            if payload == "[DONE]" { sawPayload = true; break }
+            sawPayload = true
+            guard let chunk = try? decoder.decode(OpenAIChatCompletionsStreamChunk.self, from: Data(payload.utf8)) else {
+                throw OpenAICompatibleClientError.parseFailed
+            }
+            if let error = chunk.error, error.isActive {
+                throw OpenAICompatibleClientError.requestFailed(message: error.message)
+            }
+            if let choice = chunk.choices?.first {
+                content.append(choice.delta?.content ?? choice.message?.content ?? "")
+                reasoning.append(choice.delta?.reasoningContent ?? choice.message?.reasoningContent ?? "")
+            }
         }
 
         let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedContent.isEmpty else {
-            throw OpenAICompatibleClientError.emptyResponse
+            throw sawPayload ? OpenAICompatibleClientError.emptyResponse : OpenAICompatibleClientError.parseFailed
         }
-
-        let trimmedReasoning = response.choices.first?.message.reasoningContent?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (trimmedContent, trimmedReasoning?.isEmpty == false ? trimmedReasoning : nil)
+        let trimmedReasoning = reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmedContent, trimmedReasoning.isEmpty ? nil : trimmedReasoning)
     }
 }
 
@@ -287,12 +434,13 @@ private struct OpenAIModelsResponse: Decodable {
         let id: String
     }
 
-    let data: [Model]
+    let data: [Model]?
+    let error: OpenAIJSONError?
 }
 
 private struct OpenAIChatCompletionsResponse: Decodable {
     struct Message: Decodable {
-        let content: String
+        let content: String?
         let reasoningContent: String?
 
         enum CodingKeys: String, CodingKey {
@@ -305,5 +453,102 @@ private struct OpenAIChatCompletionsResponse: Decodable {
         let message: Message
     }
 
-    let choices: [Choice]
+    let choices: [Choice]?
+    let error: OpenAIJSONError?
+}
+
+private struct OpenAIChatCompletionsStreamChunk: Decodable {
+    struct Payload: Decodable {
+        let content: String?
+        let reasoningContent: String?
+
+        enum CodingKeys: String, CodingKey {
+            case content
+            case reasoningContent = "reasoning_content"
+        }
+    }
+
+    struct Choice: Decodable {
+        let delta: Payload?
+        let message: Payload?
+    }
+
+    let choices: [Choice]?
+    let error: OpenAIJSONError?
+}
+
+private struct OpenAIJSONError: Decodable {
+    let isActive: Bool
+    let message: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case message
+        case detail
+    }
+
+    private struct DynamicKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+        }
+
+        init?(intValue: Int) {
+            nil
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        if let singleValue = try? decoder.singleValueContainer() {
+            if singleValue.decodeNil() {
+                isActive = false
+                message = nil
+                return
+            }
+            if let flag = try? singleValue.decode(Bool.self) {
+                isActive = flag
+                message = nil
+                return
+            }
+            if let code = try? singleValue.decode(Int.self) {
+                isActive = code != 0
+                message = nil
+                return
+            }
+            if let text = try? singleValue.decode(String.self) {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                isActive = !trimmed.isEmpty
+                message = trimmed.isEmpty ? nil : trimmed
+                return
+            }
+        }
+
+        if let container = try? decoder.container(keyedBy: CodingKeys.self) {
+            if let rawMessage = try? container.decodeIfPresent(String.self, forKey: .message) {
+                let trimmed = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    isActive = true
+                    message = trimmed
+                    return
+                }
+            }
+            if let rawDetail = try? container.decodeIfPresent(String.self, forKey: .detail) {
+                let trimmed = rawDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    isActive = true
+                    message = trimmed
+                    return
+                }
+            }
+            if let allKeys = try? decoder.container(keyedBy: DynamicKey.self) {
+                isActive = !allKeys.allKeys.isEmpty
+                message = nil
+                return
+            }
+        }
+
+        isActive = true
+        message = nil
+    }
 }

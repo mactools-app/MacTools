@@ -412,6 +412,291 @@ final class AIAssistantCoordinatorTests: XCTestCase {
         XCTAssertEqual(panelController.shownSnapshots.last?.result?.text, "处理结果")
     }
 
+    func testStaleSlowCompletionAndErrorDoNotOverwriteNewerReprocess() async {
+        let client = ScriptedProcessingClient()
+        let coordinator = makeCoordinator(client: client)
+
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        await waitForAsyncCondition { await client.pendingCount() == 1 }
+
+        coordinator.handle(.reprocess(sourceText: "更新文本"))
+        await waitForAsyncCondition { await client.pendingCount() == 2 }
+
+        await client.resumeLast(with: .success(Self.makeResult(text: "最新结果", sourceText: "更新文本")))
+        await waitForCondition(coordinator) { $0.phase == .success && $0.result?.text == "最新结果" }
+
+        await client.resumeFirst(with: .success(Self.makeResult(text: "过期结果", sourceText: "你好世界")))
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.snapshot.phase, .success)
+        XCTAssertEqual(coordinator.snapshot.sourceText, "更新文本")
+        XCTAssertEqual(coordinator.snapshot.result?.text, "最新结果")
+
+        coordinator.handle(.reprocess(sourceText: "第三版"))
+        await waitForAsyncCondition { await client.pendingCount() == 1 }
+
+        coordinator.handle(.reprocess(sourceText: "第四版"))
+        await waitForAsyncCondition { await client.pendingCount() == 2 }
+
+        await client.resumeLast(with: .success(Self.makeResult(text: "第四版结果", sourceText: "第四版")))
+        await waitForCondition(coordinator) { $0.phase == .success && $0.result?.text == "第四版结果" }
+
+        await client.resumeFirst(with: .failure(OpenAICompatibleClientError.unauthorized))
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.snapshot.phase, .success)
+        XCTAssertEqual(coordinator.snapshot.sourceText, "第四版")
+        XCTAssertEqual(coordinator.snapshot.result?.text, "第四版结果")
+    }
+
+    func testRapidSupersededStartProcessingAndDiscardSkipStaleCapture() async {
+        let client = StubProcessingClient(result: .success(Self.makeResult()))
+        let coordinator = makeCoordinator(client: client)
+
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        coordinator.handle(.discard)
+        await Task.yield()
+
+        XCTAssertEqual(capturePipeline.captureCount, 0)
+        XCTAssertEqual(client.callCount, 0)
+        XCTAssertEqual(coordinator.snapshot, .idle)
+        XCTAssertFalse(coordinator.hasSession(forPromptID: "translate"))
+
+        coordinator.handle(.reprocess(sourceText: "不应触发"))
+        XCTAssertEqual(client.callCount, 0)
+
+        let summarizePrompt = Self.makePrompt(id: "summarize", name: "总结", template: "请总结：{{text}}")
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        coordinator.startProcessing(prompt: summarizePrompt)
+
+        await waitForPhase(coordinator) { $0 == .success }
+
+        XCTAssertEqual(capturePipeline.captureCount, 1)
+        XCTAssertEqual(client.callCount, 1)
+        XCTAssertEqual(coordinator.snapshot.result?.promptName, "总结")
+        XCTAssertTrue(coordinator.hasSession(forPromptID: "summarize"))
+        XCTAssertFalse(coordinator.hasSession(forPromptID: "translate"))
+    }
+
+    func testStopDuringReprocessIgnoresLateCompletionAndRestoresSourceTextForRetry() async {
+        let client = ScriptedProcessingClient(autoResults: [.success(Self.makeResult(text: "初次结果"))])
+        let coordinator = makeCoordinator(client: client)
+
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        await waitForPhase(coordinator) { $0 == .success }
+
+        coordinator.handle(.reprocess(sourceText: "编辑文本"))
+        await waitForAsyncCondition { await client.pendingCount() == 1 }
+
+        coordinator.handle(.stop)
+        XCTAssertEqual(coordinator.snapshot.phase, .success)
+        XCTAssertEqual(coordinator.snapshot.sourceText, "你好世界")
+        XCTAssertEqual(coordinator.snapshot.result?.text, "初次结果")
+
+        await client.resumeFirst(with: .success(Self.makeResult(text: "过期编辑结果", sourceText: "编辑文本")))
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.snapshot.phase, .success)
+        XCTAssertEqual(coordinator.snapshot.sourceText, "你好世界")
+        XCTAssertEqual(coordinator.snapshot.result?.text, "初次结果")
+
+        coordinator.handle(.retry)
+        await waitForAsyncCondition { await client.pendingCount() == 1 }
+        let prompts = await client.receivedPrompts
+        XCTAssertEqual(prompts.last, "请翻译：你好世界")
+        await client.cancelAllPending()
+    }
+
+    func testStopWithoutFinishedSnapshotDiscardsSessionAndClosesPanel() async {
+        let client = ScriptedProcessingClient()
+        let coordinator = makeCoordinator(client: client)
+
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        await waitForAsyncCondition { await client.pendingCount() == 1 }
+        XCTAssertTrue(panelController.isVisible)
+
+        coordinator.handle(.stop)
+
+        XCTAssertEqual(coordinator.snapshot, .idle)
+        XCTAssertFalse(panelController.isVisible)
+        XCTAssertGreaterThan(panelController.closedCount, 0)
+        XCTAssertFalse(coordinator.hasSession(forPromptID: "translate"))
+
+        await client.resumeFirst(with: .success(Self.makeResult(text: "迟到结果")))
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.snapshot, .idle)
+        XCTAssertFalse(panelController.isVisible)
+        XCTAssertFalse(coordinator.hasSession(forPromptID: "translate"))
+    }
+
+    func testWhitespaceOnlyInputsAndInvalidTemplateDoNotInvokeProvider() async {
+        capturePipeline = StubCapturePipeline(result: .success("   \n\t  "))
+        let client = StubProcessingClient(result: .success(Self.makeResult()))
+        let coordinator = makeCoordinator(client: client, clipboardTextProvider: { " \n\t " })
+
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        await waitForPhase(coordinator) { $0 == .error(.missingSelection) }
+        XCTAssertEqual(client.callCount, 0)
+
+        coordinator.startProcessing(prompt: Self.makePrompt(), useClipboardWhenNoSelection: true)
+        await waitForPhase(coordinator) { $0 == .error(.missingClipboardText) }
+        XCTAssertEqual(client.callCount, 0)
+
+        capturePipeline.outcome = .success("你好世界")
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        await waitForPhase(coordinator) { $0 == .success }
+        XCTAssertEqual(client.callCount, 1)
+
+        coordinator.handle(.reprocess(sourceText: "   \n\t  "))
+        XCTAssertEqual(coordinator.snapshot.phase, .success)
+        XCTAssertEqual(coordinator.snapshot.sourceText, "你好世界")
+        XCTAssertEqual(client.callCount, 1)
+
+        let invalidPrompt = Self.makePrompt(id: "broken", name: "损坏模板", template: "缺少占位符")
+        coordinator.startProcessing(prompt: invalidPrompt)
+        await waitForPhase(coordinator) { phase in
+            if case .error(.requestFailed) = phase { return true }
+            return false
+        }
+        XCTAssertEqual(client.callCount, 1)
+    }
+
+    func testSwitchingPromptClearsPreviousSessionAndRetainedResult() async {
+        let client = ScriptedProcessingClient(autoResults: [
+            .success(Self.makeResult(text: "译文结果")),
+            .success(Self.makeResult(text: "第二次译文")),
+        ])
+        let coordinator = makeCoordinator(client: client)
+        let summarizePrompt = Self.makePrompt(id: "summarize", name: "总结", template: "请总结：{{text}}")
+
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        await waitForPhase(coordinator) { $0 == .success }
+
+        capturePipeline.outcome = .missing
+        coordinator.startProcessing(prompt: summarizePrompt)
+        await waitForPhase(coordinator) { $0 == .error(.missingSelection) }
+
+        XCTAssertNil(coordinator.snapshot.retainedResult)
+        XCTAssertFalse(coordinator.hasSession(forPromptID: "translate"))
+        XCTAssertTrue(coordinator.hasSession(forPromptID: "summarize"))
+
+        capturePipeline.outcome = .success("你好世界")
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        await waitForPhase(coordinator) { $0 == .success }
+
+        coordinator.startProcessing(prompt: summarizePrompt)
+        await waitForAsyncCondition { await client.pendingCount() == 1 }
+        XCTAssertEqual(coordinator.snapshot.phase, .processing)
+        XCTAssertNil(coordinator.snapshot.retainedResult)
+
+        coordinator.handle(.stop)
+        XCTAssertEqual(coordinator.snapshot, .idle)
+        XCTAssertFalse(panelController.isVisible)
+        XCTAssertFalse(coordinator.hasSession(forPromptID: "translate"))
+        XCTAssertFalse(coordinator.hasSession(forPromptID: "summarize"))
+        await client.cancelAllPending()
+    }
+
+    func testMissingConfigurationIsRestorableAndReopenWhenIdleIsNoOp() async {
+        let client = ScriptedProcessingClient()
+        var failProvider = true
+        let coordinator = AIAssistantCoordinator(
+            selectedTextCapturePipeline: capturePipeline,
+            providerFactory: {
+                if failProvider {
+                    return .failure(AIAssistantProviderError(message: "   "))
+                }
+                return .success(
+                    ResolvedAIProvider(
+                        title: "AI 服务",
+                        client: client,
+                        configuration: OpenAICompatibleConfiguration(),
+                        apiKey: "test-key"
+                    )
+                )
+            },
+            panelController: panelController
+        )
+
+        coordinator.reopenSession()
+        XCTAssertFalse(panelController.isVisible)
+        XCTAssertTrue(panelController.shownSnapshots.isEmpty)
+
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        await waitForPhase(coordinator) { $0 == .error(.missingConfiguration) }
+        XCTAssertEqual(
+            coordinator.snapshot.errorMessage,
+            AIAssistantPanelError.missingConfiguration.message()
+        )
+
+        failProvider = false
+        coordinator.handle(.retry)
+        await waitForAsyncCondition { await client.pendingCount() == 1 }
+
+        coordinator.handle(.stop)
+        XCTAssertEqual(coordinator.snapshot.phase, .error(.missingConfiguration))
+        XCTAssertTrue(panelController.isVisible)
+        await client.cancelAllPending()
+    }
+
+    func testReopenSessionAndHasSessionIgnoreUnpresentedCapture() async {
+        let suspendingCapture = SuspendingCapturePipeline()
+        let client = StubProcessingClient(result: .success(Self.makeResult()))
+        let coordinator = AIAssistantCoordinator(
+            selectedTextCapturePipeline: suspendingCapture,
+            providerFactory: {
+                .success(
+                    ResolvedAIProvider(
+                        title: "AI 服务",
+                        client: client,
+                        configuration: OpenAICompatibleConfiguration(),
+                        apiKey: "test-key"
+                    )
+                )
+            },
+            panelController: panelController
+        )
+
+        coordinator.startProcessing(prompt: Self.makePrompt())
+        XCTAssertFalse(coordinator.hasSession(forPromptID: "translate"))
+        coordinator.reopenSession()
+        XCTAssertFalse(panelController.isVisible)
+        XCTAssertTrue(panelController.shownSnapshots.isEmpty)
+
+        await waitForAsyncCondition { suspendingCapture.pendingCount == 1 }
+        XCTAssertFalse(coordinator.hasSession(forPromptID: "translate"))
+        coordinator.reopenSession()
+        XCTAssertFalse(panelController.isVisible)
+        XCTAssertTrue(panelController.shownSnapshots.isEmpty)
+
+        suspendingCapture.resumeFirst(with: .init(
+            text: "你好世界",
+            strategyID: .accessibility,
+            isEditable: false,
+            sourceApplicationBundleID: nil,
+            failureReason: nil
+        ))
+        await waitForPhase(coordinator) { $0 == .success }
+
+        let summarizePrompt = Self.makePrompt(id: "summarize", name: "总结", template: "请总结：{{text}}")
+        coordinator.startProcessing(prompt: summarizePrompt)
+        await waitForAsyncCondition { suspendingCapture.pendingCount == 1 }
+        XCTAssertFalse(coordinator.hasSession(forPromptID: "summarize"))
+        coordinator.reopenSession()
+        XCTAssertFalse(panelController.isVisible)
+        XCTAssertFalse(panelController.shownSnapshots.contains { $0.phase == .idle })
+
+        suspendingCapture.resumeFirst(with: .init(
+            text: "第二段文本",
+            strategyID: .accessibility,
+            isEditable: false,
+            sourceApplicationBundleID: nil,
+            failureReason: nil
+        ))
+        await waitForPhase(coordinator) { $0 == .success }
+    }
+
     // MARK: - Helpers
 
     private func makeCoordinator(
@@ -437,23 +722,31 @@ final class AIAssistantCoordinatorTests: XCTestCase {
         )
     }
 
-    private static func makePrompt() -> AIAssistantPrompt {
+    private static func makePrompt(
+        id: String = "translate",
+        name: String = "翻译",
+        template: String = "请翻译：{{text}}"
+    ) -> AIAssistantPrompt {
         AIAssistantPrompt(
-            id: "translate",
-            name: "翻译",
-            template: "请翻译：{{text}}",
+            id: id,
+            name: name,
+            template: template,
             systemPrompt: nil,
             isEnabled: true
         )
     }
 
-    private static func makeResult() -> AIProcessResult {
+    private static func makeResult(
+        text: String = "处理结果",
+        sourceText: String = "你好世界",
+        promptName: String = "翻译"
+    ) -> AIProcessResult {
         AIProcessResult(
             providerTitle: "AI 服务",
-            text: "处理结果",
+            text: text,
             reasoningText: nil,
-            sourceText: "你好世界",
-            promptName: "翻译"
+            sourceText: sourceText,
+            promptName: promptName
         )
     }
 
@@ -480,6 +773,91 @@ final class AIAssistantCoordinatorTests: XCTestCase {
                 return
             }
             try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    private func waitForAsyncCondition(
+        _ condition: @escaping @MainActor () async -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if await condition() {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+}
+
+@MainActor
+private final class SuspendingCapturePipeline: SelectedTextCaptureProviding {
+    private var pendingContinuations: [CheckedContinuation<SelectedTextCaptureResult, Never>] = []
+
+    var pendingCount: Int {
+        pendingContinuations.count
+    }
+
+    func capture(context: SelectedTextCaptureContext) async -> SelectedTextCaptureResult {
+        await withCheckedContinuation { continuation in
+            pendingContinuations.append(continuation)
+        }
+    }
+
+    func resumeFirst(with result: SelectedTextCaptureResult) {
+        guard !pendingContinuations.isEmpty else { return }
+        pendingContinuations.removeFirst().resume(returning: result)
+    }
+}
+
+private actor ScriptedProcessingClient: AIProcessing {
+    private var pendingContinuations: [CheckedContinuation<AIProcessResult, Error>] = []
+    private var receivedPromptsStorage: [String] = []
+    private var autoResults: [Result<AIProcessResult, Error>]
+
+    init(autoResults: [Result<AIProcessResult, Error>] = []) {
+        self.autoResults = autoResults
+    }
+
+    var receivedPrompts: [String] {
+        receivedPromptsStorage
+    }
+
+    func complete(
+        prompt: String,
+        systemPrompt: String?,
+        configuration: OpenAICompatibleConfiguration,
+        apiKey: String
+    ) async throws -> AIProcessResult {
+        receivedPromptsStorage.append(prompt)
+        if !autoResults.isEmpty {
+            return try autoResults.removeFirst().get()
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingContinuations.append(continuation)
+        }
+    }
+
+    func pendingCount() -> Int {
+        pendingContinuations.count
+    }
+
+    func resumeFirst(with result: Result<AIProcessResult, Error>) {
+        guard !pendingContinuations.isEmpty else { return }
+        let continuation = pendingContinuations.removeFirst()
+        continuation.resume(with: result)
+    }
+
+    func resumeLast(with result: Result<AIProcessResult, Error>) {
+        guard !pendingContinuations.isEmpty else { return }
+        let continuation = pendingContinuations.removeLast()
+        continuation.resume(with: result)
+    }
+
+    func cancelAllPending() {
+        let pending = pendingContinuations
+        pendingContinuations.removeAll()
+        for continuation in pending {
+            continuation.resume(throwing: CancellationError())
         }
     }
 }
@@ -588,9 +966,9 @@ private final class StubProcessingClient: AIProcessing, @unchecked Sendable {
         configuration: OpenAICompatibleConfiguration,
         apiKey: String
     ) async throws -> AIProcessResult {
-        lock.lock()
-        _callCount += 1
-        lock.unlock()
+        lock.withLock {
+            _callCount += 1
+        }
 
         if resultDelay > 0 {
             try? await Task.sleep(nanoseconds: UInt64(resultDelay * 1_000_000_000))

@@ -5,10 +5,6 @@ import OSLog
 import SwiftUI
 import MacToolsPluginKit
 
-private enum DisplayVolumeSettingsSearchEntryID {
-    static let shortcutTarget = "shortcut-target"
-}
-
 public final class DisplayVolumePluginFactory: NSObject, MacToolsPluginBundleFactory {
     public static func makeProvider(context: PluginRuntimeContext) throws -> any PluginProvider {
         DisplayVolumePluginProvider(context: context)
@@ -128,11 +124,11 @@ final class DisplayVolumePlugin:
     MacToolsPlugin,
     PluginShortcutEventHandling,
     DisplayTopologyRefreshing,
-    PluginSettingsSearchProviding,
     PluginActionProviding
 {
     private enum Constants {
         static let panelItemID = "control"
+        static let shortcutTargetControlID = "shortcut-target"
         static let displayControlPrefix = "display."
         static let volumeControlSuffix = ".volume"
         static let shortcutGroupID = "display-volume.shortcuts"
@@ -232,15 +228,25 @@ final class DisplayVolumePlugin:
             description: metadata.defaultDescription,
             sections: [
                 PluginSettingsSection(
-                    id: "shortcut-target",
+                    id: Constants.shortcutTargetControlID,
                     title: localization.string("settings.shortcutTarget.sectionTitle", defaultValue: "作用范围"),
                     systemImage: "display.2",
                     rows: [
                         PluginSettingsRow(
-                            id: DisplayVolumeSettingsSearchEntryID.shortcutTarget,
+                            id: Constants.shortcutTargetControlID,
                             title: localization.string("settings.shortcutTarget.title", defaultValue: "快捷键目标"),
                             description: shortcutPreferences.targetMode.description(localization: localization),
                             systemImage: "cursorarrow.motionlines",
+                            keywords: [
+                                localization.string(
+                                    "settings.shortcutTarget.searchKeyword",
+                                    defaultValue: "屏幕"
+                                ),
+                                localization.string(
+                                    "settings.shortcutTarget.searchDescription",
+                                    defaultValue: "选择音量快捷键控制的显示器范围。"
+                                )
+                            ],
                             control: .picker(
                                 selectionID: shortcutPreferences.targetMode.rawValue,
                                 options: DisplayVolumeShortcutPreferences.TargetMode.allCases.map {
@@ -335,6 +341,9 @@ final class DisplayVolumePlugin:
         return ActionExecutionHandle {
             var failures: [String] = []
             for (displayID, target) in targets {
+                if Task.isCancelled {
+                    return .cancelled
+                }
                 switch await controller.setVolumeAndWait(target, for: displayID) {
                 case .succeeded:
                     continue
@@ -346,33 +355,6 @@ final class DisplayVolumePlugin:
                 ? .succeeded()
                 : .failed(message: failures.joined(separator: "；"))
         }
-    }
-
-    var settingsSearchEntries: [PluginSettingsSearchEntry] {
-        [
-            PluginSettingsSearchEntry(
-                id: DisplayVolumeSettingsSearchEntryID.shortcutTarget,
-                title: localization.string(
-                    "settings.shortcutTarget.title",
-                    defaultValue: "快捷键目标"
-                ),
-                description: localization.string(
-                    "settings.shortcutTarget.searchDescription",
-                    defaultValue: "选择音量快捷键控制的显示器范围。"
-                ),
-                keywords: [
-                    localization.string(
-                        "settings.shortcutTarget.sectionTitle",
-                        defaultValue: "作用范围"
-                    ),
-                    localization.string(
-                        "settings.shortcutTarget.searchKeyword",
-                        defaultValue: "屏幕"
-                    )
-                ],
-                systemImage: "display.2"
-            )
-        ]
     }
 
     func refresh() {
@@ -424,7 +406,7 @@ final class DisplayVolumePlugin:
     func handlePermissionAction(id: String) {}
     func handleSettingsAction(_ action: PluginSettingsAction) {
         guard case let .setSelection(controlID, optionID) = action,
-              controlID == DisplayVolumeSettingsSearchEntryID.shortcutTarget,
+              controlID == Constants.shortcutTargetControlID,
               let mode = DisplayVolumeShortcutPreferences.TargetMode(rawValue: optionID)
         else { return }
         shortcutPreferences.targetMode = mode

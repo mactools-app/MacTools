@@ -35,7 +35,8 @@ public struct BrewPackage: Identifiable, Hashable, Sendable, Codable {
     }
 
     public func requiredBy(in packages: [BrewPackage]) -> [String] {
-        packages.filter { $0.dependencies.contains(self.name) }.map { $0.name }
+        guard !isCask else { return [] }
+        return packages.filter { !$0.isCask && $0.dependencies.contains(name) }.map(\.name)
     }
 }
 

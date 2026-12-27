@@ -24,18 +24,41 @@ extension DeviceBatteryLowBatteryNotifying {
 
 @MainActor
 final class DeviceBatteryLowBatteryNotificationController {
-    private struct NotificationKeyGroup {
+    private static let recoveryHysteresis = 5
+    private static let disconnectResetInterval: TimeInterval = 30 * 60
+    private static let staleEntryInterval: TimeInterval = 24 * 60 * 60
+
+    private struct TrackedDeviceGroup {
+        private static let vendorHIDKeyPrefix = "\(DeviceBatteryDeviceIdentity.Namespace.vendorHID.rawValue):"
+
+        var keys: Set<String>
+        var lastSeenConnectedAt: Date
+        var disconnectedSince: Date?
+
+        var isVendorHIDGroup: Bool {
+            keys.contains { $0.hasPrefix(Self.vendorHIDKeyPrefix) }
+        }
+    }
+
+    private struct PendingNotificationGroup {
         var keys: Set<String>
         var wasNotified: Bool
         var representativeItem: DeviceBatteryItem?
+        var lastSeenConnectedAt: Date
+        var disconnectedSince: Date?
     }
 
     private let notifier: any DeviceBatteryLowBatteryNotifying
-    private var notifiedDeviceKeyGroups: [Set<String>] = []
+    private let now: () -> Date
+    private var trackedGroups: [TrackedDeviceGroup] = []
     private var isRequestingAuthorization = false
 
-    init(notifier: any DeviceBatteryLowBatteryNotifying) {
+    init(
+        notifier: any DeviceBatteryLowBatteryNotifying,
+        now: @escaping () -> Date = Date.init
+    ) {
         self.notifier = notifier
+        self.now = now
     }
 
     func requestAuthorization(reevaluate: @escaping @MainActor () -> Void = {}) {
@@ -44,7 +67,7 @@ final class DeviceBatteryLowBatteryNotificationController {
         notifier.requestAuthorization { [weak self] newlyGranted in
             guard let self else { return }
             self.isRequestingAuthorization = false
-            if newlyGranted { self.notifiedDeviceKeyGroups.removeAll() }
+            if newlyGranted { self.trackedGroups.removeAll() }
             reevaluate()
         }
     }
@@ -57,39 +80,96 @@ final class DeviceBatteryLowBatteryNotificationController {
     ) {
         let normalizedThreshold = DeviceBatteryLowBatteryThresholds.normalized(threshold)
         guard isEnabled else {
-            notifiedDeviceKeyGroups.removeAll()
+            trackedGroups.removeAll()
             return
         }
         guard !isRequestingAuthorization else { return }
 
-        let lowBatteryItems = snapshot.lowBatteryItems(threshold: normalizedThreshold)
-        for recoveredItem in snapshot.visibleItems
-            where recoveredItem.shouldResetLowBatteryNotification(threshold: normalizedThreshold) {
-            let recoveredKeys = recoveredItem.lowBatteryNotificationKeys
-            notifiedDeviceKeyGroups.removeAll {
-                !$0.isDisjoint(with: recoveredKeys)
+        let currentDate = now()
+        let recoveryThreshold = min(100, normalizedThreshold + Self.recoveryHysteresis)
+        pruneExpiredGroups(asOf: currentDate)
+
+        let visibleItems = snapshot.visibleItems
+        let connectedItems = visibleItems.filter(\.isConnected)
+        let disconnectedItems = visibleItems.filter { !$0.isConnected }
+        let disconnectedKeys = disconnectedItems.reduce(into: Set<String>()) {
+            $0.formUnion($1.lowBatteryNotificationKeys)
+        }
+        let notifiableLowBatteryItems = connectedItems.filter {
+            $0.isNotifiableLowBattery(threshold: normalizedThreshold)
+        }
+        let isAuthoritativeSnapshot = snapshot.accessState.isAuthoritativeForPresence
+        let isVendorHIDUnavailable = snapshot.vendorHIDState.isTransientFailureOrPending
+
+        coalesceTrackedGroups(
+            connectedItems: connectedItems,
+            disconnectedItems: disconnectedItems,
+            at: currentDate
+        )
+
+        var activeGroups: [TrackedDeviceGroup] = []
+        activeGroups.reserveCapacity(trackedGroups.count)
+        for var group in trackedGroups {
+            let matchingConnectedItems = connectedItems.filter {
+                !group.keys.isDisjoint(with: $0.lowBatteryNotificationKeys)
             }
+
+            if !matchingConnectedItems.isEmpty {
+                let hasLowConnectedItem = matchingConnectedItems.contains {
+                    $0.isNotifiableLowBattery(threshold: normalizedThreshold)
+                }
+                let hasRecoveredConnectedItem = matchingConnectedItems.contains {
+                    $0.shouldResetLowBatteryNotification(
+                        threshold: normalizedThreshold,
+                        recoveryThreshold: recoveryThreshold
+                    )
+                }
+                if hasRecoveredConnectedItem && !hasLowConnectedItem {
+                    continue
+                }
+                activeGroups.append(group)
+                continue
+            }
+
+            if currentDate.timeIntervalSince(group.lastSeenConnectedAt) >= Self.staleEntryInterval {
+                continue
+            }
+
+            let isExplicitlyDisconnected = !group.keys.isDisjoint(with: disconnectedKeys)
+            let isAuthoritativeForGroup = isAuthoritativeSnapshot
+                && !(group.isVendorHIDGroup && isVendorHIDUnavailable)
+            if isExplicitlyDisconnected || isAuthoritativeForGroup {
+                if group.disconnectedSince == nil {
+                    group.disconnectedSince = currentDate
+                }
+            }
+
+            activeGroups.append(group)
         }
 
-        var keyGroups = notifiedDeviceKeyGroups.map {
-            NotificationKeyGroup(
-                keys: $0,
+        var pendingGroups = activeGroups.map {
+            PendingNotificationGroup(
+                keys: $0.keys,
                 wasNotified: true,
-                representativeItem: nil
+                representativeItem: nil,
+                lastSeenConnectedAt: $0.lastSeenConnectedAt,
+                disconnectedSince: $0.disconnectedSince
             )
         }
-        for item in lowBatteryItems {
+        for item in notifiableLowBatteryItems {
             let itemKeys = item.lowBatteryNotificationKeys
-            let matchingIndices = keyGroups.indices.filter {
-                !keyGroups[$0].keys.isDisjoint(with: itemKeys)
+            let matchingIndices = pendingGroups.indices.filter {
+                !pendingGroups[$0].keys.isDisjoint(with: itemKeys)
             }
-            var mergedGroup = NotificationKeyGroup(
+            var mergedGroup = PendingNotificationGroup(
                 keys: itemKeys,
                 wasNotified: false,
-                representativeItem: item
+                representativeItem: item,
+                lastSeenConnectedAt: currentDate,
+                disconnectedSince: nil
             )
             for index in matchingIndices.reversed() {
-                let matchingGroup = keyGroups.remove(at: index)
+                let matchingGroup = pendingGroups.remove(at: index)
                 mergedGroup.keys.formUnion(matchingGroup.keys)
                 mergedGroup.wasNotified = mergedGroup.wasNotified
                     || matchingGroup.wasNotified
@@ -100,13 +180,19 @@ final class DeviceBatteryLowBatteryNotificationController {
             if mergedGroup.wasNotified {
                 mergedGroup.representativeItem = nil
             }
-            keyGroups.append(mergedGroup)
+            pendingGroups.append(mergedGroup)
         }
 
-        let newLowBatteryItems = keyGroups.compactMap { group in
+        let newLowBatteryItems = pendingGroups.compactMap { group in
             group.wasNotified ? nil : group.representativeItem
         }
-        notifiedDeviceKeyGroups = keyGroups.map(\.keys)
+        trackedGroups = pendingGroups.map {
+            TrackedDeviceGroup(
+                keys: $0.keys,
+                lastSeenConnectedAt: $0.lastSeenConnectedAt,
+                disconnectedSince: $0.disconnectedSince
+            )
+        }
         guard !newLowBatteryItems.isEmpty else {
             return
         }
@@ -117,6 +203,108 @@ final class DeviceBatteryLowBatteryNotificationController {
             localization: localization
         )
     }
+
+    private func pruneExpiredGroups(asOf currentDate: Date) {
+        trackedGroups = trackedGroups.compactMap { group in
+            var normalized = group
+            if currentDate < normalized.lastSeenConnectedAt {
+                normalized.lastSeenConnectedAt = currentDate
+            }
+            if let disconnectedSince = normalized.disconnectedSince {
+                if currentDate < disconnectedSince {
+                    normalized.disconnectedSince = currentDate
+                } else if currentDate.timeIntervalSince(disconnectedSince) >= Self.disconnectResetInterval
+                    || currentDate.timeIntervalSince(normalized.lastSeenConnectedAt) >= Self.staleEntryInterval {
+                    return nil
+                }
+            }
+            return normalized
+        }
+    }
+
+    private func coalesceTrackedGroups(
+        connectedItems: [DeviceBatteryItem],
+        disconnectedItems: [DeviceBatteryItem],
+        at currentDate: Date
+    ) {
+        for item in connectedItems {
+            let itemKeys = item.lowBatteryNotificationKeys
+            let matchingIndices = trackedGroups.indices.filter {
+                !trackedGroups[$0].keys.isDisjoint(with: itemKeys)
+            }
+            guard !matchingIndices.isEmpty else { continue }
+
+            var mergedKeys = itemKeys
+            for index in matchingIndices.reversed() {
+                mergedKeys.formUnion(trackedGroups.remove(at: index).keys)
+            }
+            trackedGroups.append(
+                TrackedDeviceGroup(
+                    keys: mergedKeys,
+                    lastSeenConnectedAt: currentDate,
+                    disconnectedSince: nil
+                )
+            )
+        }
+
+        for item in disconnectedItems {
+            let itemKeys = item.lowBatteryNotificationKeys
+            let matchingIndices = trackedGroups.indices.filter {
+                !trackedGroups[$0].keys.isDisjoint(with: itemKeys)
+            }
+            guard !matchingIndices.isEmpty else { continue }
+
+            var mergedKeys = itemKeys
+            var latestConnectedAt = Date.distantPast
+            var latestDisconnectedSince: Date?
+            var allDisconnected = true
+            for index in matchingIndices.reversed() {
+                let group = trackedGroups.remove(at: index)
+                mergedKeys.formUnion(group.keys)
+                if group.lastSeenConnectedAt > latestConnectedAt {
+                    latestConnectedAt = group.lastSeenConnectedAt
+                }
+                if let groupDisconnected = group.disconnectedSince {
+                    if let currentLatest = latestDisconnectedSince {
+                        latestDisconnectedSince = max(currentLatest, groupDisconnected)
+                    } else {
+                        latestDisconnectedSince = groupDisconnected
+                    }
+                } else {
+                    allDisconnected = false
+                }
+            }
+            trackedGroups.append(
+                TrackedDeviceGroup(
+                    keys: mergedKeys,
+                    lastSeenConnectedAt: latestConnectedAt,
+                    disconnectedSince: allDisconnected ? latestDisconnectedSince : nil
+                )
+            )
+        }
+    }
+}
+
+private extension DeviceBatteryAccessState {
+    var isAuthoritativeForPresence: Bool {
+        switch self {
+        case .ready, .noDevices:
+            return true
+        case .idle, .scanning, .permissionDenied, .failed:
+            return false
+        }
+    }
+}
+
+private extension VendorHIDBatteryAccessState {
+    var isTransientFailureOrPending: Bool {
+        switch self {
+        case .scanning, .waitingForReport, .permissionDenied, .failed:
+            return true
+        case .idle, .connected, .noDevice:
+            return false
+        }
+    }
 }
 
 private extension DeviceBatteryItem {
@@ -124,16 +312,30 @@ private extension DeviceBatteryItem {
         allEquivalentBatteryIdentityKeys
     }
 
-    func shouldResetLowBatteryNotification(threshold: Int) -> Bool {
-        if chargeState.isActiveChargingState {
-            return true
-        }
+    func isNotifiableLowBattery(threshold: Int) -> Bool {
+        chargeState != .invalid && isLowBattery(threshold: threshold)
+    }
 
-        guard isConnected, let level = clampedLevel else {
+    func shouldResetLowBatteryNotification(
+        threshold: Int,
+        recoveryThreshold: Int
+    ) -> Bool {
+        guard chargeState != .invalid else {
             return false
         }
 
-        return level >= threshold
+        if chargeState == .charged {
+            guard let level = clampedLevel else {
+                return true
+            }
+            return level >= threshold
+        }
+
+        guard let level = clampedLevel else {
+            return false
+        }
+
+        return level >= recoveryThreshold
     }
 }
 
@@ -159,11 +361,17 @@ final class DeviceBatteryUserNotificationCenterNotifier: DeviceBatteryLowBattery
         let title = notification.title
         let body = notification.body
         let identifier = "device-battery-low-\(notification.deviceIDs.sorted().joined(separator: "-"))"
+        let center = notificationCenter
 
-        notificationCenter.getNotificationSettings { settings in
+        center.getNotificationSettings { settings in
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral:
-                Self.addNotification(title: title, body: body, identifier: identifier)
+                Self.addNotification(
+                    to: center,
+                    title: title,
+                    body: body,
+                    identifier: identifier
+                )
             case .notDetermined, .denied:
                 break
             @unknown default:
@@ -186,7 +394,12 @@ final class DeviceBatteryUserNotificationCenterNotifier: DeviceBatteryLowBattery
         }
     }
 
-    private nonisolated static func addNotification(title: String, body: String, identifier: String) {
+    private nonisolated static func addNotification(
+        to center: UNUserNotificationCenter,
+        title: String,
+        body: String,
+        identifier: String
+    ) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -197,7 +410,7 @@ final class DeviceBatteryUserNotificationCenterNotifier: DeviceBatteryLowBattery
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        center.add(request)
     }
 }
 
