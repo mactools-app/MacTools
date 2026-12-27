@@ -6,10 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Branch, tag, or commit to publish; rollback refs must support Nightly release interface v4"
+        description: "Branch, tag, or commit to build; rollback refs must support Nightly release interface v4"
         required: true
         default: main
         type: string
+      publish:
+        description: "Publish the verified Nightly; disable to build and verify only"
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -82,10 +86,16 @@ jobs:
         id: nightly_gate
         env:
           GH_TOKEN: ${{ github.token }}
+          MANUAL_PUBLISH: ${{ inputs.publish }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            echo "decision=publish" >> "$GITHUB_OUTPUT"
-            echo "Manual run: forced Nightly publication." >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$MANUAL_PUBLISH" == "false" ]]; then
+              echo "decision=dry-run" >> "$GITHUB_OUTPUT"
+              echo "Manual run: building and verifying Nightly without publishing." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "decision=publish" >> "$GITHUB_OUTPUT"
+              echo "Manual run: forced Nightly publication." >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 0
           fi
           PREVIOUS_SOURCE_SHA=""
@@ -115,7 +125,7 @@ jobs:
         run: echo "No source changes since the advertised Nightly; publication skipped."
 
       - name: Validate required secrets
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         env:
           APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
           BUNDLE_IDENTIFIER_PREFIX: ${{ secrets.BUNDLE_IDENTIFIER_PREFIX }}
@@ -146,7 +156,7 @@ jobs:
           exit "$missing"
 
       - name: Verify plugin catalog signing key
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         env:
           PLUGIN_CATALOG_PRIVATE_KEY_BASE64: ${{ secrets.PLUGIN_CATALOG_PRIVATE_KEY_BASE64 }}
         run: |
@@ -159,18 +169,18 @@ jobs:
         run: rustup toolchain install 1.97.1 --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Show Xcode version
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         run: xcodebuild -version
 
       - name: Install XcodeGen
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
 
       - name: Write release local config
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         env:
           APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
           BUNDLE_IDENTIFIER_PREFIX: ${{ secrets.BUNDLE_IDENTIFIER_PREFIX }}
@@ -182,7 +192,7 @@ jobs:
           EOF
 
       - name: Run contributor-testable validation
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         run: |
           make ci \
             DERIVED_DATA="$DERIVED_DATA" \
@@ -190,7 +200,7 @@ jobs:
             XCODEBUILD=xcodebuild
 
       - name: Import Developer ID certificate
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         env:
           DEVELOPER_ID_CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
           DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
@@ -227,7 +237,7 @@ jobs:
           echo "SIGNING_IDENTITY=$SIGNING_IDENTITY" >> "$GITHUB_ENV"
 
       - name: Build unsigned Nightly app and plugins
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         run: |
           ./scripts/xcodebuild-filtered.sh \
             -project "${PROJECT_NAME}.xcodeproj" \
@@ -253,7 +263,7 @@ jobs:
             --plugin-kit-version "$PLUGIN_KIT_VERSION"
 
       - name: Prepare arm64 Nightly CLI
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         run: |
           CLI_PATH="$DERIVED_DATA/Build/Products/Nightly/mactools"
           CLI_ARCHS="$(/usr/bin/lipo -archs "$CLI_PATH")"
@@ -269,7 +279,7 @@ jobs:
             || { echo "Nightly CLI is not exactly arm64." >&2; exit 1; }
 
       - name: Sign app bundle
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         run: |
           APP_PATH="$DERIVED_DATA/Build/Products/Nightly/$APP_PRODUCT_NAME.app"
           ENTITLEMENTS="Configs/MacTools.entitlements"
@@ -366,7 +376,7 @@ jobs:
             --plugin-kit-version "$PLUGIN_KIT_VERSION"
 
       - name: Build and sign same-commit Nightly plugins
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         env:
           PLUGIN_CATALOG_PRIVATE_KEY_BASE64: ${{ secrets.PLUGIN_CATALOG_PRIVATE_KEY_BASE64 }}
           BUNDLE_IDENTIFIER_PREFIX: ${{ secrets.BUNDLE_IDENTIFIER_PREFIX }}
@@ -408,7 +418,7 @@ jobs:
             --required-plugin-kit-version "$PLUGIN_KIT_VERSION"
 
       - name: Create and sign Nightly DMG
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         env:
           BUNDLE_IDENTIFIER_PREFIX: ${{ secrets.BUNDLE_IDENTIFIER_PREFIX }}
         run: |
@@ -429,7 +439,7 @@ jobs:
           /usr/bin/codesign --verify --verbose=2 "$DMG_PATH"
 
       - name: Notarize Nightly app and CLI distributions
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         env:
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
@@ -470,14 +480,14 @@ jobs:
           spctl -a -t open --context context:primary-signature -v "$DMG_PATH"
 
       - name: Remove release signing keychain before appcast signing
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         run: |
           [[ -n "${KEYCHAIN_PATH:-}" ]] || { echo "Release signing keychain path is missing." >&2; exit 1; }
           security delete-keychain "$KEYCHAIN_PATH"
           echo "KEYCHAIN_PATH=" >> "$GITHUB_ENV"
 
       - name: Generate Nightly notes, checksums, and statically verify CLI
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         run: |
           DMG_DIRECTORY="$(dirname "$DMG_PATH")"
           DMG_NAME="$(basename "$DMG_PATH")"
@@ -503,7 +513,7 @@ jobs:
           echo "RELEASE_NOTES_PATH=$RELEASE_NOTES_PATH" >> "$GITHUB_ENV"
 
       - name: Generate signed Nightly appcast
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
@@ -533,7 +543,7 @@ jobs:
           echo "NIGHTLY_APPCAST_PATH=$NIGHTLY_APPCAST_PATH" >> "$GITHUB_ENV"
 
       - name: Write public CLI verification context
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         env:
           BUNDLE_IDENTIFIER_PREFIX: ${{ secrets.BUNDLE_IDENTIFIER_PREFIX }}
           APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
@@ -546,7 +556,7 @@ jobs:
 
       - name: Upload immutable Nightly candidate
         id: nightly_candidate
-        if: steps.nightly_gate.outputs.decision == 'publish'
+        if: steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run'
         uses: actions/upload-artifact@v4
         with:
           name: MacTools-Nightly-${{ github.run_number }}.${{ github.run_attempt }}
@@ -565,7 +575,7 @@ jobs:
           retention-days: 30
 
       - name: Cleanup keychain
-        if: always() && steps.nightly_gate.outputs.decision == 'publish'
+        if: always() && (steps.nightly_gate.outputs.decision == 'publish' || steps.nightly_gate.outputs.decision == 'dry-run')
         run: |
           if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
             security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
@@ -574,7 +584,7 @@ jobs:
   verify_cli:
     name: Execute immutable Nightly CLI without credentials
     needs: build
-    if: needs.build.outputs.decision == 'publish'
+    if: needs.build.outputs.decision == 'publish' || needs.build.outputs.decision == 'dry-run'
     runs-on: macos-26
     timeout-minutes: 15
     permissions:

@@ -149,6 +149,8 @@ For copy and catalog changes, run `make validate-localization` to check English 
 
 Plugins using `PluginFloatingPanelSurface`, `PluginFloatingPanelShape`, or `PluginFloatingPanelAppearance` require MacTools 2.0.1 or later. Keep menu-bar themes separate from this system-managed floating-panel preference.
 
+For release workflow changes, see [non-publishing Nightly validation](docs/plugins/cli-release.md#nightly-and-local-stable-validation).
+
 ## Submit a pull request
 
 Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Explain the problem, resulting behavior, verification, and relevant limitations. Link the issue and keep unrelated refactoring or formatting out of the diff. Contributors remain responsible for understanding and testing all submitted code, including assisted code.
