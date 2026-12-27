@@ -140,7 +140,7 @@ final class CloudPreferencesSyncCoordinator {
               syncDirectoryURL != nil else { return }
         localRevision &+= 1
         if isEnabled {
-            if stateLoadError == nil, incomingSnapshotError == nil, state.conflict == nil, status != .pending {
+            if case .synced = status {
                 status = .pending
                 statusHandler?(status)
             }
