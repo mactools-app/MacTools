@@ -187,10 +187,7 @@ final class LaunchpadOverlayController: NSObject, NSWindowDelegate {
     /// drops a stale scan, and a later `open()` reload supersedes this one for
     /// freshness — so calling it more than once is safe.
     func prewarm() {
-        catalog.reload()
-        if window == nil {
-            catalog.scheduleIconEviction()
-        }
+        catalog.reload(prewarmIcons: false)
     }
 
     func open() {

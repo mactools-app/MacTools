@@ -99,11 +99,13 @@ enum ClipboardHistoryExportService {
         }
 
         if plan.format == .markdown, item.kind == .richText,
-           ClipboardRichText.attributedString(for: payload) == nil,
            let htmlData = payload.representations.first(where: {
                $0.typeIdentifier == ClipboardRepresentationType.html
            })?.data,
-           let htmlReader {
+           let htmlReader,
+           try await ClipboardHistoryExportAsyncWork.run(operation: {
+               ClipboardRichText.attributedString(for: payload) == nil
+           }) {
             let response: ClipboardPasteboardReaderResponse?
             do {
                 response = try await htmlReader.read(.init(

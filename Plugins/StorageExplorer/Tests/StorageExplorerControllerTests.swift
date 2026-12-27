@@ -806,6 +806,28 @@ final class StorageExplorerControllerTests: XCTestCase {
         XCTAssertFalse(controller.isShowingCachedPreview)
     }
 
+    func testReopeningEvictedWorkspaceWithExpiredCacheResetsScanStateToIdle() async throws {
+        let root = URL(fileURLWithPath: "/tmp/storage-evict-expired-test")
+        let snapshot = Self.fixture(root: root.path)
+        let cache = ControlledStorageSnapshotCache(cached: nil)
+        let scanner = ControlledStorageScanner()
+        let controller = StorageExplorerController(scanner: scanner, snapshotCache: cache)
+
+        controller.setWorkspaceVisible(true)
+        controller.startScan(at: root)
+        try await waitUntil { scanner.hasRequest(root.path) }
+        scanner.finish(path: root.path, snapshot: snapshot)
+        try await waitUntil { !controller.rows.isEmpty && !controller.isScanning && !controller.hasPendingCacheSave }
+
+        controller.setWorkspaceVisible(false)
+        controller.evictInMemoryDataIfIdle()
+        XCTAssertTrue(controller.snapshot.items.isEmpty)
+
+        controller.setWorkspaceVisible(true)
+        try await waitUntil { controller.scanState == .idle }
+        XCTAssertNil(controller.scanCompletedAt)
+    }
+
     private static func updatedCopy(_ copy: StorageExplorerControllerCopy) -> StorageExplorerControllerCopy {
         StorageExplorerControllerCopy(
             movedToTrash: "updated-" + copy.movedToTrash,

@@ -33,10 +33,11 @@ enum ClipboardRichDocumentExporter {
             throw ClipboardExportError.invalidPayload
         }
         html = sanitizeHTML(html)
-        if html.range(of: "<head", options: .caseInsensitive) != nil {
+        let headTagPattern = #"(?i)<head(?:\s[^>]*)?>"#
+        if html.range(of: headTagPattern, options: .regularExpression) != nil {
             html = html.replacingOccurrences(
-                of: #"(?i)<head([^>]*)>"#,
-                with: "<head$1><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(contentSecurityPolicy)\">",
+                of: headTagPattern,
+                with: "$0<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(contentSecurityPolicy)\">",
                 options: .regularExpression
             )
         } else {

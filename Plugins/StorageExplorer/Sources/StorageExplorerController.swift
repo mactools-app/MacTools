@@ -268,6 +268,7 @@ public final class StorageExplorerController: ObservableObject {
             else { return }
             guard let cached else {
                 if !asPreview {
+                    self.scanState = .idle
                     self.basket = []
                     self.reviewItems = []
                     self.scanCompletedAt = nil

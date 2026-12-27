@@ -29,7 +29,7 @@ final class LaunchpadAppCatalog: ObservableObject {
     }
 
     /// Rescans installed apps. Call right before showing the launcher.
-    func reload() {
+    func reload(prewarmIcons: Bool = true) {
         reloadGeneration &+= 1
         let generation = reloadGeneration
         isLoading = true
@@ -41,7 +41,9 @@ final class LaunchpadAppCatalog: ObservableObject {
             self.apps = scanned
             self.isLoading = false
             self.onAppsDidReload?()
-            self.prewarmIcons(for: scanned, generation: generation)
+            if prewarmIcons {
+                self.prewarmIcons(for: scanned, generation: generation)
+            }
         }
     }
 

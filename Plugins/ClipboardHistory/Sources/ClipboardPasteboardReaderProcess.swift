@@ -210,7 +210,6 @@ actor ClipboardPasteboardReaderProcess {
     }
 
     func stopIfIdle() {
-        idleStopTask = nil
         guard !requestIsInFlight, requestWaiters.isEmpty else { return }
         stop()
     }
