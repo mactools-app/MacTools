@@ -91,7 +91,13 @@ final class PluginPackageStore {
     private let now: () -> Date
     let hostVersion: String
     let requirementChecker: PluginRequirementChecker
+    private struct CachedPackageRecord {
+        let record: PluginPackageRecord
+        let checksRequirementsDynamically: Bool
+    }
+
     private var pendingRestartPluginIDs: Set<String> = []
+    private var cachedInstalledRecords: [CachedPackageRecord]?
 
     init(
         rootDirectory: URL? = nil,
@@ -138,7 +144,10 @@ final class PluginPackageStore {
     }
 
     func installedRecords() -> [PluginPackageRecord] {
-        createBaseDirectories()
+        if let cachedInstalledRecords {
+            return resolveCachedRecords(cachedInstalledRecords)
+        }
+
         recoverPendingPrivateUninstallsIfNeeded()
         recoverFeatureExtractionSourceUninstallIfNeeded()
         reconcileCompletedFeatureExtractionJournalIfNeeded()
@@ -168,17 +177,18 @@ final class PluginPackageStore {
             return date
         }
 
-        let records = packageURLs
+        let cached = packageURLs
             .filter { $0.pathExtension == "mactoolsplugin" }
             .filter { packageURL in
                 packageURL.deletingPathExtension().lastPathComponent != pendingSourceUninstallID
             }
-            .compactMap { packageURL in
+            .compactMap { packageURL -> CachedPackageRecord in
                 do {
                     let manifest = try PluginPackageManifestLoader.decode(from: packageURL)
                     try PluginPackageManifestLoader.validatePackageIdentity(manifest)
                     let bundleURL = packageURL.appendingPathComponent(manifest.bundleRelativePath)
                     let state: PluginPackageRecord.State
+                    var checksRequirementsDynamically = false
 
                     if manifest.pluginKitVersion != PluginPackageManifestLoader.supportedPluginKitVersion {
                         state = .incompatible(
@@ -202,55 +212,100 @@ final class PluginPackageStore {
                         id: manifest.id, version: manifest.version, hostVersion: hostVersion
                     ) {
                         state = .incompatible(failure.localizedDescription)
-                    } else if let failure = requirementChecker.failure(for: manifest.requirements) {
-                        state = .incompatible(failure.localizedDescription)
-                    } else if fileManager.fileExists(atPath: bundleURL.path) {
-                        state = .installed
-                    } else {
+                    } else if !fileManager.fileExists(atPath: bundleURL.path) {
                         state = .failed(AppL10n.pluginsFormat(
                             "plugin.error.store.bundleMissingFormat",
                             defaultValue: "插件入口不存在：%@",
                             bundleURL.path
                         ))
+                    } else if let failure = requirementChecker.failure(for: manifest.requirements) {
+                        checksRequirementsDynamically = true
+                        state = .incompatible(failure.localizedDescription)
+                    } else {
+                        checksRequirementsDynamically = manifest.requirements != nil
+                        state = .installed
                     }
 
-                    return PluginPackageRecord(
-                        id: manifest.id,
-                        manifest: manifest,
-                        packageURL: packageURL,
-                        bundleURL: bundleURL,
-                        installedAt: installedAt(pluginID: manifest.id, packageURL: packageURL),
-                        state: state,
-                        requiresRestartToFullyUnload: pendingRestartPluginIDs.contains(manifest.id)
+                    return CachedPackageRecord(
+                        record: PluginPackageRecord(
+                            id: manifest.id,
+                            manifest: manifest,
+                            packageURL: packageURL,
+                            bundleURL: bundleURL,
+                            installedAt: installedAt(pluginID: manifest.id, packageURL: packageURL),
+                            state: state,
+                            requiresRestartToFullyUnload: pendingRestartPluginIDs.contains(manifest.id)
+                        ),
+                        checksRequirementsDynamically: checksRequirementsDynamically
                     )
                 } catch {
                     let fallbackID = packageURL.deletingPathExtension().lastPathComponent
-                    return PluginPackageRecord(
-                        id: fallbackID,
-                        manifest: PluginPackageManifest(
+                    return CachedPackageRecord(
+                        record: PluginPackageRecord(
                             id: fallbackID,
-                            displayName: fallbackID,
-                            version: "0",
-                            minHostVersion: "0",
-                            bundleRelativePath: ""
+                            manifest: PluginPackageManifest(
+                                id: fallbackID,
+                                displayName: fallbackID,
+                                version: "0",
+                                minHostVersion: "0",
+                                bundleRelativePath: ""
+                            ),
+                            packageURL: packageURL,
+                            bundleURL: packageURL,
+                            installedAt: installedAt(pluginID: fallbackID, packageURL: packageURL),
+                            state: .failed(error.localizedDescription),
+                            requiresRestartToFullyUnload: pendingRestartPluginIDs.contains(fallbackID)
                         ),
-                        packageURL: packageURL,
-                        bundleURL: packageURL,
-                        installedAt: installedAt(pluginID: fallbackID, packageURL: packageURL),
-                        state: .failed(error.localizedDescription),
-                        requiresRestartToFullyUnload: pendingRestartPluginIDs.contains(fallbackID)
+                        checksRequirementsDynamically: false
                     )
                 }
+            }
+            .sorted { lhs, rhs in
+                lhs.record.manifest.localizedDisplayName.localizedCompare(
+                    rhs.record.manifest.localizedDisplayName
+                ) == .orderedAscending
             }
         if installedAtTimestamps != originalInstalledAtTimestamps {
             userDefaults.set(installedAtTimestamps, forKey: DefaultsKey.installedAtByPluginID)
         }
 
-        return records.sorted { lhs, rhs in
-            lhs.manifest.localizedDisplayName.localizedCompare(
-                rhs.manifest.localizedDisplayName
-            ) == .orderedAscending
+        if privateUninstallIntents().isEmpty && !featureExtractionSourceUninstallIsPending() {
+            cachedInstalledRecords = cached
         }
+        return cached.map(\.record)
+    }
+
+    private func resolveCachedRecords(_ cached: [CachedPackageRecord]) -> [PluginPackageRecord] {
+        cached.map { entry in
+            let record = entry.record
+            let state: PluginPackageRecord.State
+            if entry.checksRequirementsDynamically {
+                if let failure = requirementChecker.failure(for: record.manifest.requirements) {
+                    state = .incompatible(failure.localizedDescription)
+                } else {
+                    state = .installed
+                }
+            } else {
+                state = record.state
+            }
+            let requiresRestart = pendingRestartPluginIDs.contains(record.id)
+            guard state != record.state || requiresRestart != record.requiresRestartToFullyUnload else {
+                return record
+            }
+            return PluginPackageRecord(
+                id: record.id,
+                manifest: record.manifest,
+                packageURL: record.packageURL,
+                bundleURL: record.bundleURL,
+                installedAt: record.installedAt,
+                state: state,
+                requiresRestartToFullyUnload: requiresRestart
+            )
+        }
+    }
+
+    func invalidateInstalledRecordsCache() {
+        cachedInstalledRecords = nil
     }
 
     func featureExtractionMigrationIsInProgress() -> Bool {
@@ -277,14 +332,16 @@ final class PluginPackageStore {
         )
     }
 
-    func featureExtractionMigrationHasUnsafeInstalledState() -> Bool {
+    func featureExtractionMigrationHasUnsafeInstalledState(
+        records: [PluginPackageRecord]? = nil
+    ) -> Bool {
         let policy = PluginExtractionMigrationPolicy.mouseEnhancerMiddleClick
         guard userDefaults.object(forKey: policy.completionKey) == nil else {
             return false
         }
 
         let installedRecordsByID = Dictionary(
-            installedRecords().compactMap { record -> (String, PluginPackageRecord)? in
+            (records ?? installedRecords()).compactMap { record -> (String, PluginPackageRecord)? in
                 guard case .installed = record.state else { return nil }
                 return (record.id, record)
             },
@@ -397,6 +454,7 @@ final class PluginPackageStore {
         if !hadExistingPackage {
             recordFirstInstalledAt(pluginID: manifest.id, date: now())
         }
+        invalidateInstalledRecordsCache()
 
         guard let record = installedRecords().first(where: { $0.id == manifest.id }) else {
             throw PluginPackageStoreError.installFailed(AppL10n.plugins(
@@ -439,6 +497,7 @@ final class PluginPackageStore {
     }
 
     func uninstall(pluginID: String, removeData: Bool) throws {
+        defer { invalidateInstalledRecordsCache() }
         guard let record = installedRecords().first(where: { $0.id == pluginID }) else {
             throw PluginPackageStoreError.packageNotFound(pluginID)
         }
@@ -516,7 +575,10 @@ final class PluginPackageStore {
         UserDefaultsPluginStorage(pluginID: pluginID, userDefaults: userDefaults)
     }
 
-    func runtimeContext(for record: PluginPackageRecord) -> PluginRuntimeContext {
+    func runtimeContext(
+        for record: PluginPackageRecord,
+        resourceBundle: Bundle? = nil
+    ) -> PluginRuntimeContext {
         let pluginID = record.id
 
         let supportURL = dataDirectory.appendingPathComponent(pluginID, isDirectory: true)
@@ -529,7 +591,7 @@ final class PluginPackageStore {
 
         return PluginRuntimeContext(
             pluginID: pluginID,
-            resourceBundle: Bundle(url: record.bundleURL) ?? .main,
+            resourceBundle: resourceBundle ?? Bundle(url: record.bundleURL) ?? .main,
             storage: storage(for: pluginID),
             supportDirectory: supportURL,
             cacheDirectory: cacheURL,
@@ -599,7 +661,9 @@ final class PluginPackageStore {
     }
 
     private func recoverPendingPrivateUninstallsIfNeeded() {
-        for (pluginID, intent) in privateUninstallIntents().sorted(by: { $0.key < $1.key }) {
+        let intents = privateUninstallIntents()
+        guard !intents.isEmpty else { return }
+        for (pluginID, intent) in intents.sorted(by: { $0.key < $1.key }) {
             let stagedPackageName = intent.stagedPackageName
             guard isSafePluginID(pluginID),
                   stagedPackageName == URL(fileURLWithPath: stagedPackageName).lastPathComponent,

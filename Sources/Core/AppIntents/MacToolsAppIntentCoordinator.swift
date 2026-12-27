@@ -2,13 +2,17 @@ import Foundation
 import MacToolsAppIntents
 import MacToolsPluginKit
 
+@MainActor
 enum AppIntentActionIdentifierCodec {
     private static let prefix = "v1."
     private static let maximumEncodedByteCount = 32 * 1_024
-
-    static func encode(_ reference: ActionReference) -> String? {
+    private static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }()
+
+    static func encode(_ reference: ActionReference) -> String? {
         guard let data = try? encoder.encode(reference) else { return nil }
         return prefix + data.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")

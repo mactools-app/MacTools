@@ -314,8 +314,9 @@ struct PreferencesBackup: Codable, Equatable, Sendable {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
 
+        let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 64 * 1024
         var data = Data()
-        data.reserveCapacity(maximumSize + 1)
+        data.reserveCapacity(min(max(fileSize, 0), maximumSize))
 
         while data.count <= maximumSize {
             let remainingByteCount = maximumSize + 1 - data.count

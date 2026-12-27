@@ -15,7 +15,6 @@ struct MacToolsApp: App, AppIntentsPackage {
     init() {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         AppLanguagePreference.applyStoredPreference()
-        MacToolsAppShortcuts.refreshParameters()
     }
 
     var body: some Scene {

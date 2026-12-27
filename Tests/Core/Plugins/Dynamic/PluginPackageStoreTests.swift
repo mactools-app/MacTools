@@ -37,6 +37,18 @@ final class PluginPackageStoreTests: XCTestCase {
         XCTAssertEqual(store.installedRecords().first?.state, .installed)
     }
 
+    func testInstalledRecordsCacheInvalidatesOnInstallAndUninstall() throws {
+        let store = makeStore()
+        XCTAssertTrue(store.installedRecords().isEmpty)
+
+        let sourceURL = try makePackage(id: "com.example.cached")
+        _ = try store.installPackage(from: sourceURL)
+        XCTAssertEqual(store.installedRecords().map(\.id), ["com.example.cached"])
+
+        try store.uninstall(pluginID: "com.example.cached", removeData: false)
+        XCTAssertTrue(store.installedRecords().isEmpty)
+    }
+
     func testHostUpgradeRetainsOldTrackpadPackageWithoutLoadingIt() throws {
         let oldStore = makeStore(hostVersion: "2.0.1")
         let oldPackage = try oldStore.installPackage(from: makePackage(id: "trackpad-gestures", version: "2.0.1"))

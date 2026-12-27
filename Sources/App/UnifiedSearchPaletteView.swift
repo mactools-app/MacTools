@@ -88,6 +88,8 @@ final class UnifiedSearchPaletteModel: ObservableObject {
     private(set) var isPresented: Bool
     private(set) var isSearching = false
     private var pluginSources: MacToolsSearchIndexBuilder.PluginSources?
+    private var aliasOverrides: [String: String] = [:]
+    private var shortcutBindingRevision: UInt64 = 0
     private var pluginSourcesNeedCheck = false
     private var resultsNeedRefresh = false
     private var loginStatusNeedsRefresh = false
@@ -294,11 +296,18 @@ final class UnifiedSearchPaletteModel: ObservableObject {
             return
         }
         let current = MacToolsSearchIndexBuilder.PluginSources(pluginHost: commandContext.pluginHost)
+        let currentAliasOverrides = commandContext.pluginHost.actionInputAliases.overrides
+        let currentShortcutBindingRevision = commandContext.pluginHost.shortcutBindingRevision
         if current != pluginSources {
             self.pluginSources = current
+            self.aliasOverrides = currentAliasOverrides
+            self.shortcutBindingRevision = currentShortcutBindingRevision
+            objectWillChange.send()
             scheduleResultsRefresh()
-        } else {
-            // Alias overrides and shortcut controls read live host state outside the index.
+        } else if currentAliasOverrides != aliasOverrides
+            || currentShortcutBindingRevision != shortcutBindingRevision {
+            self.aliasOverrides = currentAliasOverrides
+            self.shortcutBindingRevision = currentShortcutBindingRevision
             objectWillChange.send()
         }
     }
@@ -325,6 +334,8 @@ final class UnifiedSearchPaletteModel: ObservableObject {
         guard index == nil, indexTask == nil else { return }
         let sources = pluginSources ?? MacToolsSearchIndexBuilder.PluginSources(pluginHost: commandContext.pluginHost)
         pluginSources = sources
+        aliasOverrides = commandContext.pluginHost.actionInputAliases.overrides
+        shortcutBindingRevision = commandContext.pluginHost.shortcutBindingRevision
         indexTask = Task { @MainActor [weak self] in
             guard !Task.isCancelled, let context = self?.commandContext else { return }
             guard let prepared = try? await MacToolsSearchIndexBuilder.build(

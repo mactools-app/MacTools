@@ -391,7 +391,10 @@ final class MenuBarPanelPresenter: NSObject {
             }
         observePanelItemChanges()
         applyCurrentAppearance()
-        prewarm()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isAnyPanelShown else { return }
+            self.prewarm()
+        }
     }
 
     isolated deinit {

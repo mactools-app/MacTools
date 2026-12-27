@@ -261,7 +261,7 @@ final class DynamicPluginManager: ObservableObject {
         let extractionHasPersistedJournal = packageStore
             .featureExtractionMigrationHasPersistedJournal()
         let extractionHasInferredUnsafeState = !extractionHasPersistedJournal
-            && packageStore.featureExtractionMigrationHasUnsafeInstalledState()
+            && packageStore.featureExtractionMigrationHasUnsafeInstalledState(records: records)
         let extractionRequiresRuntimeArbitration = extractionHasPersistedJournal
             || extractionHasInferredUnsafeState
         let legacySourceIsAlreadyLoaded = loadedPluginsByID[extractionPolicy.sourcePluginID] != nil
@@ -814,6 +814,10 @@ final class DynamicPluginManager: ObservableObject {
     /// Shares one fresh scan across host metadata projections without caching filesystem state.
     func installedMetadata() -> InstalledPluginMetadata {
         InstalledPluginMetadata(records: packageStore.installedRecords())
+    }
+
+    func invalidateInstalledRecordsCache() {
+        packageStore.invalidateInstalledRecordsCache()
     }
 
     func installedPackageVersionsByID() -> [String: String] {

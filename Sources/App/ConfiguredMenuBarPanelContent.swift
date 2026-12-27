@@ -113,25 +113,37 @@ struct ConfiguredMenuBarPanelsContent: View {
     var body: some View {
         let _ = presentation.revision
         ZStack(alignment: .topLeading) {
-            ForEach(pluginHost.menuBarPanels.filter { visited.contains($0.id) || $0.id == model.selectedTab.id }) {
-                panel in
-                ConfiguredMenuBarPanelContent(
-                    pluginHost: pluginHost, panelID: panel.id,
-                    availableBodyHeight: contentBodyHeight,
-                    maximumFeatureListHeight: model.maximumFeatureListHeight,
-                    isVisible: model.isPanelVisible && panel.id == model.selectedTab.id,
-                    onDismiss: onDismiss, onOpenSettings: onOpenSettings,
-                    onEditLayout: onEditLayout,
-                    onPresentDiskCleanConfiguration: onPresentDiskCleanConfiguration,
-                    onPresentLaunchControlConfiguration: onPresentLaunchControlConfiguration
-                )
-                .opacity(panel.id == model.selectedTab.id ? 1 : 0)
-                .allowsHitTesting(model.isPanelVisible && panel.id == model.selectedTab.id)
-                .accessibilityHidden(panel.id != model.selectedTab.id)
+            if model.isPanelVisible {
+                ForEach(pluginHost.menuBarPanels.filter { visited.contains($0.id) || $0.id == model.selectedTab.id }) {
+                    panel in
+                    ConfiguredMenuBarPanelContent(
+                        pluginHost: pluginHost, panelID: panel.id,
+                        availableBodyHeight: contentBodyHeight,
+                        maximumFeatureListHeight: model.maximumFeatureListHeight,
+                        isVisible: panel.id == model.selectedTab.id,
+                        onDismiss: onDismiss, onOpenSettings: onOpenSettings,
+                        onEditLayout: onEditLayout,
+                        onPresentDiskCleanConfiguration: onPresentDiskCleanConfiguration,
+                        onPresentLaunchControlConfiguration: onPresentLaunchControlConfiguration
+                    )
+                    .opacity(panel.id == model.selectedTab.id ? 1 : 0)
+                    .allowsHitTesting(panel.id == model.selectedTab.id)
+                    .accessibilityHidden(panel.id != model.selectedTab.id)
+                }
             }
         }
-        .onAppear { visited.insert(model.selectedTab.id) }
+        .onAppear {
+            if model.isPanelVisible { visited.insert(model.selectedTab.id) }
+        }
+        .onChange(of: model.isPanelVisible) { _, visible in
+            if visible {
+                visited.insert(model.selectedTab.id)
+            } else {
+                visited.removeAll()
+            }
+        }
         .onChange(of: model.selectedTab) { old, new in
+            guard model.isPanelVisible else { return }
             visited.insert(old.id)
             visited.insert(new.id)
         }

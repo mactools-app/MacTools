@@ -202,6 +202,8 @@ final class PluginCatalogManager {
 
         status.isRefreshing = true
         status.errorMessage = nil
+        // Invalidate once per refresh pass so concurrent callers share one fresh scan.
+        dynamicPluginManager.invalidateInstalledRecordsCache()
 
         // The manager owns the request so leaving a view only cancels its waiter.
         // All waiters receive the same installed-package scan after the request.

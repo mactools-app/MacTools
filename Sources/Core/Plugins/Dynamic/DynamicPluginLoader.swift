@@ -75,12 +75,13 @@ final class DynamicPluginLoader: DynamicPluginLoading {
             var activationAttemptedCount = 0
             do {
                 let trustResult = trustResultsByIndex[index]
-                let provider = try PluginInvocationGuard
+                let loaded = try PluginInvocationGuard
                     .value(operation: "load provider for \(record.id)") {
                         try loadProvider(for: record, prevalidatedTrustResult: trustResult)
                     }
                     .get()
-                let context = packageStore.runtimeContext(for: record)
+                let provider = loaded.provider
+                let context = loaded.context
                 plugins = try PluginInvocationGuard
                     .value(operation: "make plugins for \(record.id)") {
                         provider.makePlugins()
@@ -135,7 +136,7 @@ final class DynamicPluginLoader: DynamicPluginLoading {
     private func loadProvider(
         for record: PluginPackageRecord,
         prevalidatedTrustResult: Result<Void, Error>?
-    ) throws -> any PluginProvider {
+    ) throws -> (provider: any PluginProvider, context: PluginRuntimeContext) {
         if let prevalidatedTrustResult {
             try prevalidatedTrustResult.get()
         } else {
@@ -155,18 +156,18 @@ final class DynamicPluginLoader: DynamicPluginLoading {
             )
         }
 
-        let context = packageStore.runtimeContext(for: record)
+        let context = packageStore.runtimeContext(for: record, resourceBundle: bundle)
 
         if let className = record.manifest.factoryClass,
            let factoryClass = NSClassFromString(className) as? MacToolsPluginBundleFactory.Type {
-            return try factoryClass.makeProvider(context: context)
+            return (try factoryClass.makeProvider(context: context), context)
         }
 
         guard let factoryClass = bundle.principalClass as? MacToolsPluginBundleFactory.Type else {
             throw DynamicPluginLoaderError.missingFactory(record.manifest.displayName)
         }
 
-        return try factoryClass.makeProvider(context: context)
+        return (try factoryClass.makeProvider(context: context), context)
     }
 
     static func validateLoadedPlugins(
