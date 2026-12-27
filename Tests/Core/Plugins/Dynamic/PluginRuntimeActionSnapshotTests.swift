@@ -5,6 +5,7 @@ import MacToolsPluginKit
 import ActionGridPlugin
 import ActivityBarPlugin
 import AIAssistantPlugin
+import AIUsagePlugin
 import AppHotkeyPlugin
 import AppVolumePlugin
 import AppearancePlugin
@@ -296,6 +297,7 @@ final class PluginRuntimeActionSnapshotTests: XCTestCase {
         .init(pluginID: "action-grid", makeProvider: ActionGridPluginFactory.makeProvider),
         .init(pluginID: "activity-bar", makeProvider: ActivityBarPluginFactory.makeProvider),
         .init(pluginID: "ai-assistant", makeProvider: AIAssistantPluginFactory.makeProvider),
+        .init(pluginID: "ai-usage", makeProvider: AIUsagePluginFactory.makeProvider),
         .init(pluginID: "app-hotkey", makeProvider: AppHotkeyPluginFactory.makeProvider),
         .init(pluginID: "app-volume", makeProvider: AppVolumePluginFactory.makeProvider),
         .init(pluginID: "appearance", makeProvider: AppearancePluginFactory.makeProvider),

@@ -19,19 +19,34 @@ private struct MicrophoneMutePluginProvider: PluginProvider {
     }
 }
 
+enum MicrophoneInputState {
+    case unavailable
+    case available(isMuted: Bool?)
+}
+
+enum MicrophoneMuteWriteResult {
+    case succeeded(observedMuted: Bool)
+    case unavailable
+    case failed(observedMuted: Bool?)
+}
+
 protocol MicrophoneControlling {
-    func readMuteState() -> Bool
-    func setMuteState(_ muted: Bool) -> Bool
+    func readInputState() -> MicrophoneInputState
+    func setMuteState(_ muted: Bool) -> MicrophoneMuteWriteResult
 }
 
 struct CoreAudioMicrophoneController: MicrophoneControlling {
-    func readMuteState() -> Bool {
-        guard let deviceID = Self.defaultInputDeviceID() else { return false }
-        return Self.getMuteState(deviceID: deviceID) ?? false
+    func readInputState() -> MicrophoneInputState {
+        guard let deviceID = Self.defaultInputDeviceID() else {
+            return .unavailable
+        }
+        return .available(isMuted: Self.getMuteState(deviceID: deviceID))
     }
 
-    func setMuteState(_ muted: Bool) -> Bool {
-        guard let deviceID = Self.defaultInputDeviceID() else { return false }
+    func setMuteState(_ muted: Bool) -> MicrophoneMuteWriteResult {
+        guard let deviceID = Self.defaultInputDeviceID() else {
+            return .unavailable
+        }
         return Self.applyMuteState(deviceID: deviceID, muted: muted)
     }
 
@@ -65,7 +80,7 @@ struct CoreAudioMicrophoneController: MicrophoneControlling {
         return mute != 0
     }
 
-    private static func applyMuteState(deviceID: AudioDeviceID, muted: Bool) -> Bool {
+    private static func applyMuteState(deviceID: AudioDeviceID, muted: Bool) -> MicrophoneMuteWriteResult {
         var mute: UInt32 = muted ? 1 : 0
         let size = UInt32(MemoryLayout<UInt32>.size)
         var address = AudioObjectPropertyAddress(
@@ -76,10 +91,24 @@ struct CoreAudioMicrophoneController: MicrophoneControlling {
         var settable: DarwinBoolean = false
         guard AudioObjectIsPropertySettable(deviceID, &address, &settable) == noErr,
               settable.boolValue else {
-            return false
+            return defaultInputDeviceID() == nil
+                ? .unavailable
+                : .failed(observedMuted: getMuteState(deviceID: deviceID))
         }
         let status = AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &mute)
-        return status == noErr
+        guard status == noErr else {
+            return defaultInputDeviceID() == nil
+                ? .unavailable
+                : .failed(observedMuted: getMuteState(deviceID: deviceID))
+        }
+        if let observed = getMuteState(deviceID: deviceID) {
+            return observed == muted
+                ? .succeeded(observedMuted: observed)
+                : .failed(observedMuted: observed)
+        }
+        return defaultInputDeviceID() == nil
+            ? .unavailable
+            : .succeeded(observedMuted: muted)
     }
 }
 
@@ -108,6 +137,12 @@ final class MicrophoneMutePlugin: MacToolsPlugin, PluginPanelCompactSwitchProvid
     private enum ActionID {
         static let setEnabled = "set-enabled"
         static let toggle = "toggle"
+    }
+
+    private enum MuteOutcome {
+        case succeeded
+        case noInputDevice
+        case failed(targetMuted: Bool)
     }
 
     private enum ErrorState {
@@ -144,18 +179,32 @@ final class MicrophoneMutePlugin: MacToolsPlugin, PluginPanelCompactSwitchProvid
     )
     private let localization: PluginLocalization
     private let controller: any MicrophoneControlling
-    private var isMuted: Bool = false
+    private var hasInputDevice: Bool
+    private var isMuted: Bool
     private var lastErrorState: ErrorState?
+
+    private var noInputDeviceMessage: String {
+        localization.string("error.noInputDevice", defaultValue: "未检测到可用的麦克风输入设备")
+    }
 
     private var lastErrorMessage: String? {
         switch lastErrorState {
         case .muteFailed:
-            localization.string("error.muteFailed", defaultValue: "静音操作失败")
+            failureMessage(for: true)
         case .unmuteFailed:
-            localization.string("error.unmuteFailed", defaultValue: "取消静音失败")
+            failureMessage(for: false)
         case nil:
             nil
         }
+    }
+
+    private var statusSubtitle: String {
+        guard hasInputDevice else {
+            return noInputDeviceMessage
+        }
+        return isMuted
+            ? localization.string("panel.subtitle.muted", defaultValue: "已静音")
+            : localization.string("panel.subtitle.unmuted", defaultValue: "未静音")
     }
 
     init(
@@ -164,16 +213,21 @@ final class MicrophoneMutePlugin: MacToolsPlugin, PluginPanelCompactSwitchProvid
     ) {
         self.localization = localization
         self.controller = controller
-        self.isMuted = controller.readMuteState()
+        switch controller.readInputState() {
+        case .unavailable:
+            self.hasInputDevice = false
+            self.isMuted = false
+        case let .available(observedMuted):
+            self.hasInputDevice = true
+            self.isMuted = observedMuted ?? false
+        }
     }
 
     var rowState: PluginPanelRowState {
         PluginPanelRowState(
-            subtitle: isMuted
-                ? localization.string("panel.subtitle.muted", defaultValue: "已静音")
-                : localization.string("panel.subtitle.unmuted", defaultValue: "未静音"),
+            subtitle: statusSubtitle,
             isOn: isMuted,
-            isEnabled: true,
+            isEnabled: hasInputDevice,
             isAvailable: true,
             detail: nil,
             errorMessage: lastErrorMessage
@@ -237,10 +291,8 @@ final class MicrophoneMutePlugin: MacToolsPlugin, PluginPanelCompactSwitchProvid
                 title: isMuted
                     ? localization.string("action.unmute.title", defaultValue: "恢复麦克风")
                     : localization.string("action.mute.title", defaultValue: "麦克风静音"),
-                subtitle: isMuted
-                    ? localization.string("panel.subtitle.muted", defaultValue: "已静音")
-                    : localization.string("panel.subtitle.unmuted", defaultValue: "未静音"),
-                presentationState: isMuted ? .active : .inactive
+                subtitle: statusSubtitle,
+                presentationState: hasInputDevice ? (isMuted ? .active : .inactive) : nil
             ),
             ActionCatalogEntry(
                 reference: actionReference(enabled: true),
@@ -253,17 +305,27 @@ final class MicrophoneMutePlugin: MacToolsPlugin, PluginPanelCompactSwitchProvid
         ]
     }
 
+    func actionAvailability(for reference: ActionReference) -> ActionAvailability {
+        hasInputDevice ? .available : .unavailable(noInputDeviceMessage)
+    }
+
     func refresh() {
-        let current = controller.readMuteState()
-        if current != isMuted {
-            isMuted = current
-            onStateChange?()
+        switch controller.readInputState() {
+        case .unavailable:
+            syncUnavailableState()
+        case let .available(observedMuted):
+            let nextMuted = observedMuted ?? isMuted
+            if !hasInputDevice || nextMuted != isMuted {
+                hasInputDevice = true
+                isMuted = nextMuted
+                onStateChange?()
+            }
         }
     }
 
     func handleAction(_ action: PluginPanelAction) {
         guard case let .setSwitch(enable) = action else { return }
-        applyMute(enable)
+        _ = applyMute(enable)
     }
 
     func permissionState(for permissionID: String) -> PluginPermissionState {
@@ -275,30 +337,63 @@ final class MicrophoneMutePlugin: MacToolsPlugin, PluginPanelCompactSwitchProvid
     func handleShortcutAction(id: String) {}
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        let enabled: Bool
+        let explicitTarget: Bool?
         switch invocation.reference.key.actionID {
         case ActionID.toggle:
-            enabled = !controller.readMuteState()
+            explicitTarget = nil
         case ActionID.setEnabled:
             guard case let .boolean(value)? = invocation.reference.parameters["enabled"] else {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
-            enabled = value
+            explicitTarget = value
         default:
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
         }
-        let succeeded = applyMute(enabled)
-        let message = lastErrorMessage
-        let failureMessage = message
-            ?? localization.string("error.muteFailed", defaultValue: "静音操作失败")
-        return ActionExecutionHandle {
-            succeeded
-                ? .succeeded()
-                : .failed(message: failureMessage)
+
+        return ActionExecutionHandle { [weak self] in
+            guard let self, !Task.isCancelled else {
+                return .cancelled
+            }
+
+            let targetMuted: Bool
+            if let explicitTarget {
+                targetMuted = explicitTarget
+            } else {
+                switch self.controller.readInputState() {
+                case .unavailable:
+                    self.syncUnavailableState()
+                    return .failed(message: self.noInputDeviceMessage)
+                case let .available(observedMuted):
+                    targetMuted = !(observedMuted ?? self.isMuted)
+                }
+            }
+
+            switch self.applyMute(targetMuted) {
+            case .succeeded:
+                return .succeeded()
+            case .noInputDevice:
+                return .failed(message: self.noInputDeviceMessage)
+            case let .failed(targetMuted):
+                return .failed(message: self.failureMessage(for: targetMuted))
+            }
         }
     }
 
     // MARK: - Private
+
+    private func failureMessage(for targetMuted: Bool) -> String {
+        targetMuted
+            ? localization.string("error.muteFailed", defaultValue: "静音操作失败")
+            : localization.string("error.unmuteFailed", defaultValue: "取消静音失败")
+    }
+
+    private func syncUnavailableState() {
+        guard hasInputDevice else { return }
+        hasInputDevice = false
+        isMuted = false
+        lastErrorState = nil
+        onStateChange?()
+    }
 
     private func actionReference(enabled: Bool) -> ActionReference {
         ActionReference(
@@ -329,16 +424,26 @@ final class MicrophoneMutePlugin: MacToolsPlugin, PluginPanelCompactSwitchProvid
     }
 
     @discardableResult
-    private func applyMute(_ muted: Bool) -> Bool {
-        let success = controller.setMuteState(muted)
-        if success {
-            isMuted = muted
+    private func applyMute(_ muted: Bool) -> MuteOutcome {
+        switch controller.setMuteState(muted) {
+        case let .succeeded(observedMuted):
+            hasInputDevice = true
+            isMuted = observedMuted
             lastErrorState = nil
-        } else {
+            onStateChange?()
+            return .succeeded
+        case .unavailable:
+            syncUnavailableState()
+            return .noInputDevice
+        case let .failed(observedMuted):
+            hasInputDevice = true
+            if let observedMuted {
+                isMuted = observedMuted
+            }
             logger.error("Failed to set mute to \(muted, privacy: .public)")
             lastErrorState = muted ? .muteFailed : .unmuteFailed
+            onStateChange?()
+            return .failed(targetMuted: muted)
         }
-        onStateChange?()
-        return success
     }
 }

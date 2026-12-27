@@ -24,6 +24,7 @@ final class SystemMutePluginTests: XCTestCase {
         var muteState: Bool
         var observationAvailable = true
         var setMuteResult: Bool
+        var setMuteCalls: [Bool] = []
         var observedVolume: Double?
         var volumeWrites: [Double] = []
         var volumeResult: Result<Double, SystemOutputVolumeError>?
@@ -42,11 +43,70 @@ final class SystemMutePluginTests: XCTestCase {
             (observationAvailable ? muteState : nil, observedVolume)
         }
         func setMuteState(_ muted: Bool) -> Bool {
+            setMuteCalls.append(muted)
             if setMuteResult {
                 muteState = muted
             }
             return setMuteResult
         }
+    }
+
+    func testConformsToCompactSwitchProvidingForControlRow() {
+        let plugin = SystemMutePlugin(controller: MockController(muteState: false))
+        let compactProvider: any PluginPanelCompactSwitchProviding = plugin
+
+        XCTAssertEqual(compactProvider.compactSwitchItemIDs, ["control"])
+        let switchRowIDs = Set(plugin.panelItems.compactMap { item -> String? in
+            guard case let .row(row) = item.content, row.descriptor.controlStyle == .switch else {
+                return nil
+            }
+            return item.id
+        })
+        XCTAssertTrue(compactProvider.compactSwitchItemIDs.isSubset(of: switchRowIDs))
+    }
+
+    func testSetVolumeActionAvailabilityChecksPercentBounds() throws {
+        let plugin = SystemMutePlugin(controller: MockController(muteState: false))
+        let key = ActionKey(providerID: "system-mute", actionID: "set-output-volume")
+
+        for percent in [0.0, 50.5, 100.0] {
+            let reference = ActionReference(
+                key: key,
+                parameters: try ActionParameterSet(["percent": .double(percent)])
+            )
+            XCTAssertEqual(plugin.actionAvailability(for: reference), .available)
+        }
+
+        for percent in [-0.1, 100.1] {
+            let reference = ActionReference(
+                key: key,
+                parameters: try ActionParameterSet(["percent": .double(percent)])
+            )
+            XCTAssertEqual(
+                plugin.actionAvailability(for: reference),
+                .unavailable(PluginKitLocalization.actionInvalidParameters)
+            )
+        }
+    }
+
+    func testBeginActionDefersMuteMutationUntilResultAndRespectsCancellation() async throws {
+        let controller = MockController(muteState: false)
+        let plugin = SystemMutePlugin(controller: controller)
+        let setEnabledRef = ActionReference(
+            key: ActionKey(providerID: "system-mute", actionID: "set-enabled"),
+            parameters: try ActionParameterSet(["enabled": .boolean(true)])
+        )
+        let handle = try plugin.beginAction(
+            ActionInvocation(reference: setEnabledRef, source: .test, mode: .background)
+        )
+
+        XCTAssertTrue(controller.setMuteCalls.isEmpty)
+        handle.cancel()
+        let result = await handle.result()
+
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertTrue(controller.setMuteCalls.isEmpty)
+        XCTAssertFalse(plugin.rowState.isOn)
     }
 
     func testPanelStateReflectsMuteState() {

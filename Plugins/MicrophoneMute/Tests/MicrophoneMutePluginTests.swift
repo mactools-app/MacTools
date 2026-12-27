@@ -5,20 +5,40 @@ import MacToolsPluginKit
 @MainActor
 final class MicrophoneMutePluginTests: XCTestCase {
     private final class MockController: MicrophoneControlling {
+        var hasInputDevice: Bool
         var muteState: Bool
         var setMuteResult: Bool
+        var updatesMuteStateOnSuccess: Bool
+        private(set) var readInputStateCallCount = 0
+        private(set) var setMuteCallCount = 0
 
-        init(muteState: Bool, setMuteResult: Bool = true) {
+        init(
+            muteState: Bool,
+            setMuteResult: Bool = true,
+            hasInputDevice: Bool = true,
+            updatesMuteStateOnSuccess: Bool = true
+        ) {
+            self.hasInputDevice = hasInputDevice
             self.muteState = muteState
             self.setMuteResult = setMuteResult
+            self.updatesMuteStateOnSuccess = updatesMuteStateOnSuccess
         }
 
-        func readMuteState() -> Bool { muteState }
-        func setMuteState(_ muted: Bool) -> Bool {
-            if setMuteResult {
-                muteState = muted
+        func readInputState() -> MicrophoneInputState {
+            readInputStateCallCount += 1
+            return hasInputDevice ? .available(isMuted: muteState) : .unavailable
+        }
+
+        func setMuteState(_ muted: Bool) -> MicrophoneMuteWriteResult {
+            guard hasInputDevice else {
+                return .unavailable
             }
-            return setMuteResult
+            setMuteCallCount += 1
+            if setMuteResult, updatesMuteStateOnSuccess {
+                muteState = muted
+                return .succeeded(observedMuted: muteState)
+            }
+            return .failed(observedMuted: muteState)
         }
     }
 
@@ -154,6 +174,139 @@ final class MicrophoneMutePluginTests: XCTestCase {
             try XCTUnwrap(plugin.actionDefinitions.first?.confirmation).title,
             "تأكيد تغيير حالة الميكروفون"
         )
+    }
+
+    func testNoInputDeviceReportsUnavailableStateAndSkipsHardwareWrite() async throws {
+        let original = UserDefaults.standard.string(
+            forKey: PluginRuntimeLocalization.preferenceUserDefaultsKey
+        )
+        defer { PluginRuntimeLocalization.source.setPreference(original) }
+        let (localization, directory) = try makeLocalization([
+            "en": [
+                "error.noInputDevice": "No audio input device available.",
+                "panel.subtitle.muted": "Muted",
+            ],
+        ])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        PluginRuntimeLocalization.source.setPreference("en")
+
+        let controller = MockController(muteState: true, hasInputDevice: false)
+        let plugin = MicrophoneMutePlugin(controller: controller, localization: localization)
+        let toggleRef = ActionReference(key: ActionKey(providerID: plugin.metadata.id, actionID: "toggle"))
+        let setEnabledRef = ActionReference(
+            key: ActionKey(providerID: plugin.metadata.id, actionID: "set-enabled"),
+            parameters: try ActionParameterSet(["enabled": .boolean(true)])
+        )
+
+        XCTAssertFalse(plugin.rowState.isEnabled)
+        XCTAssertTrue(plugin.rowState.isAvailable)
+        XCTAssertFalse(plugin.rowState.isOn)
+        XCTAssertEqual(plugin.rowState.subtitle, "No audio input device available.")
+        XCTAssertNil(plugin.actionCatalogEntries.first?.presentationState)
+        let readsBeforeAvailability = controller.readInputStateCallCount
+        XCTAssertEqual(
+            plugin.actionAvailability(for: toggleRef),
+            .unavailable("No audio input device available.")
+        )
+        XCTAssertEqual(
+            plugin.actionAvailability(for: setEnabledRef),
+            .unavailable("No audio input device available.")
+        )
+        XCTAssertEqual(controller.readInputStateCallCount, readsBeforeAvailability)
+
+        for reference in [toggleRef, setEnabledRef] {
+            let result = try await plugin.beginAction(
+                ActionInvocation(reference: reference, source: .test, mode: .background)
+            ).result()
+            XCTAssertEqual(result, .failed(message: "No audio input device available."))
+        }
+        XCTAssertEqual(controller.setMuteCallCount, 0)
+
+        var notifications = 0
+        plugin.onStateChange = { notifications += 1 }
+        controller.hasInputDevice = true
+        controller.muteState = true
+        plugin.refresh()
+
+        XCTAssertEqual(notifications, 1)
+        XCTAssertTrue(plugin.rowState.isEnabled)
+        XCTAssertTrue(plugin.rowState.isOn)
+        XCTAssertEqual(plugin.rowState.subtitle, "Muted")
+        XCTAssertEqual(plugin.actionAvailability(for: toggleRef), .available)
+
+        controller.hasInputDevice = false
+        let unpluggedResult = try await plugin.beginAction(
+            ActionInvocation(reference: toggleRef, source: .test, mode: .background)
+        ).result()
+        XCTAssertEqual(unpluggedResult, .failed(message: "No audio input device available."))
+        XCTAssertEqual(controller.setMuteCallCount, 0)
+        XCTAssertFalse(plugin.rowState.isEnabled)
+        XCTAssertEqual(
+            plugin.actionAvailability(for: toggleRef),
+            .unavailable("No audio input device available.")
+        )
+    }
+
+    func testTruthfulFailureReportingForUnmuteFailureSilentMismatchAndCancellation() async throws {
+        let original = UserDefaults.standard.string(
+            forKey: PluginRuntimeLocalization.preferenceUserDefaultsKey
+        )
+        defer { PluginRuntimeLocalization.source.setPreference(original) }
+        let (localization, directory) = try makeLocalization([
+            "en": [
+                "error.muteFailed": "Failed to mute microphone.",
+                "error.unmuteFailed": "Failed to unmute microphone.",
+            ],
+        ])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        PluginRuntimeLocalization.source.setPreference("en")
+
+        let failingUnmuteController = MockController(muteState: true, setMuteResult: false)
+        let unmutePlugin = MicrophoneMutePlugin(
+            controller: failingUnmuteController,
+            localization: localization
+        )
+        let unmuteRef = ActionReference(
+            key: ActionKey(providerID: unmutePlugin.metadata.id, actionID: "set-enabled"),
+            parameters: try ActionParameterSet(["enabled": .boolean(false)])
+        )
+        let unmuteResult = try await unmutePlugin.beginAction(
+            ActionInvocation(reference: unmuteRef, source: .test, mode: .background)
+        ).result()
+        XCTAssertEqual(unmuteResult, .failed(message: "Failed to unmute microphone."))
+        XCTAssertTrue(unmutePlugin.rowState.isOn)
+        XCTAssertEqual(unmutePlugin.rowState.errorMessage, "Failed to unmute microphone.")
+
+        let mismatchController = MockController(
+            muteState: false,
+            setMuteResult: true,
+            updatesMuteStateOnSuccess: false
+        )
+        let mismatchPlugin = MicrophoneMutePlugin(
+            controller: mismatchController,
+            localization: localization
+        )
+        let muteRef = ActionReference(
+            key: ActionKey(providerID: mismatchPlugin.metadata.id, actionID: "set-enabled"),
+            parameters: try ActionParameterSet(["enabled": .boolean(true)])
+        )
+        let mismatchResult = try await mismatchPlugin.beginAction(
+            ActionInvocation(reference: muteRef, source: .test, mode: .background)
+        ).result()
+        XCTAssertEqual(mismatchResult, .failed(message: "Failed to mute microphone."))
+        XCTAssertFalse(mismatchPlugin.rowState.isOn)
+        XCTAssertEqual(mismatchPlugin.rowState.errorMessage, "Failed to mute microphone.")
+
+        let cancelController = MockController(muteState: false)
+        let cancelPlugin = MicrophoneMutePlugin(controller: cancelController, localization: localization)
+        let toggleRef = ActionReference(key: ActionKey(providerID: cancelPlugin.metadata.id, actionID: "toggle"))
+        let handle = try cancelPlugin.beginAction(
+            ActionInvocation(reference: toggleRef, source: .test, mode: .background)
+        )
+        handle.cancel()
+        let cancelResult = await handle.result()
+        XCTAssertEqual(cancelResult, .cancelled)
+        XCTAssertEqual(cancelController.setMuteCallCount, 0)
     }
 
     private func makeLocalization(

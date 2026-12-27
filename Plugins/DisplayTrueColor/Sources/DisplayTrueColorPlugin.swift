@@ -147,9 +147,7 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     func actionAvailability(for reference: ActionReference) -> ActionAvailability {
-        isSupported
-            ? .available
-            : .unavailable(localization.string("panel.subtitle.unsupported", defaultValue: "不支持"))
+        isSupported ? .available : .unavailable(unsupportedMessage)
     }
 
     func permissionState(for permissionID: String) -> PluginPermissionState {
@@ -161,44 +159,53 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
     func handleShortcutAction(id: String) {}
 
     func refresh() {
-        guard isSupported else { return }
-        let current = client.isEnabled ?? false
-        if current != isTrueColorEnabled {
-            isTrueColorEnabled = current
+        if refreshState() {
             onStateChange?()
         }
     }
 
     func handleAction(_ action: PluginPanelAction) {
         guard case let .setSwitch(enable) = action else { return }
-        _ = setEnabled(enable)
+        guard ensureSupported() else { return }
+        _ = applyTrueTone(enable)
     }
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        let enabled: Bool
+        let explicitTarget: Bool?
         switch invocation.reference.key.actionID {
         case ActionID.toggle:
-            enabled = !(client.isEnabled ?? isTrueColorEnabled)
+            explicitTarget = nil
         case ActionID.setEnabled:
             guard case let .boolean(value)? = invocation.reference.parameters["enabled"] else {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
-            enabled = value
+            explicitTarget = value
         default:
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
         }
-        let succeeded = setEnabled(enabled)
-        let failureMessage = localization.string("panel.subtitle.unsupported", defaultValue: "不支持")
-        return ActionExecutionHandle {
-            succeeded ? .succeeded() : .failed(message: failureMessage)
+        return ActionExecutionHandle { [weak self] in
+            guard let self, !Task.isCancelled else {
+                return .cancelled
+            }
+            guard self.ensureSupported() else {
+                return .failed(message: self.unsupportedMessage)
+            }
+            let enabled = explicitTarget ?? !(self.client.isEnabled ?? self.isTrueColorEnabled)
+            return self.applyTrueTone(enabled)
+                ? .succeeded()
+                : .failed(message: PluginKitLocalization.actionFailed)
         }
     }
 
     // MARK: - Private
 
+    private var unsupportedMessage: String {
+        localization.string("panel.subtitle.unsupported", defaultValue: "不支持")
+    }
+
     private var subtitle: String {
         if !isSupported {
-            return localization.string("panel.subtitle.unsupported", defaultValue: "不支持")
+            return unsupportedMessage
         }
         return isTrueColorEnabled
             ? localization.string("panel.subtitle.enabled", defaultValue: "已开启")
@@ -217,8 +224,31 @@ final class DisplayTrueColorPlugin: MacToolsPlugin, PluginActionProviding {
     }
 
     @discardableResult
-    private func setEnabled(_ enabled: Bool) -> Bool {
-        guard isSupported else { return false }
+    private func refreshState() -> Bool {
+        let supported = client.isSupported
+        let current = supported ? (client.isEnabled ?? false) : false
+        guard supported != isSupported || current != isTrueColorEnabled else {
+            return false
+        }
+        isSupported = supported
+        isTrueColorEnabled = current
+        return true
+    }
+
+    private func ensureSupported() -> Bool {
+        if client.isSupported {
+            isSupported = true
+            return true
+        }
+        if isSupported || isTrueColorEnabled {
+            isSupported = false
+            isTrueColorEnabled = false
+            onStateChange?()
+        }
+        return false
+    }
+
+    private func applyTrueTone(_ enabled: Bool) -> Bool {
         guard client.setEnabled(enabled), client.isEnabled == enabled else {
             isTrueColorEnabled = client.isEnabled ?? isTrueColorEnabled
             onStateChange?()

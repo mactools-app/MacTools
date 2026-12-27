@@ -1325,7 +1325,118 @@
       },
       "openInMacToolsURL": "mactools://app/settings/plugins/marketplace/ai-usage",
       "product": {
-        "actions": null,
+        "actions": {
+          "providers": [
+            {
+              "dynamicTemplates": [],
+              "id": "ai-usage",
+              "kind": "static",
+              "staticActions": [
+                {
+                  "automaticEligible": true,
+                  "description": {
+                    "ar": "تحديث حصص الاشتراك يدويًا للخدمات المفعّلة.",
+                    "de": "Abonnementkontingente für aktivierte Dienste manuell aktualisieren.",
+                    "en": "Manually refresh subscription quotas for enabled services.",
+                    "es": "Actualizar manualmente las cuotas de suscripción de los servicios habilitados.",
+                    "fr": "Actualiser manuellement les quotas d’abonnement des services activés.",
+                    "ja": "有効なサービスのサブスクリプション枠を手動で更新します。",
+                    "ko": "활성화된 서비스의 구독 할당량을 수동으로 새로 고칩니다.",
+                    "pt": "Atualizar manualmente as cotas de assinatura dos serviços ativados.",
+                    "ru": "Вручную обновить квоты подписок для включённых служб.",
+                    "tr": "Etkinleştirilmiş hizmetler için abonelik kotalarını manuel olarak yenile.",
+                    "zh-Hans": "手动刷新已启用服务的订阅额度。",
+                    "zh-Hant": "手動重新整理已啟用服務的訂閱額度。"
+                  },
+                  "externalInvocation": "unavailable",
+                  "id": "refresh",
+                  "keywords": [
+                    "AI",
+                    "quota",
+                    "refresh",
+                    "Codex",
+                    "Claude"
+                  ],
+                  "parameters": [],
+                  "permissionIDs": [],
+                  "risk": "safe",
+                  "surfaces": [
+                    "unified-search",
+                    "global-shortcut",
+                    "manual",
+                    "automatic-rule",
+                    "app-intent"
+                  ],
+                  "systemImage": "arrow.clockwise",
+                  "title": {
+                    "ar": "تحديث الاستخدام",
+                    "de": "Nutzung aktualisieren",
+                    "en": "Refresh usage",
+                    "es": "Actualizar uso",
+                    "fr": "Actualiser l’utilisation",
+                    "ja": "使用量を更新",
+                    "ko": "사용량 새로 고침",
+                    "pt": "Atualizar uso",
+                    "ru": "Обновить использование",
+                    "tr": "Kullanımı yenile",
+                    "zh-Hans": "刷新用量",
+                    "zh-Hant": "重新整理用量"
+                  }
+                },
+                {
+                  "automaticEligible": true,
+                  "description": {
+                    "ar": "إظهار أو إخفاء ملخص استخدام الذكاء الاصطناعي في شريط القائمة.",
+                    "de": "Die KI-Nutzungsübersicht in der Menüleiste ein- oder ausblenden.",
+                    "en": "Show or hide the AI usage summary in the menu bar.",
+                    "es": "Mostrar u ocultar el resumen de uso de IA en la barra de menús.",
+                    "fr": "Afficher ou masquer le résumé d’utilisation de l’IA dans la barre de menus.",
+                    "ja": "メニューバーの AI 使用量サマリーを表示または非表示にします。",
+                    "ko": "메뉴 막대에 AI 사용량 요약을 표시하거나 숨깁니다.",
+                    "pt": "Mostrar ou ocultar o resumo de uso de IA na barra de menus.",
+                    "ru": "Показать или скрыть сводку использования ИИ в строке меню.",
+                    "tr": "Menü çubuğunda yapay zekâ kullanım özetini göster veya gizle.",
+                    "zh-Hans": "显示或隐藏菜单栏中的 AI 用量摘要。",
+                    "zh-Hant": "顯示或隱藏選單列中的 AI 用量摘要。"
+                  },
+                  "externalInvocation": "unavailable",
+                  "id": "toggle-menu-bar",
+                  "keywords": [
+                    "AI",
+                    "menu bar",
+                    "quota",
+                    "toggle"
+                  ],
+                  "parameters": [],
+                  "permissionIDs": [],
+                  "risk": "safe",
+                  "surfaces": [
+                    "unified-search",
+                    "global-shortcut",
+                    "manual",
+                    "automatic-rule",
+                    "app-intent"
+                  ],
+                  "systemImage": "menubar.rectangle",
+                  "title": {
+                    "ar": "تبديل ملخص شريط القائمة",
+                    "de": "Menüleisten-Zusammenfassung umschalten",
+                    "en": "Toggle menu-bar usage",
+                    "es": "Alternar uso en la barra de menús",
+                    "fr": "Afficher/masquer l’utilisation dans la barre de menus",
+                    "ja": "メニューバーの使用量を切り替え",
+                    "ko": "메뉴 막대 사용량 전환",
+                    "pt": "Alternar uso na barra de menus",
+                    "ru": "Переключить сводку в строке меню",
+                    "tr": "Menü çubuğu kullanımını aç/kapat",
+                    "zh-Hans": "切换菜单栏用量",
+                    "zh-Hant": "切換選單列用量"
+                  }
+                }
+              ]
+            }
+          ]
+        },
         "discovery": {
           "alternativePluginIDs": [],
           "goalCategories": [

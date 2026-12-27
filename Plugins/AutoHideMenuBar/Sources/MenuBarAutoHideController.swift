@@ -85,18 +85,33 @@ final class MenuBarAutoHideController: MenuBarAutoHideControlling {
         let previous = try read()
         guard previous != mode else { return }
 
+        let writeError: Error?
         do {
             try write(mode)
-            guard try read() == mode else { throw MenuBarAutoHideError.updateFailed(restored: false) }
+            if try read() == mode { return }
+            writeError = nil
         } catch {
-            let restored: Bool
-            do {
-                try write(previous)
-                restored = try read() == previous
-            } catch {
-                restored = false
+            writeError = error
+        }
+
+        let restored = restore(previous)
+        if let writeError, restored {
+            throw writeError
+        }
+        throw MenuBarAutoHideError.updateFailed(restored: restored)
+    }
+
+    private func restore(_ previous: MenuBarAutoHideMode) -> Bool {
+        do {
+            if access.readVisibleInFullScreen() != previous.isVisibleInFullScreen {
+                try access.writeVisibleInFullScreen(previous.isVisibleInFullScreen)
             }
-            throw MenuBarAutoHideError.updateFailed(restored: restored)
+            if access.readDesktopAutoHide() != previous.hidesOnDesktop {
+                try access.writeDesktopAutoHide(previous.hidesOnDesktop)
+            }
+            return try read() == previous
+        } catch {
+            return false
         }
     }
 

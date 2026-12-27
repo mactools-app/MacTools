@@ -49,6 +49,7 @@ final class AppearancePlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
     private enum PermissionID {
         static let automation = "automation"
     }
+
     var metadata: PluginMetadata {
         PluginMetadata(
             id: "appearance",
@@ -76,16 +77,27 @@ final class AppearancePlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
     private let localization: PluginLocalization
     private var isDarkMode: Bool = false
     private let appearanceController: any SystemAppearanceControlling
+    private let readSystemDarkMode: @MainActor () -> Bool
+    private let applyDarkMode: @MainActor (Bool) -> Bool
     private var appearanceSnapshot: SystemAppearanceSnapshot?
+    private var lastErrorMessage: String?
     private nonisolated(unsafe) var themeObserver: NSObjectProtocol?
 
-    init(localization: PluginLocalization = PluginLocalization(bundle: .main),
-         appearanceController: (any SystemAppearanceControlling)? = nil) {
+    init(
+        localization: PluginLocalization = PluginLocalization(bundle: .main),
+        appearanceController: (any SystemAppearanceControlling)? = nil,
+        readSystemDarkMode: @escaping @MainActor () -> Bool = AppearancePlugin.readSystemDarkMode,
+        applyDarkMode: (@MainActor (Bool) -> Bool)? = nil
+    ) {
         self.localization = localization
         self.appearanceController = appearanceController ?? SystemAppearanceController()
-        isDarkMode = Self.readSystemDarkMode()
+        self.readSystemDarkMode = readSystemDarkMode
+        let logger = self.logger
+        self.applyDarkMode = applyDarkMode ?? { enable in
+            Self.executeDarkModeScript(enable, logger: logger)
+        }
         appearanceSnapshot = try? self.appearanceController.read()
-        if let appearanceSnapshot { isDarkMode = appearanceSnapshot.isDark }
+        isDarkMode = appearanceSnapshot?.isDark ?? readSystemDarkMode()
         observeSystemAppearanceChanges()
     }
 
@@ -104,7 +116,7 @@ final class AppearancePlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
             isEnabled: true,
             isAvailable: true,
             detail: nil,
-            errorMessage: nil
+            errorMessage: lastErrorMessage
         )
     }
 
@@ -233,6 +245,19 @@ final class AppearancePlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
     func handleSettingsAction(_ action: PluginSettingsAction) {}
     func handleShortcutAction(id: String) {}
 
+    func activate(context: PluginRuntimeContext) {
+        observeSystemAppearanceChanges()
+        refresh()
+    }
+
+    func deactivate(reason: PluginDeactivationReason) {
+        if let observer = themeObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+            themeObserver = nil
+        }
+        lastErrorMessage = nil
+    }
+
     func actionAvailability(for reference: ActionReference) -> ActionAvailability {
         guard reference.key.actionID == ActionID.setMode else { return .available }
         guard case let .string(rawMode)? = reference.parameters["mode"], SystemAppearanceMode(rawValue: rawMode) != nil else {
@@ -243,54 +268,45 @@ final class AppearancePlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
     }
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        if invocation.reference.key.actionID == ActionID.setMode {
+        switch invocation.reference.key.actionID {
+        case ActionID.setMode:
             guard case let .string(rawMode)? = invocation.reference.parameters["mode"],
                   let mode = SystemAppearanceMode(rawValue: rawMode) else {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
             return ActionExecutionHandle { [weak self] in
-                guard let self else { return .cancelled }
-                do {
-                    try appearanceController.setMode(mode)
-                    refresh()
-                    guard appearanceSnapshot?.mode == mode else { throw SystemAppearanceError.verificationFailed(restored: false) }
-                    return .succeeded()
-                } catch {
-                    refresh()
-                    return .failed(message: error.localizedDescription)
-                }
+                guard let self, !Task.isCancelled else { return .cancelled }
+                return self.applyAppearanceMode(mode)
             }
-        }
-        let enabled: Bool
-        switch invocation.reference.key.actionID {
         case ActionID.toggle:
-            enabled = !Self.readSystemDarkMode()
+            return ActionExecutionHandle { [weak self] in
+                guard let self, !Task.isCancelled else { return .cancelled }
+                return self.setDarkMode(!self.currentSystemDarkMode())
+                    ? .succeeded()
+                    : .failed(message: self.toggleFailureMessage)
+            }
         case ActionID.setEnabled:
             guard case let .boolean(value)? = invocation.reference.parameters["enabled"] else {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
-            enabled = value
+            return ActionExecutionHandle { [weak self] in
+                guard let self, !Task.isCancelled else { return .cancelled }
+                return self.setDarkMode(value)
+                    ? .succeeded()
+                    : .failed(message: self.toggleFailureMessage)
+            }
         default:
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
-        }
-        let succeeded = setDarkMode(enabled)
-        let failureMessage = localization.string(
-            "error.toggleFailed",
-            defaultValue: "切换系统外观失败。"
-        )
-        return ActionExecutionHandle {
-            succeeded
-                ? .succeeded()
-                : .failed(message: failureMessage)
         }
     }
 
     func refresh() {
         let snapshot = try? appearanceController.read()
-        let current = snapshot?.isDark ?? Self.readSystemDarkMode()
+        let current = snapshot?.isDark ?? readSystemDarkMode()
         if current != isDarkMode || snapshot != appearanceSnapshot {
             isDarkMode = current
             appearanceSnapshot = snapshot
+            lastErrorMessage = nil
             onStateChange?()
         }
     }
@@ -302,9 +318,54 @@ final class AppearancePlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
 
     // MARK: - Private
 
+    private var toggleFailureMessage: String {
+        localization.string(
+            "error.toggleFailed",
+            defaultValue: "切换系统外观失败。"
+        )
+    }
+
+    private func currentSystemDarkMode() -> Bool {
+        if let snapshot = try? appearanceController.read() {
+            return snapshot.isDark
+        }
+        return readSystemDarkMode()
+    }
+
     private static func readSystemDarkMode() -> Bool {
-        let style = UserDefaults(suiteName: ".GlobalPreferences")?.string(forKey: "AppleInterfaceStyle")
+        CFPreferencesSynchronize(
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesAnyHost
+        )
+        let style = CFPreferencesCopyValue(
+            "AppleInterfaceStyle" as CFString,
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesAnyHost
+        ) as? String
         return style == "Dark"
+    }
+
+    private static func executeDarkModeScript(_ enable: Bool, logger: Logger) -> Bool {
+        let script = """
+        tell application "System Events"
+            tell appearance preferences
+                set dark mode to \(enable ? "true" : "false")
+            end tell
+        end tell
+        """
+        guard let appleScript = NSAppleScript(source: script) else {
+            logger.error("Failed to create dark mode AppleScript")
+            return false
+        }
+        var error: NSDictionary?
+        _ = appleScript.executeAndReturnError(&error)
+        if let error {
+            logger.error("Failed to set dark mode: \(error)")
+            return false
+        }
+        return true
     }
 
     private func actionReference(enabled: Bool) -> ActionReference {
@@ -323,28 +384,53 @@ final class AppearancePlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding,
                         parameters: try! .init(["mode": .string(mode.rawValue)]))
     }
 
+    private func applyAppearanceMode(_ mode: SystemAppearanceMode) -> ActionExecutionResult {
+        let setError: Error?
+        do {
+            try appearanceController.setMode(mode)
+            setError = nil
+        } catch {
+            setError = error
+        }
+        let snapshot = try? appearanceController.read()
+        let current = snapshot?.isDark ?? readSystemDarkMode()
+        appearanceSnapshot = snapshot
+        isDarkMode = current
+        if let failure = setError ?? (appearanceSnapshot?.mode == mode ? nil : SystemAppearanceError.verificationFailed(restored: false)) {
+            let message = failure.localizedDescription
+            lastErrorMessage = message
+            onStateChange?()
+            return .failed(message: message)
+        }
+        lastErrorMessage = nil
+        onStateChange?()
+        return .succeeded()
+    }
+
     @discardableResult
     private func setDarkMode(_ enable: Bool) -> Bool {
-        let script = """
-        tell application "System Events"
-            tell appearance preferences
-                set dark mode to \(enable ? "true" : "false")
-            end tell
-        end tell
-        """
-        let appleScript = NSAppleScript(source: script)
-        var error: NSDictionary?
-        appleScript?.executeAndReturnError(&error)
-        if let error {
-            logger.error("Failed to set dark mode: \(error)")
-            return false
-        } else {
-            refresh()
+        let applied = applyDarkMode(enable)
+        let snapshot = try? appearanceController.read()
+        let current = snapshot?.isDark ?? readSystemDarkMode()
+        let verified = applied && current == enable
+        isDarkMode = current
+        appearanceSnapshot = snapshot
+        if verified {
+            lastErrorMessage = nil
+            onStateChange?()
             return true
+        } else {
+            if applied {
+                logger.error("System dark mode did not reach requested state: \(enable)")
+            }
+            lastErrorMessage = toggleFailureMessage
+            onStateChange?()
+            return false
         }
     }
 
     private func observeSystemAppearanceChanges() {
+        guard themeObserver == nil else { return }
         themeObserver = DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
             object: nil,

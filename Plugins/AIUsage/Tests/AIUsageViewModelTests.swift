@@ -219,6 +219,99 @@ final class AIUsageViewModelTests: XCTestCase {
         model.stop()
     }
 
+    func testCanonicalActionsRespectAvailabilityAndToggleMenuBar() async throws {
+        let client = AIUsageTestClient()
+        let model = makeModel(client)
+        let plugin = AIUsagePlugin(context: .init(pluginID: "ai-usage"), model: model)
+        defer { model.stop() }
+
+        XCTAssertEqual(plugin.actionDefinitions.map(\.key.actionID), ["refresh", "toggle-menu-bar"])
+        XCTAssertEqual(plugin.actionDefinitions.map(\.externalInvocationPolicy), [.unavailable, .unavailable])
+
+        let refreshRef = ActionReference(key: ActionKey(providerID: "ai-usage", actionID: "refresh"))
+        let toggleRef = ActionReference(key: ActionKey(providerID: "ai-usage", actionID: "toggle-menu-bar"))
+        let badSchemaRef = ActionReference(key: ActionKey(providerID: "ai-usage", actionID: "toggle-menu-bar"), schemaVersion: 2)
+
+        XCTAssertFalse(plugin.actionAvailability(for: refreshRef).isAvailable)
+        XCTAssertFalse(plugin.actionAvailability(for: toggleRef).isAvailable)
+        XCTAssertFalse(plugin.actionAvailability(for: badSchemaRef).isAvailable)
+
+        plugin.activate(context: .init(pluginID: "ai-usage"))
+        XCTAssertFalse(plugin.actionAvailability(for: refreshRef).isAvailable)
+        XCTAssertEqual(plugin.actionAvailability(for: toggleRef), .available)
+
+        let before = model.preferences.showsMenuBar
+        let toggleHandle = try plugin.beginAction(ActionInvocation(reference: toggleRef, source: .actionGrid, mode: .background))
+        let toggleResult = await toggleHandle.result()
+        guard case .succeeded = toggleResult else {
+            return XCTFail("Expected toggle to succeed, got \(toggleResult)")
+        }
+        XCTAssertEqual(model.preferences.showsMenuBar, !before)
+
+        model.updatePreferences { $0.codexEnabled = false; $0.claudeEnabled = false }
+        XCTAssertEqual(plugin.actionAvailability(for: toggleRef), .available)
+        let turnOffHandle = try plugin.beginAction(ActionInvocation(reference: toggleRef, source: .actionGrid, mode: .background))
+        let turnOffResult = await turnOffHandle.result()
+        guard case .succeeded = turnOffResult else {
+            return XCTFail("Expected turning off menu bar to succeed, got \(turnOffResult)")
+        }
+        XCTAssertFalse(model.preferences.showsMenuBar)
+        XCTAssertFalse(plugin.actionAvailability(for: toggleRef).isAvailable)
+        model.updatePreferences { $0.codexEnabled = true }
+
+        enable(model)
+        await settle(model)
+        XCTAssertEqual(plugin.actionAvailability(for: refreshRef), .available)
+        let cooldownHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        let cooldownResult = await cooldownHandle.result()
+        XCTAssertEqual(cooldownResult, .failed(message: PluginKitLocalization.actionUnavailable))
+        var count = await client.count
+        XCTAssertEqual(count, 1)
+
+        date.addTimeInterval(61)
+        let revokedHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        model.updatePreferences { $0.allowsCredentialAccess = false }
+        let revokedResult = await revokedHandle.result()
+        XCTAssertEqual(
+            revokedResult,
+            .failed(message: plugin.strings.text("action.refresh.unavailable", "请先在设置中启用服务并允许读取凭据。"))
+        )
+        XCTAssertFalse(plugin.actionAvailability(for: refreshRef).isAvailable)
+
+        model.updatePreferences { $0.allowsCredentialAccess = true }
+        await settle(model)
+        date.addTimeInterval(61)
+        XCTAssertEqual(plugin.actionAvailability(for: refreshRef), .available)
+        let refreshHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        let refreshResult = await refreshHandle.result()
+        XCTAssertEqual(refreshResult, .succeeded())
+        count = await client.count
+        XCTAssertEqual(count, 3)
+
+        await client.setResult(.failure(.network))
+        date.addTimeInterval(61)
+        let failHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        let failResult = await failHandle.result()
+        XCTAssertEqual(failResult, .failed(message: plugin.strings.failure(.network, provider: .codex)))
+
+        model.updatePreferences { $0.claudeEnabled = true }
+        await settle(model)
+        await client.setResult(.failure(.network), for: .codex)
+        await client.setResult(.failure(.expired), for: .claude)
+        date.addTimeInterval(61)
+        let multiFailHandle = try plugin.beginAction(ActionInvocation(reference: refreshRef, source: .actionGrid, mode: .background))
+        let multiFailResult = await multiFailHandle.result()
+        XCTAssertEqual(
+            multiFailResult,
+            .failed(
+                message: [
+                    "\(AIUsageProvider.codex.title) · \(plugin.strings.failure(.network, provider: .codex))",
+                    "\(AIUsageProvider.claude.title) · \(plugin.strings.failure(.expired, provider: .claude))",
+                ].joined(separator: "\n")
+            )
+        )
+    }
+
     private func makeModel(_ client: AIUsageTestClient) -> AIUsageViewModel {
         AIUsageViewModel(storage: AIUsageTestStorage(), client: client, now: { self.date })
     }

@@ -44,6 +44,7 @@ final class AutoHideMenuBarPlugin: MacToolsPlugin, PluginActionProviding, Plugin
         static let setMode = "set-mode"
         static let toggle = "toggle"
     }
+
     private enum PermissionID {
         static let automation = "automation"
     }
@@ -198,9 +199,7 @@ final class AutoHideMenuBarPlugin: MacToolsPlugin, PluginActionProviding, Plugin
     }
 
     func refresh() {
-        guard let latestMode = try? controller.read() else { return }
-        if latestMode != mode {
-            mode = latestMode
+        if syncModeFromController() {
             onStateChange?()
         }
     }
@@ -210,7 +209,7 @@ final class AutoHideMenuBarPlugin: MacToolsPlugin, PluginActionProviding, Plugin
             return
         }
 
-        setMode(isEnabled ? .always : .never)
+        _ = setMode(isEnabled ? .always : .never)
     }
 
     func permissionState(for permissionID: String) -> PluginPermissionState {
@@ -242,33 +241,41 @@ final class AutoHideMenuBarPlugin: MacToolsPlugin, PluginActionProviding, Plugin
     func handleShortcutAction(id: String) {}
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        let requestedMode: MenuBarAutoHideMode
+        let explicitMode: MenuBarAutoHideMode?
         switch invocation.reference.key.actionID {
         case ActionID.toggle:
-            requestedMode = ((try? controller.read()) ?? mode).hidesAnywhere ? .never : .always
+            explicitMode = nil
         case ActionID.setEnabled:
             guard case let .boolean(value)? = invocation.reference.parameters["enabled"] else {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
-            requestedMode = value ? .always : .never
+            explicitMode = value ? .always : .never
         case ActionID.setMode:
             guard case let .string(rawMode)? = invocation.reference.parameters["mode"],
                   let parsedMode = MenuBarAutoHideMode(rawValue: rawMode) else {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
-            requestedMode = parsedMode
+            explicitMode = parsedMode
         default:
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
         }
-        let succeeded = setMode(requestedMode)
-        let failureMessage = localization.string(
-            "error.toggleFailed",
-            defaultValue: "切换菜单栏自动隐藏失败"
-        )
-        return ActionExecutionHandle {
-            succeeded
-                ? .succeeded()
-                : .failed(message: failureMessage)
+        return ActionExecutionHandle { [weak self] in
+            guard let self, !Task.isCancelled else { return .cancelled }
+            let requestedMode: MenuBarAutoHideMode
+            if let explicitMode {
+                requestedMode = explicitMode
+            } else {
+                do {
+                    requestedMode = try self.controller.read().hidesAnywhere ? .never : .always
+                } catch {
+                    let message = self.recordFailure(error, syncMode: false)
+                    return .failed(message: message)
+                }
+            }
+            if let errorMessage = self.setMode(requestedMode) {
+                return .failed(message: errorMessage)
+            }
+            return .succeeded()
         }
     }
 
@@ -299,21 +306,53 @@ final class AutoHideMenuBarPlugin: MacToolsPlugin, PluginActionProviding, Plugin
         }
     }
 
+    private var toggleFailedMessage: String {
+        localization.string("error.toggleFailed", defaultValue: "切换菜单栏自动隐藏失败")
+    }
+
+    private func errorMessage(for error: Error) -> String {
+        let description = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return description.isEmpty ? toggleFailedMessage : description
+    }
+
+    private func syncModeFromController() -> Bool {
+        guard let latestMode = try? controller.read(), latestMode != mode else {
+            return false
+        }
+        mode = latestMode
+        return true
+    }
+
     @discardableResult
-    private func setMode(_ requestedMode: MenuBarAutoHideMode) -> Bool {
+    private func recordFailure(_ error: Error, syncMode: Bool) -> String {
+        let message = errorMessage(for: error)
+        logger.error("Failed to update menu bar auto-hide: \(message, privacy: .public)")
+        lastErrorMessage = message
+        if syncMode {
+            _ = syncModeFromController()
+        }
+        onStateChange?()
+        return message
+    }
+
+    @discardableResult
+    private func setMode(_ requestedMode: MenuBarAutoHideMode) -> String? {
         do {
             try controller.setMode(requestedMode)
-            mode = try controller.read()
-            guard mode == requestedMode else { throw MenuBarAutoHideError.updateFailed(restored: false) }
+        } catch {
+            return recordFailure(error, syncMode: true)
+        }
+        do {
+            let observedMode = try controller.read()
+            mode = observedMode
+            guard observedMode == requestedMode else {
+                return recordFailure(MenuBarAutoHideError.updateFailed(restored: false), syncMode: false)
+            }
             lastErrorMessage = nil
             onStateChange?()
-            return true
+            return nil
         } catch {
-            logger.error("Failed to update menu bar auto-hide: \(error.localizedDescription, privacy: .public)")
-            lastErrorMessage = error.localizedDescription
-            refresh()
-            onStateChange?()
-            return false
+            return recordFailure(error, syncMode: false)
         }
     }
 

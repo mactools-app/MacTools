@@ -16,6 +16,13 @@ struct ProcessDockCommandRunner: DockCommandRunning {
         self.localization = localization
     }
 
+    private var toggleFailedMessage: String {
+        localization.string(
+            "error.toggleFailed",
+            defaultValue: "切换 Dock 自动隐藏失败"
+        )
+    }
+
     func setDockAutohide(_ isEnabled: Bool) throws {
         let script = """
         tell application "System Events"
@@ -25,9 +32,16 @@ struct ProcessDockCommandRunner: DockCommandRunning {
         end tell
         """
 
-        let appleScript = NSAppleScript(source: script)
+        guard let appleScript = NSAppleScript(source: script) else {
+            throw NSError(
+                domain: "AutoHideDockPlugin",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: toggleFailedMessage]
+            )
+        }
+
         var error: NSDictionary?
-        appleScript?.executeAndReturnError(&error)
+        _ = appleScript.executeAndReturnError(&error)
 
         if let error {
             let message = (error[NSAppleScript.errorMessage] as? String)?
@@ -38,10 +52,7 @@ struct ProcessDockCommandRunner: DockCommandRunning {
                 userInfo: [
                     NSLocalizedDescriptionKey: message?.isEmpty == false
                         ? message!
-                        : localization.string(
-                            "error.toggleFailed",
-                            defaultValue: "切换 Dock 自动隐藏失败"
-                        ),
+                        : toggleFailedMessage,
                 ]
             )
         }
@@ -234,7 +245,7 @@ final class AutoHideDockPlugin: MacToolsPlugin, PluginPanelCompactSwitchProvidin
             return
         }
 
-        setDockHidden(isEnabled)
+        _ = setDockHidden(isEnabled)
     }
 
     func permissionState(for permissionID: String) -> PluginPermissionState {
@@ -258,35 +269,32 @@ final class AutoHideDockPlugin: MacToolsPlugin, PluginPanelCompactSwitchProvidin
         guard id == PermissionID.automation else { return }
         requestPermissionGuidance?(PermissionID.automation)
     }
+
     func permissionRequirementIDs(for actionKey: ActionKey) -> [String] {
         guard actionKey.providerID == metadata.id else { return [] }
         return [PermissionID.automation]
     }
+
     func handleSettingsAction(_ action: PluginSettingsAction) {}
     func handleShortcutAction(id: String) {}
 
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        let enabled: Bool
         switch invocation.reference.key.actionID {
         case ActionID.toggle:
-            enabled = !stateReader()
+            return ActionExecutionHandle { [weak self] in
+                guard let self, !Task.isCancelled else { return .cancelled }
+                return self.setDockHidden(!self.stateReader())
+            }
         case ActionID.setEnabled:
             guard case let .boolean(value)? = invocation.reference.parameters["enabled"] else {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
-            enabled = value
+            return ActionExecutionHandle { [weak self] in
+                guard let self, !Task.isCancelled else { return .cancelled }
+                return self.setDockHidden(value)
+            }
         default:
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
-        }
-        let succeeded = setDockHidden(enabled)
-        let failureMessage = localization.string(
-            "error.toggleFailed",
-            defaultValue: "切换 Dock 自动隐藏失败"
-        )
-        return ActionExecutionHandle {
-            succeeded
-                ? .succeeded()
-                : .failed(message: failureMessage)
         }
     }
 
@@ -302,19 +310,20 @@ final class AutoHideDockPlugin: MacToolsPlugin, PluginPanelCompactSwitchProvidin
     }
 
     @discardableResult
-    private func setDockHidden(_ isEnabled: Bool) -> Bool {
+    private func setDockHidden(_ isEnabled: Bool) -> ActionExecutionResult {
         do {
             try commandRunner.setDockAutohide(isEnabled)
             isDockHidden = isEnabled
             lastErrorMessage = nil
             onStateChange?()
-            return true
+            return .succeeded()
         } catch {
-            logger.error("Failed to update Dock auto-hide: \(error.localizedDescription, privacy: .public)")
-            lastErrorMessage = error.localizedDescription
-            refresh()
+            let failureMessage = error.localizedDescription
+            logger.error("Failed to update Dock auto-hide: \(failureMessage, privacy: .public)")
+            lastErrorMessage = failureMessage
+            isDockHidden = stateReader()
             onStateChange?()
-            return false
+            return .failed(message: failureMessage)
         }
     }
 

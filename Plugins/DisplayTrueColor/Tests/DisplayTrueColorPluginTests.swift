@@ -84,33 +84,114 @@ final class DisplayTrueColorPluginTests: XCTestCase {
             mode: .background
         )).result()
 
-        guard case .failed = result else {
-            return XCTFail("Expected True Tone write failure, got \(result)")
-        }
+        XCTAssertEqual(result, .failed(message: PluginKitLocalization.actionFailed))
+        XCTAssertNotEqual(result, .failed(message: "不支持"))
         XCTAssertFalse(plugin.rowState.isOn)
+        XCTAssertTrue(plugin.rowState.isEnabled)
+    }
+
+    func testCanonicalSetEnabledRunsLazilyAndHonorsCancellation() async throws {
+        let client = MockTrueToneClient(isSupported: true, isEnabled: false)
+        let plugin = DisplayTrueColorPlugin(client: client)
+        let enableRef = ActionReference(
+            key: ActionKey(providerID: "display-true-color", actionID: "set-enabled"),
+            parameters: try ActionParameterSet(["enabled": .boolean(true)])
+        )
+        let disableRef = ActionReference(
+            key: ActionKey(providerID: "display-true-color", actionID: "set-enabled"),
+            parameters: try ActionParameterSet(["enabled": .boolean(false)])
+        )
+
+        let cancelledHandle = try plugin.beginAction(
+            ActionInvocation(reference: enableRef, source: .test, mode: .background)
+        )
+        XCTAssertNil(client.lastSetEnabled)
+        cancelledHandle.cancel()
+        let cancelledResult = await cancelledHandle.result()
+        XCTAssertEqual(cancelledResult, .cancelled)
+        XCTAssertNil(client.lastSetEnabled)
+
+        let enableHandle = try plugin.beginAction(
+            ActionInvocation(reference: enableRef, source: .test, mode: .background)
+        )
+        XCTAssertNil(client.lastSetEnabled)
+        let enableResult = await enableHandle.result()
+        XCTAssertEqual(enableResult, .succeeded())
+        XCTAssertEqual(client.lastSetEnabled, true)
+        XCTAssertTrue(plugin.rowState.isOn)
+
+        let disableResult = try await plugin.beginAction(
+            ActionInvocation(reference: disableRef, source: .test, mode: .background)
+        ).result()
+        XCTAssertEqual(disableResult, .succeeded())
+        XCTAssertEqual(client.lastSetEnabled, false)
+        XCTAssertFalse(plugin.rowState.isOn)
+    }
+
+    func testUnsupportedHardwareAndVerificationMismatchReportTruthfulFailures() async throws {
+        let unsupportedClient = MockTrueToneClient(isSupported: false, isEnabled: nil)
+        let unsupportedPlugin = DisplayTrueColorPlugin(client: unsupportedClient)
+        let toggleRef = try XCTUnwrap(unsupportedPlugin.actionCatalogEntries.first?.reference)
+
+        XCTAssertEqual(unsupportedPlugin.actionAvailability(for: toggleRef), .unavailable("不支持"))
+        let unsupportedResult = try await unsupportedPlugin.beginAction(
+            ActionInvocation(reference: toggleRef, source: .test, mode: .background)
+        ).result()
+        XCTAssertEqual(unsupportedResult, .failed(message: "不支持"))
+        XCTAssertNil(unsupportedClient.lastSetEnabled)
+
+        let dynamicClient = MockTrueToneClient(isSupported: true, isEnabled: true)
+        let dynamicPlugin = DisplayTrueColorPlugin(client: dynamicClient)
+        dynamicClient.stubbedSupported = false
+        let dynamicResult = try await dynamicPlugin.beginAction(
+            ActionInvocation(reference: toggleRef, source: .test, mode: .background)
+        ).result()
+        XCTAssertEqual(dynamicResult, .failed(message: "不支持"))
+        XCTAssertFalse(dynamicPlugin.rowState.isEnabled)
+        XCTAssertFalse(dynamicPlugin.rowState.isOn)
+        XCTAssertNil(dynamicClient.lastSetEnabled)
+
+        let mismatchClient = MockTrueToneClient(isSupported: true, isEnabled: false)
+        mismatchClient.persistsWriteToState = false
+        let mismatchPlugin = DisplayTrueColorPlugin(client: mismatchClient)
+        let mismatchResult = try await mismatchPlugin.beginAction(
+            ActionInvocation(reference: toggleRef, source: .test, mode: .background)
+        ).result()
+        XCTAssertEqual(mismatchResult, .failed(message: PluginKitLocalization.actionFailed))
+        XCTAssertFalse(mismatchPlugin.rowState.isOn)
+
+        dynamicClient.stubbedSupported = true
+        dynamicClient.stubbedEnabled = true
+        dynamicPlugin.refresh()
+        XCTAssertTrue(dynamicPlugin.rowState.isEnabled)
+        XCTAssertTrue(dynamicPlugin.rowState.isOn)
+        XCTAssertEqual(dynamicPlugin.actionAvailability(for: toggleRef), .available)
     }
 }
 
 @MainActor
 private final class MockTrueToneClient: TrueToneClient {
-    private let supported: Bool
+    var stubbedSupported: Bool
     var stubbedEnabled: Bool?
     var acceptsWrites = true
+    var persistsWriteToState = true
     private(set) var lastSetEnabled: Bool?
 
     init(isSupported: Bool, isEnabled: Bool?) {
-        supported = isSupported
+        stubbedSupported = isSupported
         stubbedEnabled = isEnabled
     }
 
-    var isSupported: Bool { supported }
+    var isSupported: Bool { stubbedSupported }
     var isEnabled: Bool? { stubbedEnabled }
 
     @discardableResult
     func setEnabled(_ enabled: Bool) -> Bool {
         guard acceptsWrites else { return false }
-        stubbedEnabled = enabled
         lastSetEnabled = enabled
+        if persistsWriteToState {
+            stubbedEnabled = enabled
+        }
         return true
     }
 }

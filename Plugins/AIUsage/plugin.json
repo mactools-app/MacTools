@@ -55,6 +55,10 @@
   "productStrings": {
     "display-name": "@displayName",
     "summary": "@summary",
+    "action.refresh.title": "@localizable.action.refresh.title",
+    "action.refresh.description": "@localizable.action.refresh.description",
+    "action.toggleMenuBar.title": "@localizable.action.toggleMenuBar.title",
+    "action.toggleMenuBar.description": "@localizable.action.toggleMenuBar.description",
     "discovery.remaining-quota": "@localizable.window.primary",
     "discovery.quota-pace": {
       "ar": "معدل استهلاك الحصة",
@@ -212,6 +216,66 @@
     "includedPackIDs": [],
     "suggestedRecipeIDs": [],
     "supersedesPluginIDs": []
+  },
+  "actions": {
+    "providers": [
+      {
+        "id": "ai-usage",
+        "kind": "static",
+        "staticActions": [
+          {
+            "id": "refresh",
+            "title": "@productStrings.action.refresh.title",
+            "description": "@productStrings.action.refresh.description",
+            "keywords": [
+              "AI",
+              "quota",
+              "refresh",
+              "Codex",
+              "Claude"
+            ],
+            "systemImage": "arrow.clockwise",
+            "parameters": [],
+            "permissionIDs": [],
+            "risk": "safe",
+            "surfaces": [
+              "unified-search",
+              "global-shortcut",
+              "manual",
+              "automatic-rule",
+              "app-intent"
+            ],
+            "automaticEligible": true,
+            "externalInvocation": "unavailable"
+          },
+          {
+            "id": "toggle-menu-bar",
+            "title": "@productStrings.action.toggleMenuBar.title",
+            "description": "@productStrings.action.toggleMenuBar.description",
+            "keywords": [
+              "AI",
+              "menu bar",
+              "quota",
+              "toggle"
+            ],
+            "systemImage": "menubar.rectangle",
+            "parameters": [],
+            "permissionIDs": [],
+            "risk": "safe",
+            "surfaces": [
+              "unified-search",
+              "global-shortcut",
+              "manual",
+              "automatic-rule",
+              "app-intent"
+            ],
+            "automaticEligible": true,
+            "externalInvocation": "unavailable"
+          }
+        ],
+        "dynamicTemplates": []
+      }
+    ]
   },
   "preferencesBackup": {
     "status": "partial",

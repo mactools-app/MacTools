@@ -180,7 +180,9 @@ struct CoreAudioSystemOutputController: SystemAudioControlling {
 }
 
 @MainActor
-final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
+final class SystemMutePlugin: MacToolsPlugin, PluginPanelCompactSwitchProviding, PluginActionProviding {
+    var compactSwitchItemIDs: Set<String> { ["control"] }
+
     var panelItems: [PluginPanelItem] {
         let state = rowState
         return [
@@ -392,37 +394,55 @@ final class SystemMutePlugin: MacToolsPlugin, PluginActionProviding {
     func handleSettingsAction(_ action: PluginSettingsAction) {}
     func handleShortcutAction(id: String) {}
 
+    func actionAvailability(for reference: ActionReference) -> ActionAvailability {
+        if reference.key.actionID == ActionID.setVolume {
+            guard case let .double(percent)? = reference.parameters[Self.percentParameterID],
+                  (0...100).contains(percent) else {
+                return .unavailable(PluginKitLocalization.actionInvalidParameters)
+            }
+        }
+        return .available
+    }
+
     func beginAction(_ invocation: ActionInvocation) throws -> ActionExecutionHandle {
-        let enabled: Bool
         switch invocation.reference.key.actionID {
         case ActionID.toggle:
-            enabled = !controller.readMuteState()
+            return ActionExecutionHandle { [weak self] in
+                guard let self, !Task.isCancelled else { return .cancelled }
+                return self.executeMute(!self.controller.readMuteState())
+            }
         case ActionID.setEnabled:
             guard case let .boolean(value)? = invocation.reference.parameters["enabled"] else {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
-            enabled = value
+            return ActionExecutionHandle { [weak self] in
+                guard let self, !Task.isCancelled else { return .cancelled }
+                return self.executeMute(value)
+            }
         case ActionID.setVolume:
             guard case let .double(percent)? = invocation.reference.parameters[Self.percentParameterID],
                   (0...100).contains(percent) else {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
-            return ActionExecutionHandle { await self.applyVolume(percent) }
+            return ActionExecutionHandle { [weak self] in
+                guard let self, !Task.isCancelled else { return .cancelled }
+                return await self.applyVolume(percent)
+            }
         default:
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
-        }
-        let succeeded = applyMute(enabled)
-        let message = lastErrorMessage
-        let failureMessage = message
-            ?? localization.string("error.muteFailed", defaultValue: "静音操作失败")
-        return ActionExecutionHandle {
-            succeeded
-                ? .succeeded()
-                : .failed(message: failureMessage)
         }
     }
 
     // MARK: - Private
+
+    private func executeMute(_ enabled: Bool) -> ActionExecutionResult {
+        if applyMute(enabled) {
+            return .succeeded()
+        }
+        let failureMessage = lastErrorMessage
+            ?? localization.string("error.muteFailed", defaultValue: "静音操作失败")
+        return .failed(message: failureMessage)
+    }
 
     private func actionReference(enabled: Bool) -> ActionReference {
         ActionReference(
