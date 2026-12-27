@@ -7,11 +7,21 @@ private final class MacSettingsResourceToken {}
 /// Resolve each lookup against the host's current language, with English fallback.
 enum MacSettingsStrings {
     static let resourceBundle = Bundle(for: MacSettingsResourceToken.self)
+    private static let defaultChineseBundle: Bundle? = {
+        guard let path = resourceBundle.path(forResource: "zh-Hans", ofType: "lproj") else {
+            return nil
+        }
+        return Bundle(path: path)
+    }()
     @TaskLocal static var bundleOverride: Bundle?
+
+    static var activeBundle: Bundle {
+        bundleOverride ?? resourceBundle
+    }
 
     static func text(_ english: String) -> String {
         PluginRuntimeLocalization.string(english, defaultValue: english, table: "MacSettings",
-                                         bundle: bundleOverride ?? resourceBundle)
+                                         bundle: activeBundle)
     }
 
     static func format(_ english: String, _ arguments: CVarArg...) -> String {
@@ -19,10 +29,16 @@ enum MacSettingsStrings {
     }
 
     static func searchAliases(for english: String) -> [String] {
-        let bundle = bundleOverride ?? resourceBundle
-        guard let path = bundle.path(forResource: "zh-Hans", ofType: "lproj"),
-              let chinese = Bundle(path: path) else { return [english] }
+        guard let chinese = chineseAliasBundle() else { return [english] }
         return [english, chinese.localizedString(forKey: english, value: english, table: "MacSettings")]
+    }
+
+    private static func chineseAliasBundle() -> Bundle? {
+        if let override = bundleOverride {
+            guard let path = override.path(forResource: "zh-Hans", ofType: "lproj") else { return nil }
+            return Bundle(path: path)
+        }
+        return defaultChineseBundle
     }
 }
 

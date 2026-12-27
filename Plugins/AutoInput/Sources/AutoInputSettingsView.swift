@@ -479,7 +479,7 @@ struct AutoInputSettingsView: View {
     }
 
     private var hudPreviewSourceName: String {
-        controller.sources.first(where: { $0.id == controller.currentSourceID })?.name
+        controller.currentSourceID.flatMap(controller.source(for:))?.name
             ?? controller.sources.first?.name
             ?? "ABC"
     }
@@ -851,7 +851,7 @@ struct AutoInputSettingsView: View {
 
         let existingSourceID = store.rule(for: bundleIdentifier)?.inputSourceID
         let sourceID = existingSourceID
-            ?? controller.sources.first(where: { $0.id == controller.currentSourceID })?.id
+            ?? controller.currentSourceID.flatMap(controller.source(for:))?.id
             ?? defaultSource.id
         store.upsertRule(AutoInputRule(
             bundleIdentifier: bundleIdentifier,
@@ -877,6 +877,6 @@ struct AutoInputSettingsView: View {
     }
 
     private func isSourceAvailable(_ id: String) -> Bool {
-        controller.sources.contains { $0.id == id }
+        controller.containsSource(id: id)
     }
 }

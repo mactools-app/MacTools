@@ -97,16 +97,21 @@ struct SystemSettingsProfileDraft: Equatable {
         items[index].isIncluded = isIncluded
     }
 
+    mutating func setIncluded(_ isIncluded: Bool, for settingIDs: Set<SystemSettingID>) {
+        guard !settingIDs.isEmpty else { return }
+        for index in items.indices where settingIDs.contains(items[index].settingID) {
+            items[index].isIncluded = isIncluded
+        }
+    }
+
     @MainActor
     mutating func setIncluded(
         _ isIncluded: Bool,
         in category: SystemSettingCategory,
         catalog: SystemSettingCatalog
     ) {
-        let ids = Set(catalog.records.filter { $0.definition.category == category }.map(\.id))
-        for index in items.indices where ids.contains(items[index].settingID) {
-            items[index].isIncluded = isIncluded
-        }
+        let ids = Set(catalog.records(in: category).map(\.id))
+        setIncluded(isIncluded, for: ids)
     }
 
     @MainActor
@@ -115,14 +120,12 @@ struct SystemSettingsProfileDraft: Equatable {
         catalog: SystemSettingCatalog,
         date: Date = Date()
     ) -> SystemSettingsProfile {
-        let categoryByID = Dictionary(
-            uniqueKeysWithValues: catalog.records.map { ($0.id, $0.definition.category) }
-        )
-        let entries = items.filter(\.isIncluded).map {
-            SystemSettingsProfileEntry(
-                settingID: $0.settingID,
-                desiredValue: $0.desiredValue,
-                category: categoryByID[$0.settingID]
+        let entries = items.compactMap { item -> SystemSettingsProfileEntry? in
+            guard item.isIncluded else { return nil }
+            return SystemSettingsProfileEntry(
+                settingID: item.settingID,
+                desiredValue: item.desiredValue,
+                category: catalog[item.settingID]?.definition.category
             )
         }
         // Editing the available controls must not erase deferred or future values.
@@ -189,6 +192,27 @@ enum SystemSettingsProfileCodec {
     static let maximumNameLength = 120
     static let maximumDescriptionLength = 2_000
 
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+
+    private static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+
+    private static let allowedRootKeys: Set<String> = [
+        "formatVersion", "id", "name", "profileDescription", "createdAt", "modifiedAt",
+        "sourceSystemVersion", "sourceAppVersion", "entries",
+    ]
+    private static let allowedEntryKeys: Set<String> = ["settingID", "desiredValue", "category"]
+    private static let allowedDesiredValueKeys: Set<String> = ["type", "value"]
+    private static let allowedColorKeys: Set<String> = ["red", "green", "blue", "alpha"]
+
     static func validate(
         _ profile: SystemSettingsProfile,
         catalog: SystemSettingCatalog
@@ -250,9 +274,6 @@ enum SystemSettingsProfileCodec {
         guard validation.isValid else {
             throw SystemSettingsProfileCodecError.validationFailed(validation.errors)
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(profile)
         guard data.count <= maximumFileSize else {
             throw SystemSettingsProfileCodecError.fileTooLarge
@@ -270,8 +291,6 @@ enum SystemSettingsProfileCodec {
         guard containsOnlyAllowedKeys(data) else {
             throw SystemSettingsProfileCodecError.malformedFile
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
         guard let profile = try? decoder.decode(SystemSettingsProfile.self, from: data) else {
             throw SystemSettingsProfileCodecError.malformedFile
         }
@@ -283,29 +302,31 @@ enum SystemSettingsProfileCodec {
     }
 
     private static func isValidStableID(_ value: String) -> Bool {
-        guard !value.isEmpty, value.count <= 100 else { return false }
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-.")
-        return value.unicodeScalars.allSatisfy(allowed.contains)
+        let utf8 = value.utf8
+        guard !utf8.isEmpty, utf8.count <= 100 else { return false }
+        return utf8.allSatisfy { byte in
+            (byte >= 0x61 && byte <= 0x7A)
+                || (byte >= 0x30 && byte <= 0x39)
+                || byte == 0x2D
+                || byte == 0x2E
+        }
     }
 
     private static func containsOnlyAllowedKeys(_ data: Data) -> Bool {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(root.keys).isSubset(of: [
-                  "formatVersion", "id", "name", "profileDescription", "createdAt", "modifiedAt",
-                  "sourceSystemVersion", "sourceAppVersion", "entries",
-              ]),
+              root.keys.allSatisfy(allowedRootKeys.contains),
               let entries = root["entries"] as? [[String: Any]] else {
             return false
         }
         for entry in entries {
-            guard Set(entry.keys).isSubset(of: ["settingID", "desiredValue", "category"]),
+            guard entry.keys.allSatisfy(allowedEntryKeys.contains),
                   let desired = entry["desiredValue"] as? [String: Any],
-                  Set(desired.keys).isSubset(of: ["type", "value"]),
+                  desired.keys.allSatisfy(allowedDesiredValueKeys.contains),
                   desired["type"] is String else {
                 return false
             }
             if let color = desired["value"] as? [String: Any],
-               !Set(color.keys).isSubset(of: ["red", "green", "blue", "alpha"]) {
+               !color.keys.allSatisfy(allowedColorKeys.contains) {
                 return false
             }
         }

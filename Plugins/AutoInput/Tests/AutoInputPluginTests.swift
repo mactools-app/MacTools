@@ -145,6 +145,134 @@ final class AutoInputStoreTests: XCTestCase {
         XCTAssertTrue(reloaded.rules.isEmpty)
     }
 
+    func testRuleLookupIndexAndKeyboardModeCountStayConsistentAcrossMutations() {
+        let storage = AutoInputMemoryStorage()
+        let store = AutoInputStore(storage: storage)
+
+        store.upsertRule(AutoInputRule(
+            bundleIdentifier: "com.example.zeta",
+            displayName: "Zeta",
+            bundleURL: nil,
+            inputSourceID: "en",
+            keyboardMode: .system
+        ))
+        store.upsertRule(AutoInputRule(
+            bundleIdentifier: "com.example.alpha",
+            displayName: "Alpha",
+            bundleURL: nil,
+            inputSourceID: "zh",
+            keyboardMode: .standardFunctionKeys
+        ))
+        store.upsertRule(AutoInputRule(
+            bundleIdentifier: "com.example.mid",
+            displayName: "Mid",
+            bundleURL: nil,
+            inputSourceID: "ja",
+            keyboardMode: .mediaShortcuts
+        ))
+
+        XCTAssertEqual(store.rules.map(\.bundleIdentifier), [
+            "com.example.alpha",
+            "com.example.mid",
+            "com.example.zeta",
+        ])
+        XCTAssertEqual(store.rule(for: "com.example.alpha")?.inputSourceID, "zh")
+        XCTAssertEqual(store.rule(for: "com.example.mid")?.inputSourceID, "ja")
+        XCTAssertEqual(store.rule(for: "com.example.zeta")?.inputSourceID, "en")
+        XCTAssertNil(store.rule(for: "com.example.missing"))
+        XCTAssertTrue(store.hasKeyboardModeRules)
+
+        store.upsertRule(AutoInputRule(
+            bundleIdentifier: "com.example.zeta",
+            displayName: "AAA Zeta",
+            bundleURL: nil,
+            inputSourceID: "fr",
+            keyboardMode: .system
+        ))
+        XCTAssertEqual(store.rules.map(\.bundleIdentifier), [
+            "com.example.zeta",
+            "com.example.alpha",
+            "com.example.mid",
+        ])
+        XCTAssertEqual(store.rule(for: "com.example.zeta")?.inputSourceID, "fr")
+        XCTAssertEqual(store.rule(for: "com.example.alpha")?.inputSourceID, "zh")
+        XCTAssertEqual(store.rule(for: "com.example.mid")?.inputSourceID, "ja")
+
+        store.updateRule(bundleIdentifier: "com.example.mid", inputSourceID: "ko")
+        store.updateRule(bundleIdentifier: "com.example.missing", inputSourceID: "en")
+        XCTAssertEqual(store.rule(for: "com.example.mid")?.inputSourceID, "ko")
+
+        store.updateRuleKeyboardMode(bundleIdentifier: "com.example.alpha", keyboardMode: .mediaShortcuts)
+        XCTAssertTrue(store.hasKeyboardModeRules)
+        XCTAssertEqual(store.rule(for: "com.example.alpha")?.keyboardMode, .mediaShortcuts)
+
+        store.updateRuleKeyboardMode(bundleIdentifier: "com.example.alpha", keyboardMode: .system)
+        XCTAssertTrue(store.hasKeyboardModeRules)
+
+        store.removeRule(bundleIdentifier: "com.example.missing")
+        store.removeRule(bundleIdentifier: "com.example.zeta")
+        XCTAssertNil(store.rule(for: "com.example.zeta"))
+        XCTAssertEqual(store.rule(for: "com.example.alpha")?.inputSourceID, "zh")
+        XCTAssertEqual(store.rule(for: "com.example.mid")?.inputSourceID, "ko")
+        XCTAssertTrue(store.hasKeyboardModeRules)
+
+        storage.blockedSetKeys = ["rules"]
+        XCTAssertEqual(
+            store.removeRule(bundleIdentifier: "com.example.mid"),
+            .rejected(rollbackSucceeded: true)
+        )
+        XCTAssertEqual(
+            store.updateRuleKeyboardMode(bundleIdentifier: "com.example.mid", keyboardMode: .system),
+            .rejected(rollbackSucceeded: true)
+        )
+        XCTAssertEqual(store.rule(for: "com.example.mid")?.keyboardMode, .mediaShortcuts)
+        XCTAssertTrue(store.hasKeyboardModeRules)
+
+        storage.blockedSetKeys = []
+        store.removeRule(bundleIdentifier: "com.example.mid")
+        XCTAssertNil(store.rule(for: "com.example.mid"))
+        XCTAssertEqual(store.rule(for: "com.example.alpha")?.inputSourceID, "zh")
+        XCTAssertFalse(store.hasKeyboardModeRules)
+    }
+
+    func testRestorePortableBackupRebuildsRuleIndexAndPreservesBundleURL() throws {
+        let storage = AutoInputMemoryStorage()
+        let store = AutoInputStore(storage: storage)
+        let editorURL = URL(fileURLWithPath: "/Applications/Editor.app")
+        store.upsertRule(AutoInputRule(
+            bundleIdentifier: "com.example.editor",
+            displayName: "Editor",
+            bundleURL: editorURL,
+            inputSourceID: "en",
+            keyboardMode: .standardFunctionKeys
+        ))
+        store.upsertRule(makeRule(bundleID: "com.example.removed", sourceID: "zh"))
+
+        let incoming = AutoInputStore(storage: AutoInputMemoryStorage())
+        incoming.upsertRule(AutoInputRule(
+            bundleIdentifier: "com.example.editor",
+            displayName: "Editor",
+            bundleURL: nil,
+            inputSourceID: "zh",
+            keyboardMode: .system
+        ))
+        incoming.upsertRule(AutoInputRule(
+            bundleIdentifier: "com.example.new",
+            displayName: "New App",
+            bundleURL: nil,
+            inputSourceID: "en",
+            keyboardMode: .mediaShortcuts
+        ))
+
+        let backup = try XCTUnwrap(incoming.portableBackup())
+        XCTAssertTrue(store.restorePortableBackup(backup))
+        XCTAssertNil(store.rule(for: "com.example.removed"))
+        XCTAssertEqual(store.rule(for: "com.example.editor")?.inputSourceID, "zh")
+        XCTAssertEqual(store.rule(for: "com.example.editor")?.bundleURL, editorURL)
+        XCTAssertEqual(store.rule(for: "com.example.new")?.keyboardMode, .mediaShortcuts)
+        XCTAssertTrue(store.hasKeyboardModeRules)
+    }
+
 }
 
 @MainActor
@@ -588,6 +716,70 @@ final class AutoInputControllerTests: XCTestCase {
         XCTAssertNotNil(fixture.controller.keyboardModeError)
     }
 
+    func testSourceLookupIndexTracksDynamicSourceUpdatesAndSingleCurrentSourceReadPerSwitch() {
+        let fixture = makeFixture(currentSourceID: "en")
+        let appB = makeApplication(bundleIdentifier: "com.example.notes", processIdentifier: 202)
+        fixture.store.upsertRule(makeRule(bundleID: fixture.app.bundleIdentifier, sourceID: "zh"))
+        fixture.store.remember(inputSourceID: "ja", for: appB.bundleIdentifier)
+
+        fixture.controller.start()
+        XCTAssertEqual(fixture.controller.target(for: fixture.app.bundleIdentifier), AutoInputTarget(
+            source: AutoInputSource(id: "zh", name: "中文"),
+            reason: .fixedRule
+        ))
+        XCTAssertNil(fixture.controller.target(for: appB.bundleIdentifier))
+
+        fixture.sources.sources = [
+            AutoInputSource(id: "en", name: "ABC"),
+            AutoInputSource(id: "zh", name: "Pinyin"),
+            AutoInputSource(id: "ja", name: "Japanese"),
+        ]
+        fixture.sources.emitChange()
+
+        XCTAssertEqual(fixture.controller.target(for: fixture.app.bundleIdentifier), AutoInputTarget(
+            source: AutoInputSource(id: "zh", name: "Pinyin"),
+            reason: .fixedRule
+        ))
+        XCTAssertEqual(fixture.controller.target(for: appB.bundleIdentifier), AutoInputTarget(
+            source: AutoInputSource(id: "ja", name: "Japanese"),
+            reason: .remembered
+        ))
+
+        fixture.sources.currentSourceReadCount = 0
+        fixture.applications.activate(appB)
+        XCTAssertEqual(fixture.sources.selectedIDs.last, "ja")
+        XCTAssertEqual(fixture.sources.currentSourceReadCount, 1)
+
+        fixture.sources.sources = [
+            AutoInputSource(id: "en", name: "ABC"),
+            AutoInputSource(id: "zh", name: "Pinyin"),
+        ]
+        fixture.sources.emitChange()
+        XCTAssertNil(fixture.controller.target(for: appB.bundleIdentifier))
+    }
+
+    func testHUDEnablementAfterAppSwitchesWithHUDDisabled() {
+        let fixture = makeFixture(currentSourceID: "en", accessibilityGranted: true)
+        let appB = makeApplication(bundleIdentifier: "com.example.notes", processIdentifier: 202)
+        fixture.store.upsertRule(makeRule(bundleID: fixture.app.bundleIdentifier, sourceID: "zh"))
+        fixture.store.upsertRule(makeRule(bundleID: appB.bundleIdentifier, sourceID: "en"))
+
+        fixture.controller.start()
+        fixture.applications.activate(appB)
+        fixture.applications.activate(fixture.app)
+        XCTAssertEqual(fixture.sources.selectedIDs, ["zh", "en", "zh"])
+        XCTAssertTrue(fixture.hud.presentations.isEmpty)
+
+        fixture.store.setInputHUDEnabled(true)
+        fixture.controller.configurationDidChange()
+        fixture.focusObserver.focus(AutoInputEditableFocus(
+            frame: CGRect(x: 100, y: 200, width: 300, height: 24),
+            applicationProcessIdentifier: fixture.app.processIdentifier,
+            applicationBundleIdentifier: fixture.app.bundleIdentifier
+        ))
+        XCTAssertEqual(fixture.hud.presentations.last?.sourceName, "中文")
+    }
+
     private func makeFixture(
         currentSourceID: String,
         accessibilityGranted: Bool = false,
@@ -814,7 +1006,17 @@ private struct AutoInputFixture {
 private final class FakeAutoInputSourceController: AutoInputSourceControlling {
     var onSourcesChanged: (() -> Void)?
     var sources: [AutoInputSource]
-    var currentSourceID: String?
+    private var storedCurrentSourceID: String?
+    var currentSourceReadCount = 0
+    var currentSourceID: String? {
+        get {
+            currentSourceReadCount += 1
+            return storedCurrentSourceID
+        }
+        set {
+            storedCurrentSourceID = newValue
+        }
+    }
     var selectedIDs: [String] = []
     var selectionAttemptIDs: [String] = []
     var startCount = 0
@@ -824,7 +1026,7 @@ private final class FakeAutoInputSourceController: AutoInputSourceControlling {
 
     init(sources: [AutoInputSource], currentSourceID: String?) {
         self.sources = sources
-        self.currentSourceID = currentSourceID
+        self.storedCurrentSourceID = currentSourceID
     }
 
     func start() { startCount += 1 }
@@ -835,7 +1037,7 @@ private final class FakeAutoInputSourceController: AutoInputSourceControlling {
         selectionAttemptIDs.append(id)
         if let selectionError { throw selectionError }
         selectedIDs.append(id)
-        currentSourceID = id
+        storedCurrentSourceID = id
     }
 
     func emitChange() {

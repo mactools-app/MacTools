@@ -130,6 +130,18 @@ final class MacSettingsPlugin:
         static let openAll = "open-all-settings"
     }
 
+    private static let portableEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+
+    private static let portableDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+
     private struct PortablePreferences: Codable {
         let version: Int
         let favorites: [SystemSettingID]
@@ -403,7 +415,7 @@ final class MacSettingsPlugin:
         case ActionID.applyProfile:
             guard let profileID = stringParameter(ActionID.profileID, in: reference),
                   let uuid = UUID(uuidString: profileID),
-                  controller.profiles.contains(where: { $0.id == uuid }) else {
+                  controller.profile(id: uuid) != nil else {
                 return .unavailable(MacSettingsStrings.text("The profile is unavailable."))
             }
             return .available
@@ -472,7 +484,7 @@ final class MacSettingsPlugin:
         case ActionID.applyProfile:
             guard let rawID = stringParameter(ActionID.profileID, in: invocation.reference),
                   let id = UUID(uuidString: rawID),
-                  let profile = controller.profiles.first(where: { $0.id == id }) else {
+                  let profile = controller.profile(id: id) else {
                 return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
             }
             return ActionExecutionHandle { [weak self] in
@@ -603,9 +615,7 @@ final class MacSettingsPlugin:
             density: controller.density,
             profiles: controller.profiles
         )
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(payload),
+        guard let data = try? Self.portableEncoder.encode(payload),
               data.count <= SystemSettingsProfileCodec.maximumFileSize else { return nil }
         return data
     }
@@ -616,9 +626,7 @@ final class MacSettingsPlugin:
 
     func restorePortablePreferencesReportingResult(from data: Data) -> Bool {
         guard data.count <= SystemSettingsProfileCodec.maximumFileSize else { return false }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let payload = try? decoder.decode(PortablePreferences.self, from: data),
+        guard let payload = try? Self.portableDecoder.decode(PortablePreferences.self, from: data),
               payload.version == 1,
               payload.profiles.allSatisfy({
                   SystemSettingsProfileCodec.validate($0, catalog: controller.catalog).isValid
@@ -630,9 +638,7 @@ final class MacSettingsPlugin:
 
     func actionReferences(inPortablePreferences data: Data) -> [ActionReference]? {
         guard data.count <= SystemSettingsProfileCodec.maximumFileSize else { return nil }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let payload = try? decoder.decode(PortablePreferences.self, from: data),
+        guard let payload = try? Self.portableDecoder.decode(PortablePreferences.self, from: data),
               payload.version == 1 else { return nil }
         return payload.profiles.map { profile in
             ActionReference(

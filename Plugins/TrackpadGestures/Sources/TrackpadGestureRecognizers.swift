@@ -10,9 +10,92 @@ extension TrackpadSensorContact {
     }
 }
 
-extension TrackpadSensorFrame {
-    var contactsByID: [Int: TrackpadContactSnapshot] {
-        Dictionary(contacts.map { ($0.identifier, $0) }, uniquingKeysWith: { _, latest in latest })
+struct TrackpadContactSet: Sendable {
+    private(set) var contacts: [TrackpadContactSnapshot]
+
+    static let empty = TrackpadContactSet(uniqueContacts: [])
+
+    init(contacts: [TrackpadContactSnapshot]) {
+        let count = contacts.count
+        if count <= 1 {
+            self.contacts = contacts
+            return
+        }
+        if count <= 16 {
+            var hasDuplicate = false
+            outer: for i in 0..<(count - 1) {
+                let id = contacts[i].identifier
+                for j in (i + 1)..<count where contacts[j].identifier == id {
+                    hasDuplicate = true
+                    break outer
+                }
+            }
+            if !hasDuplicate {
+                self.contacts = contacts
+                return
+            }
+        }
+        var seen = Set<Int>(minimumCapacity: count)
+        var deduped: [TrackpadContactSnapshot] = []
+        deduped.reserveCapacity(count)
+        for index in stride(from: count - 1, through: 0, by: -1) {
+            let contact = contacts[index]
+            if seen.insert(contact.identifier).inserted {
+                deduped.append(contact)
+            }
+        }
+        deduped.reverse()
+        self.contacts = deduped
+    }
+
+    init(single contact: TrackpadContactSnapshot) {
+        self.contacts = [contact]
+    }
+
+    private init(uniqueContacts: [TrackpadContactSnapshot]) {
+        self.contacts = uniqueContacts
+    }
+
+    var isEmpty: Bool { contacts.isEmpty }
+    var count: Int { contacts.count }
+
+    subscript(identifier: Int) -> TrackpadContactSnapshot? {
+        for contact in contacts where contact.identifier == identifier {
+            return contact
+        }
+        return nil
+    }
+
+    func contains(identifier: Int) -> Bool {
+        for contact in contacts where contact.identifier == identifier {
+            return true
+        }
+        return false
+    }
+
+    mutating func formUnionKeepingExisting(with other: TrackpadContactSet) {
+        for contact in other.contacts where !contains(identifier: contact.identifier) {
+            contacts.append(contact)
+        }
+    }
+
+    func firstContact(excluding excluded: TrackpadContactSet) -> TrackpadContactSnapshot? {
+        for contact in contacts where !excluded.contains(identifier: contact.identifier) {
+            return contact
+        }
+        return nil
+    }
+
+    func subtracting(_ excluded: TrackpadContactSet) -> TrackpadContactSet {
+        var result: [TrackpadContactSnapshot] = []
+        for contact in contacts where !excluded.contains(identifier: contact.identifier) {
+            result.append(contact)
+        }
+        return TrackpadContactSet(uniqueContacts: result)
+    }
+
+    func sortedByIdentifier() -> [TrackpadContactSnapshot] {
+        contacts.sorted { $0.identifier < $1.identifier }
     }
 }
 
@@ -54,9 +137,14 @@ struct TipTapGuideGeometry: Equatable, Sendable {
         fixedContacts: [TrackpadContactSnapshot],
         thresholds: TrackpadGestureRecognitionThresholds = .default
     ) -> TipTapGuideGeometry? {
-        let fixedX = fixedContacts.map(\.x)
-        guard let minimumX = fixedX.min(), let maximumX = fixedX.max() else {
+        guard let first = fixedContacts.first else {
             return nil
+        }
+        var minimumX = first.x
+        var maximumX = first.x
+        for contact in fixedContacts.dropFirst() {
+            if contact.x < minimumX { minimumX = contact.x }
+            if contact.x > maximumX { maximumX = contact.x }
         }
         let span = maximumX - minimumX
         let middleRange: ClosedRange<Double>?
@@ -99,17 +187,17 @@ struct TipTapRecognizer: Sendable {
     private enum State: Sendable {
         case waitingForZero
         case ready
-        case acquiring(initial: [Int: TrackpadContactSnapshot], startedAt: TimeInterval)
-        case settling(initial: [Int: TrackpadContactSnapshot], startedAt: TimeInterval)
+        case acquiring(initial: TrackpadContactSet, startedAt: TimeInterval)
+        case settling(initial: TrackpadContactSet, startedAt: TimeInterval)
         case fixed(
-            initial: [Int: TrackpadContactSnapshot],
+            initial: TrackpadContactSet,
             startedAt: TimeInterval,
             addedContact: AddedContactEpisode?
         )
         case rejectedEpisode(
-            initial: [Int: TrackpadContactSnapshot],
+            initial: TrackpadContactSet,
             startedAt: TimeInterval,
-            contacts: [Int: TrackpadContactSnapshot],
+            contacts: TrackpadContactSet,
             reason: TipTapEpisodeRejectionReason
         )
         case cancelled
@@ -170,8 +258,13 @@ struct TipTapRecognizer: Sendable {
     }
 
     mutating func process(_ frame: TrackpadContactFrame) -> Bool {
-        let active = frame.contactsByID
+        process(frame, activeContacts: TrackpadContactSet(contacts: frame.contacts))
+    }
 
+    mutating func process(
+        _ frame: TrackpadContactFrame,
+        activeContacts active: TrackpadContactSet
+    ) -> Bool {
         switch state {
         case .waitingForZero, .cancelled:
             if active.isEmpty {
@@ -212,11 +305,7 @@ struct TipTapRecognizer: Sendable {
             }
 
             var accumulated = initial
-            active.forEach { identifier, contact in
-                if accumulated[identifier] == nil {
-                    accumulated[identifier] = contact
-                }
-            }
+            accumulated.formUnionKeepingExisting(with: active)
             if accumulated.count == fixedFingerCount {
                 state = .settling(initial: accumulated, startedAt: frame.timestamp)
             } else {
@@ -230,27 +319,28 @@ struct TipTapRecognizer: Sendable {
                 return false
             }
 
-            let addedContacts = addedContacts(initial: initial, active: active)
+            let addedCount = active.count - initial.count
             guard frame.timestamp - startedAt >= thresholds.tipTapFixedMinimumDuration else {
-                if !addedContacts.isEmpty {
+                if addedCount > 0 {
                     rejectEpisode(
                         initial: initial,
                         startedAt: startedAt,
-                        addedContacts: addedContacts,
+                        addedContacts: active.subtracting(initial),
                         reason: .fixedFingersNotSettled
                     )
                 }
                 return false
             }
 
-            if addedContacts.isEmpty {
+            if addedCount == 0 {
                 state = .fixed(initial: initial, startedAt: startedAt, addedContact: nil)
                 return false
             }
             beginEpisode(
                 initial: initial,
                 startedAt: startedAt,
-                addedContacts: addedContacts,
+                active: active,
+                addedCount: addedCount,
                 timestamp: frame.timestamp
             )
             return false
@@ -259,7 +349,7 @@ struct TipTapRecognizer: Sendable {
             guard fixedFingersRemainStable(initial: initial, active: active) else {
                 if let addedContact {
                     testingRejectionContext = TestingRejectionContext(
-                        anchors: sorted(initial.values),
+                        anchors: initial.sortedByIdentifier(),
                         candidates: [addedContact.initialContact]
                     )
                     recordRejection(.fixedFingersBecameUnstable)
@@ -268,38 +358,39 @@ struct TipTapRecognizer: Sendable {
                 return false
             }
 
+            let addedCount = active.count - initial.count
             guard let addedContact else {
-                let addedContacts = addedContacts(initial: initial, active: active)
-                if addedContacts.isEmpty {
+                if addedCount == 0 {
                     return false
                 }
                 beginEpisode(
                     initial: initial,
                     startedAt: startedAt,
-                    addedContacts: addedContacts,
+                    active: active,
+                    addedCount: addedCount,
                     timestamp: frame.timestamp
                 )
                 return false
             }
 
             let duration = frame.timestamp - addedContact.startedAt
-            let currentAddedContacts = addedContacts(initial: initial, active: active)
             guard duration <= thresholds.tapMaximumDuration else {
                 rejectOrRearm(
                     initial: initial,
                     startedAt: startedAt,
-                    addedContacts: currentAddedContacts,
+                    active: active,
+                    addedCount: addedCount,
                     reason: .tooLong
                 )
                 return false
             }
 
             if let currentTap = active[addedContact.identifier] {
-                guard currentAddedContacts.count == 1 else {
+                guard addedCount == 1 else {
                     rejectEpisode(
                         initial: initial,
                         startedAt: startedAt,
-                        addedContacts: currentAddedContacts,
+                        addedContacts: active.subtracting(initial),
                         reason: .extraContact
                     )
                     return false
@@ -309,7 +400,7 @@ struct TipTapRecognizer: Sendable {
                     rejectEpisode(
                         initial: initial,
                         startedAt: startedAt,
-                        addedContacts: currentAddedContacts,
+                        addedContacts: TrackpadContactSet(single: currentTap),
                         reason: .movedTooFar
                     )
                     return false
@@ -317,11 +408,11 @@ struct TipTapRecognizer: Sendable {
                 return false
             }
 
-            guard currentAddedContacts.isEmpty else {
+            guard addedCount == 0 else {
                 rejectEpisode(
                     initial: initial,
                     startedAt: startedAt,
-                    addedContacts: currentAddedContacts,
+                    addedContacts: active.subtracting(initial),
                     reason: .extraContact
                 )
                 return false
@@ -345,12 +436,11 @@ struct TipTapRecognizer: Sendable {
                 state = active.isEmpty ? .ready : .cancelled
                 return false
             }
-            let remainingAddedContacts = addedContacts(initial: initial, active: active)
-            guard remainingAddedContacts.isEmpty else {
+            if active.count > initial.count {
                 state = .rejectedEpisode(
                     initial: initial,
                     startedAt: startedAt,
-                    contacts: remainingAddedContacts,
+                    contacts: active.subtracting(initial),
                     reason: reason
                 )
                 return false
@@ -365,16 +455,17 @@ struct TipTapRecognizer: Sendable {
     }
 
     private mutating func beginEpisode(
-        initial: [Int: TrackpadContactSnapshot],
+        initial: TrackpadContactSet,
         startedAt: TimeInterval,
-        addedContacts: [Int: TrackpadContactSnapshot],
+        active: TrackpadContactSet,
+        addedCount: Int,
         timestamp: TimeInterval
     ) {
-        guard addedContacts.count == 1, let added = addedContacts.values.first else {
+        guard addedCount == 1, let added = active.firstContact(excluding: initial) else {
             rejectEpisode(
                 initial: initial,
                 startedAt: startedAt,
-                addedContacts: addedContacts,
+                addedContacts: active.subtracting(initial),
                 reason: .extraContact
             )
             return
@@ -383,7 +474,7 @@ struct TipTapRecognizer: Sendable {
             rejectEpisode(
                 initial: initial,
                 startedAt: startedAt,
-                addedContacts: addedContacts,
+                addedContacts: TrackpadContactSet(single: added),
                 reason: .wrongRegion
             )
             return
@@ -401,28 +492,29 @@ struct TipTapRecognizer: Sendable {
     }
 
     private mutating func rejectOrRearm(
-        initial: [Int: TrackpadContactSnapshot],
+        initial: TrackpadContactSet,
         startedAt: TimeInterval,
-        addedContacts: [Int: TrackpadContactSnapshot],
+        active: TrackpadContactSet,
+        addedCount: Int,
         reason: TipTapEpisodeRejectionReason
     ) {
-        if addedContacts.isEmpty {
+        if addedCount == 0 {
             recordRejection(reason)
             state = .fixed(initial: initial, startedAt: startedAt, addedContact: nil)
         } else {
             rejectEpisode(
                 initial: initial,
                 startedAt: startedAt,
-                addedContacts: addedContacts,
+                addedContacts: active.subtracting(initial),
                 reason: reason
             )
         }
     }
 
     private mutating func rejectEpisode(
-        initial: [Int: TrackpadContactSnapshot],
+        initial: TrackpadContactSet,
         startedAt: TimeInterval,
-        addedContacts: [Int: TrackpadContactSnapshot],
+        addedContacts: TrackpadContactSet,
         reason: TipTapEpisodeRejectionReason
     ) {
         recordRejection(reason)
@@ -437,13 +529,6 @@ struct TipTapRecognizer: Sendable {
     private mutating func recordRejection(_ reason: TipTapEpisodeRejectionReason) {
         lastRejectionReason = reason
         rejectionSequence &+= 1
-    }
-
-    private func addedContacts(
-        initial: [Int: TrackpadContactSnapshot],
-        active: [Int: TrackpadContactSnapshot]
-    ) -> [Int: TrackpadContactSnapshot] {
-        Dictionary(uniqueKeysWithValues: active.filter { initial[$0.key] == nil })
     }
 
     mutating func testingSnapshot(
@@ -479,26 +564,26 @@ struct TipTapRecognizer: Sendable {
             deadline = nil
         case let .acquiring(initial, start):
             phase = .acquiring
-            anchors = sorted(initial.values)
+            anchors = initial.sortedByIdentifier()
             candidates = []
             startedAt = start
             deadline = start + thresholds.acquisitionMaximumDuration
         case let .settling(initial, start):
             phase = .settling
-            anchors = sorted(initial.values)
+            anchors = initial.sortedByIdentifier()
             candidates = []
             startedAt = start
             deadline = start + thresholds.tipTapFixedMinimumDuration
         case let .fixed(initial, _, addedContact):
             phase = addedContact == nil ? .armed : .candidate
-            anchors = sorted(initial.values)
+            anchors = initial.sortedByIdentifier()
             candidates = addedContact.map { [$0.initialContact] } ?? []
             startedAt = addedContact?.startedAt
             deadline = addedContact.map { $0.startedAt + thresholds.tapMaximumDuration }
         case let .rejectedEpisode(initial, _, contacts, reason):
             phase = .rejected(reason)
-            anchors = sorted(initial.values)
-            candidates = sorted(contacts.values)
+            anchors = initial.sortedByIdentifier()
+            candidates = contacts.sortedByIdentifier()
             startedAt = nil
             deadline = nil
         }
@@ -523,29 +608,26 @@ struct TipTapRecognizer: Sendable {
         )
     }
 
-    private func sorted<S: Sequence>(_ contacts: S) -> [TrackpadContactSnapshot]
-        where S.Element == TrackpadContactSnapshot {
-        contacts.sorted { $0.identifier < $1.identifier }
-    }
-
     private func fixedFingersRemainStable(
-        initial: [Int: TrackpadContactSnapshot],
-        active: [Int: TrackpadContactSnapshot]
+        initial: TrackpadContactSet,
+        active: TrackpadContactSet
     ) -> Bool {
-        initial.allSatisfy { identifier, initialContact in
-            guard let current = active[identifier] else {
+        guard active.count >= initial.count else { return false }
+        for initialContact in initial.contacts {
+            guard let current = active[initialContact.identifier],
+                  current.distance(to: initialContact) <= thresholds.fixedFingerMovement else {
                 return false
             }
-            return current.distance(to: initialContact) <= thresholds.fixedFingerMovement
         }
+        return true
     }
 
     private func classify(
         x: Double,
-        relativeTo fixedContacts: [Int: TrackpadContactSnapshot]
+        relativeTo fixedContacts: TrackpadContactSet
     ) -> TipTapRegion? {
         TipTapGuideGeometry.make(
-            fixedContacts: Array(fixedContacts.values),
+            fixedContacts: fixedContacts.contacts,
             thresholds: thresholds
         )?.classify(x: x)
     }
@@ -555,8 +637,8 @@ struct MultiFingerTapRecognizer: Sendable {
     private enum State: Sendable {
         case waitingForZero
         case ready
-        case acquiring(initial: [Int: TrackpadContactSnapshot], startedAt: TimeInterval)
-        case tracking(initial: [Int: TrackpadContactSnapshot], startedAt: TimeInterval, isReleasing: Bool)
+        case acquiring(initial: TrackpadContactSet, startedAt: TimeInterval)
+        case tracking(initial: TrackpadContactSet, startedAt: TimeInterval, isReleasing: Bool)
         case cancelled
     }
 
@@ -575,8 +657,13 @@ struct MultiFingerTapRecognizer: Sendable {
     }
 
     mutating func process(_ frame: TrackpadContactFrame) -> Bool {
-        let active = frame.contactsByID
+        process(frame, activeContacts: TrackpadContactSet(contacts: frame.contacts))
+    }
 
+    mutating func process(
+        _ frame: TrackpadContactFrame,
+        activeContacts active: TrackpadContactSet
+    ) -> Bool {
         switch state {
         case .waitingForZero, .cancelled:
             if active.isEmpty {
@@ -607,8 +694,8 @@ struct MultiFingerTapRecognizer: Sendable {
             guard !active.isEmpty,
                   active.count <= fingerCount,
                   frame.timestamp - startedAt <= thresholds.acquisitionMaximumDuration,
-                  initial.allSatisfy({ identifier, first in
-                      guard let current = active[identifier] else { return false }
+                  initial.contacts.allSatisfy({ first in
+                      guard let current = active[first.identifier] else { return false }
                       return current.distance(to: first) <= thresholds.tappingFingerMovement
                   })
             else {
@@ -617,11 +704,7 @@ struct MultiFingerTapRecognizer: Sendable {
             }
 
             var accumulated = initial
-            active.forEach { identifier, contact in
-                if accumulated[identifier] == nil {
-                    accumulated[identifier] = contact
-                }
-            }
+            accumulated.formUnionKeepingExisting(with: active)
             if accumulated.count == fingerCount {
                 state = .tracking(initial: accumulated, startedAt: startedAt, isReleasing: false)
             } else {
@@ -631,9 +714,8 @@ struct MultiFingerTapRecognizer: Sendable {
         case let .tracking(initial, startedAt, wasReleasing):
             let duration = frame.timestamp - startedAt
             guard duration <= thresholds.tapMaximumDuration,
-                  active.keys.allSatisfy({ initial[$0] != nil }),
-                  active.allSatisfy({ identifier, contact in
-                      guard let first = initial[identifier] else { return false }
+                  active.contacts.allSatisfy({ contact in
+                      guard let first = initial[contact.identifier] else { return false }
                       return contact.distance(to: first) <= thresholds.tappingFingerMovement
                   })
             else {
@@ -679,12 +761,12 @@ struct MultiFingerTapRecognizer: Sendable {
             deadline = nil
         case let .acquiring(initial, start):
             phase = .acquiring
-            anchors = initial.values.sorted { $0.identifier < $1.identifier }
+            anchors = initial.sortedByIdentifier()
             startedAt = start
             deadline = start + thresholds.acquisitionMaximumDuration
         case let .tracking(initial, start, _):
             phase = .tracking
-            anchors = initial.values.sorted { $0.identifier < $1.identifier }
+            anchors = initial.sortedByIdentifier()
             startedAt = start
             deadline = start + thresholds.tapMaximumDuration
         }
@@ -731,6 +813,18 @@ struct MultiFingerDoubleTapRecognizer: Sendable {
         _ frame: TrackpadContactFrame,
         contactEpisodeID: TrackpadContactEpisodeID? = nil
     ) -> Bool {
+        process(
+            frame,
+            activeContacts: TrackpadContactSet(contacts: frame.contacts),
+            contactEpisodeID: contactEpisodeID
+        )
+    }
+
+    mutating func process(
+        _ frame: TrackpadContactFrame,
+        activeContacts: TrackpadContactSet,
+        contactEpisodeID: TrackpadContactEpisodeID? = nil
+    ) -> Bool {
         recognitionEvidence = nil
         if let firstTapRecognizedAt,
            frame.timestamp - firstTapRecognizedAt > thresholds.doubleTapMaximumInterval {
@@ -739,12 +833,12 @@ struct MultiFingerDoubleTapRecognizer: Sendable {
         }
 
         let wasActiveEpisode = hasActiveEpisode
-        if !frame.contacts.isEmpty {
+        if !activeContacts.isEmpty {
             hasActiveEpisode = true
         }
 
-        guard tapRecognizer.process(frame) else {
-            if frame.contacts.isEmpty && wasActiveEpisode {
+        guard tapRecognizer.process(frame, activeContacts: activeContacts) else {
+            if activeContacts.isEmpty && wasActiveEpisode {
                 // A contact episode occurred but failed the ordinary tap constraints. It must
                 // break the pair instead of allowing the recognizer to skip over it.
                 hasActiveEpisode = false
@@ -798,8 +892,8 @@ struct LongTouchRecognizer: Sendable {
     private enum State: Sendable {
         case waitingForZero
         case ready
-        case acquiring(initial: [Int: TrackpadContactSnapshot], startedAt: TimeInterval)
-        case tracking(initial: [Int: TrackpadContactSnapshot], startedAt: TimeInterval)
+        case acquiring(initial: TrackpadContactSet, startedAt: TimeInterval)
+        case tracking(initial: TrackpadContactSet, startedAt: TimeInterval)
         case recognized
         case cancelled
     }
@@ -818,8 +912,13 @@ struct LongTouchRecognizer: Sendable {
     }
 
     mutating func process(_ frame: TrackpadContactFrame) -> Bool {
-        let active = frame.contactsByID
+        process(frame, activeContacts: TrackpadContactSet(contacts: frame.contacts))
+    }
 
+    mutating func process(
+        _ frame: TrackpadContactFrame,
+        activeContacts active: TrackpadContactSet
+    ) -> Bool {
         switch state {
         case .waitingForZero, .cancelled, .recognized:
             if active.isEmpty {
@@ -844,8 +943,8 @@ struct LongTouchRecognizer: Sendable {
             guard !active.isEmpty,
                   active.count <= fingerCount,
                   frame.timestamp - startedAt <= thresholds.acquisitionMaximumDuration,
-                  initial.allSatisfy({ identifier, first in
-                      guard let current = active[identifier] else { return false }
+                  initial.contacts.allSatisfy({ first in
+                      guard let current = active[first.identifier] else { return false }
                       return current.distance(to: first) <= thresholds.fixedFingerMovement
                   })
             else {
@@ -854,11 +953,7 @@ struct LongTouchRecognizer: Sendable {
             }
 
             var accumulated = initial
-            active.forEach { identifier, contact in
-                if accumulated[identifier] == nil {
-                    accumulated[identifier] = contact
-                }
-            }
+            accumulated.formUnionKeepingExisting(with: active)
             if accumulated.count == fingerCount {
                 state = .tracking(initial: accumulated, startedAt: frame.timestamp)
             } else {
@@ -867,9 +962,8 @@ struct LongTouchRecognizer: Sendable {
             return false
         case let .tracking(initial, startedAt):
             guard active.count == fingerCount,
-                  Set(active.keys) == Set(initial.keys),
-                  active.allSatisfy({ identifier, contact in
-                      guard let first = initial[identifier] else { return false }
+                  active.contacts.allSatisfy({ contact in
+                      guard let first = initial[contact.identifier] else { return false }
                       return contact.distance(to: first) <= thresholds.fixedFingerMovement
                   })
             else {
@@ -903,12 +997,12 @@ struct LongTouchRecognizer: Sendable {
             deadline = nil
         case let .acquiring(initial, start):
             phase = .acquiring
-            anchors = initial.values.sorted { $0.identifier < $1.identifier }
+            anchors = initial.sortedByIdentifier()
             startedAt = start
             deadline = start + thresholds.acquisitionMaximumDuration
         case let .tracking(initial, start):
             phase = .holding
-            anchors = initial.values.sorted { $0.identifier < $1.identifier }
+            anchors = initial.sortedByIdentifier()
             startedAt = start
             deadline = start + thresholds.longTouchMinimumDuration
         case .recognized:
@@ -937,7 +1031,6 @@ private enum TrackpadGestureRecognizer: Sendable {
     case tap(MultiFingerTapRecognizer)
     case doubleTap(MultiFingerDoubleTapRecognizer)
     case longTouch(LongTouchRecognizer)
-    case nativeClick
 
     var recognitionEvidence: TrackpadGestureRecognitionEvidence? {
         guard case let .doubleTap(recognizer) = self else { return nil }
@@ -946,29 +1039,30 @@ private enum TrackpadGestureRecognizer: Sendable {
 
     mutating func process(
         _ frame: TrackpadContactFrame,
+        activeContacts: TrackpadContactSet,
         contactEpisodeID: TrackpadContactEpisodeID? = nil
     ) -> Bool {
         switch self {
         case .tipTap(var recognizer):
-            let recognized = recognizer.process(frame)
+            let recognized = recognizer.process(frame, activeContacts: activeContacts)
             self = .tipTap(recognizer)
             return recognized
         case .tap(var recognizer):
-            let recognized = recognizer.process(frame)
+            let recognized = recognizer.process(frame, activeContacts: activeContacts)
             self = .tap(recognizer)
             return recognized
         case .doubleTap(var recognizer):
-            let recognized = recognizer.process(frame, contactEpisodeID: contactEpisodeID)
+            let recognized = recognizer.process(
+                frame,
+                activeContacts: activeContacts,
+                contactEpisodeID: contactEpisodeID
+            )
             self = .doubleTap(recognizer)
             return recognized
         case .longTouch(var recognizer):
-            let recognized = recognizer.process(frame)
+            let recognized = recognizer.process(frame, activeContacts: activeContacts)
             self = .longTouch(recognizer)
             return recognized
-        case .nativeClick:
-            // Physical clicks are correlated with native mouse events by the session's
-            // click coordinator. Contact frames only establish the originating trackpad.
-            return false
         }
     }
 
@@ -986,19 +1080,6 @@ private enum TrackpadGestureRecognizer: Sendable {
             return recognizer.testingSnapshot(for: gesture)
         case let .longTouch(recognizer):
             return recognizer.testingSnapshot(for: gesture)
-        case .nativeClick:
-            return TrackpadGestureRecognitionSnapshot(
-                gesture: gesture,
-                phase: .physicalClick,
-                anchorContacts: [],
-                candidateContacts: [],
-                requiredContactCount: gesture.physicalClickFingerCount ?? 0,
-                movementTolerance: 0,
-                startedAt: nil,
-                deadline: nil,
-                thresholds: .default,
-                rejectionSequence: 0
-            )
         }
     }
 }
@@ -1009,8 +1090,23 @@ struct TrackpadGestureProcessingResult: Equatable, Sendable {
 }
 
 struct TrackpadGestureEngine: Sendable {
+    private struct ActiveSlot: Sendable {
+        let gesture: TrackpadGesture
+        let tipTapConsumedMask: UInt64
+        let doubleTapConsumedMask: UInt64
+    }
+
+    private struct TapSlot: Sendable {
+        let bitMask: UInt64
+        let slotIndex: Int
+    }
+
     private var configuredGestures = Set<TrackpadGesture>()
-    private var recognizersByDevice: [UInt64: [TrackpadGesture: TrackpadGestureRecognizer]] = [:]
+    private var activeSlots: [ActiveSlot] = []
+    private var slotIndexByGesture: [TrackpadGesture: Int] = [:]
+    private var tapSlots: [TapSlot] = []
+    private var initialRecognizerTemplate: [TrackpadGestureRecognizer] = []
+    private var recognizersByDevice: [UInt64: [TrackpadGestureRecognizer]] = [:]
     private var devicesWithActiveContacts = Set<UInt64>()
     private var devicesWaitingForContactReset = Set<UInt64>()
     private var devicesReadyAfterSuppression = Set<UInt64>()
@@ -1025,6 +1121,7 @@ struct TrackpadGestureEngine: Sendable {
     ) {
         self.configuredGestures = gestures
         self.thresholds = thresholds
+        rebuildCompiledSlots()
     }
 
     mutating func updateGestures(_ gestures: Set<TrackpadGesture>) {
@@ -1032,6 +1129,7 @@ struct TrackpadGestureEngine: Sendable {
             return
         }
         configuredGestures = gestures
+        rebuildCompiledSlots()
         recognizersByDevice.removeAll()
         devicesWaitingForContactReset.formUnion(devicesWithActiveContacts)
         devicesReadyAfterSuppression.subtract(devicesWithActiveContacts)
@@ -1141,61 +1239,24 @@ struct TrackpadGestureEngine: Sendable {
             devicesWaitingForContactReset.remove(frame.deviceID)
         }
 
-        var deviceRecognizers = recognizersByDevice[frame.deviceID] ?? Dictionary(
-            uniqueKeysWithValues: configuredGestures.map { ($0, makeRecognizer(for: $0)) }
-        )
-        if devicesReadyAfterSuppression.remove(frame.deviceID) != nil {
-            let emptyFrame = TrackpadContactFrame(
-                deviceID: frame.deviceID,
-                timestamp: frame.timestamp,
-                contacts: []
-            )
-            for gesture in configuredGestures {
-                guard var recognizer = deviceRecognizers[gesture] else { continue }
-                _ = recognizer.process(emptyFrame)
-                deviceRecognizers[gesture] = recognizer
+        let needsEmptyReset = devicesReadyAfterSuppression.remove(frame.deviceID) != nil
+        if activeSlots.isEmpty {
+            if recognizersByDevice[frame.deviceID] == nil {
+                recognizersByDevice[frame.deviceID] = []
             }
-        }
-        var recognized: [TrackpadGesture] = []
-        var recognitionEvidence: [TrackpadGesture: TrackpadGestureRecognitionEvidence] = [:]
-
-        for gesture in configuredGestures.sorted(by: { $0.rawValue < $1.rawValue }) {
-            guard var recognizer = deviceRecognizers[gesture] else {
-                continue
-            }
-            if recognizer.process(frame, contactEpisodeID: contactEpisodeID) {
-                recognized.append(gesture)
-                recognitionEvidence[gesture] = recognizer.recognitionEvidence
-            }
-            deviceRecognizers[gesture] = recognizer
+            return TrackpadGestureProcessingResult(recognized: [])
         }
 
-        let consumedFingerCounts = Set(recognized.compactMap { gesture in
-            gesture.tipTapConfiguration.map { $0.fixedFingerCount + 1 }
-        })
-        if !consumedFingerCounts.isEmpty {
-            recognized.removeAll { gesture in
-                gesture.fingerTapCount.map(consumedFingerCounts.contains) ?? false
-            }
-            for gesture in configuredGestures where gesture.fingerTapCount.map(consumedFingerCounts.contains) == true {
-                // TipTap is the more specific interpretation. Reset the overlapping tap recognizer
-                // until the remaining fixed contacts reach zero, so one sequence cannot double-fire.
-                deviceRecognizers[gesture] = makeRecognizer(for: gesture)
-            }
-        }
-
-
-        let consumedDoubleTapFingerCounts = Set(recognized.compactMap(\.doubleFingerTapCount))
-        if !consumedDoubleTapFingerCounts.isEmpty {
-            recognized.removeAll { gesture in
-                gesture.fingerTapCount.map(consumedDoubleTapFingerCounts.contains) ?? false
-            }
-        }
-
-        recognizersByDevice[frame.deviceID] = deviceRecognizers
-        return TrackpadGestureProcessingResult(
-            recognized: recognized,
-            recognitionEvidence: recognitionEvidence
+        let activeContacts = TrackpadContactSet(contacts: frame.contacts)
+        return Self.processActiveSlots(
+            frame: frame,
+            activeContacts: activeContacts,
+            contactEpisodeID: contactEpisodeID,
+            needsEmptyReset: needsEmptyReset,
+            activeSlots: activeSlots,
+            tapSlots: tapSlots,
+            initialRecognizerTemplate: initialRecognizerTemplate,
+            recognizers: &recognizersByDevice[frame.deviceID, default: initialRecognizerTemplate]
         )
     }
 
@@ -1214,19 +1275,133 @@ struct TrackpadGestureEngine: Sendable {
         for gesture: TrackpadGesture,
         deviceID: UInt64
     ) -> TrackpadGestureRecognitionSnapshot? {
-        if var recognizer = recognizersByDevice[deviceID]?[gesture] {
-            let snapshot = recognizer.testingSnapshot(for: gesture)
-            recognizersByDevice[deviceID]?[gesture] = recognizer
-            return snapshot
+        if let physicalClickFingerCount = gesture.physicalClickFingerCount {
+            return TrackpadGestureRecognitionSnapshot(
+                gesture: gesture,
+                phase: .physicalClick,
+                anchorContacts: [],
+                candidateContacts: [],
+                requiredContactCount: physicalClickFingerCount,
+                movementTolerance: 0,
+                startedAt: nil,
+                deadline: nil,
+                thresholds: .default,
+                rejectionSequence: 0
+            )
         }
-        var recognizer = makeRecognizer(for: gesture)
+        if let slotIndex = slotIndexByGesture[gesture],
+           recognizersByDevice[deviceID]?.indices.contains(slotIndex) == true {
+            return recognizersByDevice[deviceID]![slotIndex].testingSnapshot(for: gesture)
+        }
+        var recognizer = makeTouchRecognizer(for: gesture)
         return recognizer.testingSnapshot(for: gesture)
     }
 
-    private func makeRecognizer(for gesture: TrackpadGesture) -> TrackpadGestureRecognizer {
-        if gesture.physicalClickFingerCount != nil {
-            return .nativeClick
+    private static func processActiveSlots(
+        frame: TrackpadContactFrame,
+        activeContacts: TrackpadContactSet,
+        contactEpisodeID: TrackpadContactEpisodeID?,
+        needsEmptyReset: Bool,
+        activeSlots: [ActiveSlot],
+        tapSlots: [TapSlot],
+        initialRecognizerTemplate: [TrackpadGestureRecognizer],
+        recognizers: inout [TrackpadGestureRecognizer]
+    ) -> TrackpadGestureProcessingResult {
+        if needsEmptyReset {
+            let emptyFrame = TrackpadContactFrame(
+                deviceID: frame.deviceID,
+                timestamp: frame.timestamp,
+                contacts: []
+            )
+            for index in recognizers.indices {
+                _ = recognizers[index].process(emptyFrame, activeContacts: .empty)
+            }
         }
+
+        var recognized: [TrackpadGesture] = []
+        var recognitionEvidence: [TrackpadGesture: TrackpadGestureRecognitionEvidence] = [:]
+        var tipTapConsumedMask: UInt64 = 0
+        var doubleTapConsumedMask: UInt64 = 0
+
+        for index in activeSlots.indices {
+            if recognizers[index].process(
+                frame,
+                activeContacts: activeContacts,
+                contactEpisodeID: contactEpisodeID
+            ) {
+                let slot = activeSlots[index]
+                recognized.append(slot.gesture)
+                if let evidence = recognizers[index].recognitionEvidence {
+                    recognitionEvidence[slot.gesture] = evidence
+                }
+                tipTapConsumedMask |= slot.tipTapConsumedMask
+                doubleTapConsumedMask |= slot.doubleTapConsumedMask
+            }
+        }
+
+        if tipTapConsumedMask != 0 {
+            for tapSlot in tapSlots where (tipTapConsumedMask & tapSlot.bitMask) != 0 {
+                // TipTap is the more specific interpretation. Reset the overlapping tap recognizer
+                // until the remaining fixed contacts reach zero, so one sequence cannot double-fire.
+                recognizers[tapSlot.slotIndex] = initialRecognizerTemplate[tapSlot.slotIndex]
+            }
+        }
+
+        let suppressedTapMask = tipTapConsumedMask | doubleTapConsumedMask
+        if suppressedTapMask != 0 {
+            recognized.removeAll { gesture in
+                guard let count = gesture.fingerTapCount else {
+                    return false
+                }
+                return (suppressedTapMask & (1 << UInt64(count))) != 0
+            }
+        }
+
+        return TrackpadGestureProcessingResult(
+            recognized: recognized,
+            recognitionEvidence: recognitionEvidence
+        )
+    }
+
+    private mutating func rebuildCompiledSlots() {
+        let sortedGestures = configuredGestures.sorted { $0.rawValue < $1.rawValue }
+        var slots: [ActiveSlot] = []
+        var indicesByGesture = Dictionary<TrackpadGesture, Int>(minimumCapacity: sortedGestures.count)
+        var compiledTapSlots: [TapSlot] = []
+        var template: [TrackpadGestureRecognizer] = []
+        slots.reserveCapacity(sortedGestures.count)
+        template.reserveCapacity(sortedGestures.count)
+
+        for gesture in sortedGestures where gesture.physicalClickFingerCount == nil {
+            let slotIndex = slots.count
+            let tipTapMask: UInt64 = gesture.tipTapConfiguration.map {
+                1 << UInt64($0.fixedFingerCount + 1)
+            } ?? 0
+            let doubleTapMask: UInt64 = gesture.doubleFingerTapCount.map {
+                1 << UInt64($0)
+            } ?? 0
+            slots.append(ActiveSlot(
+                gesture: gesture,
+                tipTapConsumedMask: tipTapMask,
+                doubleTapConsumedMask: doubleTapMask
+            ))
+            indicesByGesture[gesture] = slotIndex
+            if let tapCount = gesture.fingerTapCount {
+                compiledTapSlots.append(TapSlot(
+                    bitMask: 1 << UInt64(tapCount),
+                    slotIndex: slotIndex
+                ))
+            }
+            template.append(makeTouchRecognizer(for: gesture))
+        }
+
+        activeSlots = slots
+        slotIndexByGesture = indicesByGesture
+        tapSlots = compiledTapSlots
+        initialRecognizerTemplate = template
+    }
+
+    private func makeTouchRecognizer(for gesture: TrackpadGesture) -> TrackpadGestureRecognizer {
         if let tipTap = gesture.tipTapConfiguration {
             return .tipTap(TipTapRecognizer(
                 fixedFingerCount: tipTap.fixedFingerCount,

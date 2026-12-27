@@ -113,6 +113,19 @@ final class MacSettingsController: ObservableObject {
         static let recoveries = "pending-recovery-v1"
     }
 
+    private static let recoveryEncoder = JSONEncoder()
+    private static let recoveryDecoder = JSONDecoder()
+    private static let appliedHistoryResultKinds: Set<SystemSettingsProfileApplyResultKind> = [
+        .appliedAndVerified, .pendingLogout, .pendingRestart, .verificationUnavailable,
+    ]
+    private static let completedRollbackResultKinds: Set<SystemSettingsProfileApplyResultKind> = [
+        .appliedAndVerified, .skippedByUser,
+    ]
+    private static let retryableResultKinds: Set<SystemSettingsProfileApplyResultKind> = [
+        .failedAndRolledBack, .failedWithoutRollback, .cancelled, .previewChanged,
+        .providerUnavailable, .permissionMissing, .hardwareUnavailable, .verificationUnavailable,
+    ]
+
     let catalog: SystemSettingCatalog
 
     @Published var destination: MacSettingsDestination = .all
@@ -120,13 +133,19 @@ final class MacSettingsController: ObservableObject {
     @Published private(set) var searchFocusRequest = 0
     @Published private(set) var settingFocusRequest: MacSettingsSettingFocusRequest?
     @Published private(set) var rowStates: [SystemSettingID: SystemSettingRowState] = [:]
-    @Published private(set) var favoriteIDs: [SystemSettingID]
+    @Published private(set) var favoriteIDs: [SystemSettingID] {
+        didSet { rebuildFavoriteIndex() }
+    }
     @Published private(set) var history: [SystemSettingChange]
-    @Published private(set) var profiles: [SystemSettingsProfile]
+    @Published private(set) var profiles: [SystemSettingsProfile] {
+        didSet { rebuildProfileIndex() }
+    }
     @Published private(set) var importedPreview: SystemSettingsImportPreview?
     @Published private(set) var activePlan: SystemSettingsProfileApplyPlan?
     @Published private(set) var lastApplyReport: SystemSettingsProfileApplyReport?
-    @Published private(set) var lastRollbackResults: [SystemSettingsProfileApplyResult]?
+    @Published private(set) var lastRollbackResults: [SystemSettingsProfileApplyResult]? {
+        didSet { rebuildRollbackResultsIndex() }
+    }
     @Published private(set) var density: MacSettingsWorkspaceDensity
     @Published private(set) var isRefreshing = false
     @Published private(set) var operationState: SystemSettingsOperationState = .idle
@@ -162,6 +181,9 @@ final class MacSettingsController: ObservableObject {
     private var failedSettingIDs: Set<SystemSettingID> = []
     private var rollbackFailureMessages: [SystemSettingID: String] = [:]
     private var retryBaseReport: SystemSettingsProfileApplyReport?
+    private var favoriteIndexByID: [SystemSettingID: Int] = [:]
+    private var profilesByID: [UUID: SystemSettingsProfile] = [:]
+    private var lastRollbackResultsByID: [SystemSettingID: SystemSettingsProfileApplyResult] = [:]
 
     var isPreparingPlan: Bool { operationState == .preparing }
     var isApplyingProfile: Bool { operationState == .applying || operationState == .restoring }
@@ -179,10 +201,9 @@ final class MacSettingsController: ObservableObject {
         self.profileStore = profileStore ?? SystemSettingsProfileStore(storage: storage)
         self.applyCoordinator = SystemSettingsProfileApplyCoordinator(catalog: catalog)
         self.environment = environment
-        let validIDs = Set(catalog.records.map(\.id))
         self.favoriteIDs = (storage.stringArray(forKey: StorageKey.favorites) ?? [])
             .map { SystemSettingID(rawValue: $0) }
-            .filter(validIDs.contains)
+            .filter { catalog[$0] != nil }
         self.density = MacSettingsWorkspaceDensity(
             rawValue: storage.string(forKey: StorageKey.density) ?? ""
         ) ?? .comfortable
@@ -190,6 +211,14 @@ final class MacSettingsController: ObservableObject {
         self.profiles = self.profileStore.load().filter {
             SystemSettingsProfileCodec.validate($0, catalog: catalog).isValid
         }
+        rebuildFavoriteIndex()
+        rebuildProfileIndex()
+        var latestChangeDates: [SystemSettingID: Date] = [:]
+        latestChangeDates.reserveCapacity(history.count)
+        for change in history where latestChangeDates[change.settingID] == nil {
+            latestChangeDates[change.settingID] = change.date
+        }
+        rowStates.reserveCapacity(catalog.records.count)
         for record in catalog.records {
             rowStates[record.id] = .init(
                 value: record.definition.defaultValue,
@@ -202,11 +231,11 @@ final class MacSettingsController: ObservableObject {
                 isApplying: false,
                 verification: nil,
                 errorMessage: nil,
-                changedAt: history.first(where: { $0.settingID == record.id })?.date
+                changedAt: latestChangeDates[record.id]
             )
         }
         if let data = storage.data(forKey: StorageKey.recoveries),
-           let entries = try? JSONDecoder().decode([SystemSettingRecovery].self, from: data) {
+           let entries = try? Self.recoveryDecoder.decode([SystemSettingRecovery].self, from: data) {
             for entry in entries {
                 guard let record = catalog[entry.settingID], record.definition.canRollback,
                       record.definition.schema.accepts(entry.original.value) else { continue }
@@ -242,9 +271,11 @@ final class MacSettingsController: ObservableObject {
 
         switch destination {
         case .all:
-            let pinnedIDs = Set(favoriteIDs)
             let categories: [MacSettingsPaletteSection] = availableCategories.compactMap { category in
-                let records = records(for: .category(category)).filter { !pinnedIDs.contains($0.id) }
+                let categoryRecords = catalog.records(in: category)
+                let records = favoriteIndexByID.isEmpty
+                    ? categoryRecords
+                    : categoryRecords.filter { favoriteIndexByID[$0.id] == nil }
                 guard !records.isEmpty else { return nil }
                 return .init(
                     id: "category.\(category.rawValue)",
@@ -265,7 +296,7 @@ final class MacSettingsController: ObservableObject {
                 id: "category.\(category.rawValue)",
                 kind: .category,
                 title: category.title,
-                records: records(for: .category(category))
+                records: catalog.records(in: category)
             )
         case .profiles, .importExport, .history:
             return []
@@ -276,12 +307,31 @@ final class MacSettingsController: ObservableObject {
         favoriteIDs.compactMap { catalog[$0] }
     }
 
+    func isFavorite(_ settingID: SystemSettingID) -> Bool {
+        favoriteIndexByID[settingID] != nil
+    }
+
+    func favoriteIndex(of settingID: SystemSettingID) -> Int? {
+        favoriteIndexByID[settingID]
+    }
+
+    func profile(id: UUID) -> SystemSettingsProfile? {
+        profilesByID[id]
+    }
+
+    func lastRollbackResult(for settingID: SystemSettingID) -> SystemSettingsProfileApplyResult? {
+        lastRollbackResultsByID[settingID]
+    }
+
     var recentRecords: [SystemSettingRecord] {
-        var recentIDs: [SystemSettingID] = []
-        for change in history where !recentIDs.contains(change.settingID) {
-            recentIDs.append(change.settingID)
+        var seen: Set<SystemSettingID> = []
+        var result: [SystemSettingRecord] = []
+        for change in history where seen.insert(change.settingID).inserted {
+            if let record = catalog[change.settingID] {
+                result.append(record)
+            }
         }
-        return recentIDs.compactMap { catalog[$0] }
+        return result
     }
 
     var attentionRecords: [SystemSettingRecord] {
@@ -289,11 +339,7 @@ final class MacSettingsController: ObservableObject {
     }
 
     var favoriteRecordsForFeaturePanel: [SystemSettingRecord] {
-        let favoriteSet = Set(favoriteIDs.prefix(4))
-        return favoriteIDs.prefix(4).compactMap { id in
-            guard favoriteSet.contains(id) else { return nil }
-            return catalog[id]
-        }
+        favoriteIDs.prefix(4).compactMap { catalog[$0] }
     }
 
     var attentionCount: Int {
@@ -301,9 +347,7 @@ final class MacSettingsController: ObservableObject {
     }
 
     var availableCategories: [SystemSettingCategory] {
-        SystemSettingCategory.allCases.filter { category in
-            catalog.records.contains { $0.definition.category == category }
-        }
+        catalog.availableCategories
     }
 
     var builtInTemplates: [SystemSettingsProfile] {
@@ -783,7 +827,7 @@ final class MacSettingsController: ObservableObject {
         return SystemSettingsProfileDraft(
             name: profile?.name ?? MacSettingsStrings.text("New Profile"),
             profileDescription: profile?.profileDescription ?? "",
-            items: catalog.records.filter(\.definition.isProfileEligible).map { record in
+            items: catalog.profileEligibleRecords.map { record in
                 let existing = entryByID[record.id]
                 let current = rowStates[record.id]?.value.flatMap {
                     record.definition.acceptsPortableValue($0) ? $0 : nil
@@ -806,12 +850,11 @@ final class MacSettingsController: ObservableObject {
         replacing profile: SystemSettingsProfile? = nil
     ) -> Bool {
         let saved = draft.makeProfile(existing: profile, catalog: catalog)
-        let validation = SystemSettingsProfileCodec.validate(saved, catalog: catalog)
-        if let message = draftValidationMessage(draft, replacing: profile) {
+        if let message = validationMessage(for: saved) {
             profileErrorMessage = message
             return false
         }
-        guard validation.isValid, profileStore.save(saved) else {
+        guard profileStore.save(saved) else {
             profileErrorMessage = MacSettingsStrings.text("Could not save the profile. Check the profile count and available storage, then try again.")
             return false
         }
@@ -826,7 +869,10 @@ final class MacSettingsController: ObservableObject {
         _ draft: SystemSettingsProfileDraft,
         replacing profile: SystemSettingsProfile? = nil
     ) -> String? {
-        let saved = draft.makeProfile(existing: profile, catalog: catalog)
+        validationMessage(for: draft.makeProfile(existing: profile, catalog: catalog))
+    }
+
+    private func validationMessage(for saved: SystemSettingsProfile) -> String? {
         if saved.name.isEmpty { return MacSettingsStrings.text("Enter a profile name.") }
         if saved.name.count > SystemSettingsProfileCodec.maximumNameLength { return MacSettingsStrings.text("Profile names cannot exceed 120 characters.") }
         if saved.profileDescription.count > SystemSettingsProfileCodec.maximumDescriptionLength {
@@ -843,10 +889,11 @@ final class MacSettingsController: ObservableObject {
         favorites: [SystemSettingID], density: MacSettingsWorkspaceDensity,
         profiles restored: [SystemSettingsProfile]
     ) -> Bool {
-        guard Set(restored.map(\.id)).count == restored.count,
+        let restoredIDs = Set(restored.map(\.id))
+        guard restoredIDs.count == restored.count,
               restored.allSatisfy({ SystemSettingsProfileCodec.validate($0, catalog: catalog).isValid }) else { return false }
         let previousProfiles = profileStore.load()
-        var merged = previousProfiles.filter { old in !restored.contains { $0.id == old.id } }
+        var merged = previousProfiles.filter { !restoredIDs.contains($0.id) }
         merged.append(contentsOf: restored)
         // Validate and persist the complete profile set in one operation before changing other fields.
         guard profileStore.replaceAll(merged) else { return false }
@@ -1037,8 +1084,8 @@ final class MacSettingsController: ObservableObject {
             lastApplyReport = report
             lastRollbackResults = nil
             for result in attempt.results {
-                if [.appliedAndVerified, .pendingLogout, .pendingRestart, .verificationUnavailable].contains(result.kind),
-                   let item = plan.items.first(where: { $0.settingID == result.settingID }),
+                if Self.appliedHistoryResultKinds.contains(result.kind),
+                   let item = plan.item(for: result.settingID),
                    let previous = result.previousValue,
                    (previous != item.desiredValue || result.previousSnapshot?.hasRestorationData == true),
                    let record = catalog[result.settingID],
@@ -1095,7 +1142,7 @@ final class MacSettingsController: ObservableObject {
               !isApplyingProfile,
               applyingSettingIDs.isEmpty else { return }
         let restoredIDs = Set((lastRollbackResults ?? [])
-            .filter { [.appliedAndVerified, .skippedByUser].contains($0.kind) }.map(\.settingID))
+            .filter { Self.completedRollbackResultKinds.contains($0.kind) }.map(\.settingID))
         let point = SystemSettingRollbackPoint(
             id: originalPoint.id,
             createdAt: originalPoint.createdAt,
@@ -1104,12 +1151,16 @@ final class MacSettingsController: ObservableObject {
         )
         guard !point.entries.isEmpty else { return }
         let settingIDs = Set(point.entries.map(\.settingID))
+        let entriesByID = Dictionary(
+            point.entries.map { ($0.settingID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         guard beginProfileOperation(settingIDs: settingIDs, state: .restoring, total: point.entries.count) else { return }
         profileOperationTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { finishProfileOperation(settingIDs: settingIDs) }
             let results = await applyCoordinator.rollback(point) { event in
-                receiveRestorationProgress(event, point: point)
+                receiveRestorationProgress(event, entriesByID: entriesByID)
             }
             var outcomes = Dictionary(uniqueKeysWithValues: (lastRollbackResults ?? []).map {
                 ($0.settingID, $0)
@@ -1122,7 +1173,7 @@ final class MacSettingsController: ObservableObject {
                     rowStates[result.settingID]?.isApplying = false
                     if isActive, !Task.isCancelled { await refresh(record) }
                     if result.kind == .appliedAndVerified,
-                       let restoredValue = point.entries.first(where: { $0.settingID == result.settingID })?.value {
+                       let restoredValue = entriesByID[result.settingID]?.value {
                         rowStates[result.settingID]?.value = restoredValue
                         rowStates[result.settingID]?.verification = .verified
                         rowStates[result.settingID]?.errorMessage = nil
@@ -1151,7 +1202,7 @@ final class MacSettingsController: ObservableObject {
                         rowStates[result.settingID]?.errorMessage = result.message
                         rollbackFailureMessages[result.settingID] = result.message ?? MacSettingsStrings.text("Rollback is incomplete. Try again.")
                         if result.kind != .cancelled,
-                           let original = point.entries.first(where: { $0.settingID == result.settingID }) {
+                           let original = entriesByID[result.settingID] {
                             await retainRecovery(record: record, original: original.snapshot ?? .init(value: original.value), message: result.message ?? MacSettingsStrings.text("Restoration is incomplete."))
                         }
                     }
@@ -1207,7 +1258,7 @@ final class MacSettingsController: ObservableObject {
         case .attention:
             attentionRecords
         case let .category(category):
-            catalog.records.filter { $0.definition.category == category }
+            catalog.records(in: category)
         case .profiles, .importExport, .history:
             []
         }
@@ -1313,14 +1364,14 @@ final class MacSettingsController: ObservableObject {
             operationProgress?.phase = phase
             rowStates[id]?.operationPhase = phase
         case let .finished(result):
-            operationProgress?.results.append(result)
+            operationProgress?.append(result)
             operationProgress?.activeSettingID = nil
             operationProgress?.phase = nil
             rowStates[result.settingID]?.operationPhase = nil
             if operationState == .applying {
                 switch result.kind {
                 case .appliedAndVerified, .pendingLogout, .pendingRestart, .verificationUnavailable, .alreadyMatched:
-                    rowStates[result.settingID]?.value = activePlan?.items.first { $0.settingID == result.settingID }?.desiredValue
+                    rowStates[result.settingID]?.value = activePlan?.item(for: result.settingID)?.desiredValue
                     rowStates[result.settingID]?.verification = result.kind == .verificationUnavailable ? .unverified : .verified
                 case .failedAndRolledBack:
                     rowStates[result.settingID]?.value = result.previousValue
@@ -1337,12 +1388,15 @@ final class MacSettingsController: ObservableObject {
         onStateChange?()
     }
 
-    private func receiveRestorationProgress(_ event: SystemSettingsProgressEvent, point: SystemSettingRollbackPoint) {
+    private func receiveRestorationProgress(
+        _ event: SystemSettingsProgressEvent,
+        entriesByID: [SystemSettingID: SystemSettingRollbackSnapshotEntry]
+    ) {
         if case let .finished(result) = event, result.kind == .appliedAndVerified {
-            rowStates[result.settingID]?.value = point.entries.first { $0.settingID == result.settingID }?.value
+            rowStates[result.settingID]?.value = entriesByID[result.settingID]?.value
             rowStates[result.settingID]?.verification = .verified
         } else if case let .finished(result) = event, result.kind == .failedWithoutRollback,
-                  let entry = point.entries.first(where: { $0.settingID == result.settingID }) {
+                  let entry = entriesByID[result.settingID] {
             stageRecovery(for: result.settingID, original: entry.snapshot ?? .init(value: entry.value),
                           message: result.message ?? MacSettingsStrings.text("Restoration is incomplete."))
         }
@@ -1367,11 +1421,7 @@ final class MacSettingsController: ObservableObject {
     }
 
     private var retryableItems: [SystemSettingsProfilePlanItem] {
-        let retryKinds: Set<SystemSettingsProfileApplyResultKind> = [
-            .failedAndRolledBack, .failedWithoutRollback, .cancelled, .previewChanged,
-            .providerUnavailable, .permissionMissing, .hardwareUnavailable, .verificationUnavailable,
-        ]
-        let ids = Set((lastApplyReport?.results ?? []).filter { retryKinds.contains($0.kind) }.map(\.settingID))
+        let ids = Set((lastApplyReport?.results ?? []).filter { Self.retryableResultKinds.contains($0.kind) }.map(\.settingID))
         return (activePlan?.items ?? []).filter { $0.isSelected && ids.contains($0.settingID) }
     }
 
@@ -1390,12 +1440,22 @@ final class MacSettingsController: ObservableObject {
     private func mergedRetryReport(_ attempt: SystemSettingsProfileApplyReport) -> SystemSettingsProfileApplyReport {
         guard let base = retryBaseReport else { return attempt }
         var results = base.results
+        var resultIndexByID: [SystemSettingID: Int] = [:]
+        resultIndexByID.reserveCapacity(results.count)
+        for (index, result) in results.enumerated() where resultIndexByID[result.settingID] == nil {
+            resultIndexByID[result.settingID] = index
+        }
         for result in attempt.results {
-            if let index = results.firstIndex(where: { $0.settingID == result.settingID }) { results[index] = result }
-            else { results.append(result) }
+            if let index = resultIndexByID[result.settingID] {
+                results[index] = result
+            } else {
+                resultIndexByID[result.settingID] = results.count
+                results.append(result)
+            }
         }
         var entries = base.rollbackPoint.entries
-        for entry in attempt.rollbackPoint.entries where !entries.contains(where: { $0.settingID == entry.settingID }) {
+        var existingEntryIDs = Set(entries.map(\.settingID))
+        for entry in attempt.rollbackPoint.entries where existingEntryIDs.insert(entry.settingID).inserted {
             entries.append(entry)
         }
         return .init(id: attempt.id, planID: attempt.planID, completedAt: attempt.completedAt, results: results,
@@ -1406,7 +1466,7 @@ final class MacSettingsController: ObservableObject {
     @discardableResult
     private func persistRecoveries() -> Bool {
         let entries = pendingRecoveries.values.sorted { $0.id.rawValue < $1.id.rawValue }
-        guard let data = try? JSONEncoder().encode(entries) else {
+        guard let data = try? Self.recoveryEncoder.encode(entries) else {
             recoveryPersistenceError = MacSettingsStrings.text("Recovery records have not been saved. Do not quit the app.")
             return false
         }
@@ -1447,14 +1507,20 @@ final class MacSettingsController: ObservableObject {
     func retryRecovery(_ id: SystemSettingID) {
         guard let recovery = pendingRecoveries[id], let record = catalog[id],
               beginProfileOperation(settingIDs: [id], state: .restoring, total: 1) else { return }
+        let recoveryEntry = SystemSettingRollbackSnapshotEntry(
+            settingID: id,
+            value: recovery.original.value,
+            snapshot: recovery.original
+        )
         let point = SystemSettingRollbackPoint(id: UUID(), createdAt: Date(), profileID: UUID(), entries: [
-            .init(settingID: id, value: recovery.original.value, snapshot: recovery.original),
+            recoveryEntry,
         ])
+        let entriesByID: [SystemSettingID: SystemSettingRollbackSnapshotEntry] = [id: recoveryEntry]
         profileOperationTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { finishProfileOperation(settingIDs: [id]) }
             let results = await applyCoordinator.rollback(point) { event in
-                receiveRestorationProgress(event, point: point)
+                receiveRestorationProgress(event, entriesByID: entriesByID)
             }
             guard let result = results.first else { return }
             if result.kind == .appliedAndVerified {
@@ -1495,6 +1561,33 @@ final class MacSettingsController: ObservableObject {
         }
         onStateChange?()
         scheduleExternalRefresh()
+    }
+
+    private func rebuildFavoriteIndex() {
+        var indices: [SystemSettingID: Int] = [:]
+        indices.reserveCapacity(favoriteIDs.count)
+        for (index, id) in favoriteIDs.enumerated() where indices[id] == nil {
+            indices[id] = index
+        }
+        favoriteIndexByID = indices
+    }
+
+    private func rebuildProfileIndex() {
+        profilesByID = Dictionary(
+            profiles.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    private func rebuildRollbackResultsIndex() {
+        guard let lastRollbackResults else {
+            lastRollbackResultsByID = [:]
+            return
+        }
+        lastRollbackResultsByID = Dictionary(
+            lastRollbackResults.map { ($0.settingID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
     }
 
     private func canRead(_ availability: SystemSettingAvailability) -> Bool {

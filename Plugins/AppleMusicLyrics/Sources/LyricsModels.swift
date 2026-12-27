@@ -54,6 +54,7 @@ struct LyricLine: Equatable, Sendable, Identifiable {
     let words: [LyricWord]
     /// Optional localized meaning aligned to this line.
     let translation: String?
+    let hasMonotonicNonOverlappingWords: Bool
 
     var id: String { "\(time)-\(text.hashValue)" }
 
@@ -69,10 +70,45 @@ struct LyricLine: Equatable, Sendable, Identifiable {
         self.text = text
         self.words = words
         self.translation = translation
+        self.hasMonotonicNonOverlappingWords = Self.areWordsMonotonicNonOverlapping(words)
     }
 
     var endTime: TimeInterval {
         words.last?.end ?? end ?? time
+    }
+
+    func firstUnsungWordIndex(at position: TimeInterval) -> Int {
+        guard !words.isEmpty else { return 0 }
+        guard hasMonotonicNonOverlappingWords, !position.isNaN else {
+            return words.firstIndex { position < $0.end } ?? words.count
+        }
+        if position < words[0].end { return 0 }
+        if position >= words[words.count - 1].end { return words.count }
+
+        var lo = 0
+        var hi = words.count
+        while lo < hi {
+            let mid = lo + ((hi - lo) >> 1)
+            if position < words[mid].end {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        return lo
+    }
+
+    private static func areWordsMonotonicNonOverlapping(_ words: [LyricWord]) -> Bool {
+        var previousEnd = -Double.infinity
+        for word in words {
+            guard !word.start.isNaN, !word.end.isNaN,
+                  word.start <= word.end,
+                  previousEnd <= word.start else {
+                return false
+            }
+            previousEnd = word.end
+        }
+        return true
     }
 }
 
@@ -109,24 +145,86 @@ struct LyricsDocument: Equatable, Sendable {
     )
 
     func lineIndex(at position: TimeInterval) -> Int? {
-        guard !lines.isEmpty else { return nil }
+        lineIndex(at: position, hint: nil)
+    }
+
+    func lineIndex(at position: TimeInterval, hint: Int?) -> Int? {
+        guard !lines.isEmpty, !position.isNaN else { return nil }
+
+        if let hint, hint >= 0, hint < lines.count, lines[hint].time <= position {
+            if hint + 1 == lines.count || position < lines[hint + 1].time {
+                return hint
+            }
+            let next = hint + 1
+            if next + 1 == lines.count || position < lines[next + 1].time {
+                return next
+            }
+        }
+
+        if position < lines[0].time { return nil }
+        if position >= lines[lines.count - 1].time { return lines.count - 1 }
+
         var lo = 0
         var hi = lines.count - 1
-        var answer: Int?
-        while lo <= hi {
-            let mid = (lo + hi) / 2
+        while lo < hi {
+            let mid = lo + ((hi - lo + 1) >> 1)
             if lines[mid].time <= position {
-                answer = mid
-                lo = mid + 1
+                lo = mid
             } else {
                 hi = mid - 1
             }
         }
-        return answer
+        return lo
     }
 
     func line(at position: TimeInterval) -> LyricLine? {
         guard let index = lineIndex(at: position) else { return nil }
         return lines[index]
+    }
+
+    static func nearestLineIndex(in lines: [LyricLine], to target: TimeInterval) -> Int? {
+        guard !lines.isEmpty else { return nil }
+        guard !target.isNaN else { return 0 }
+
+        var lo = 0
+        var hi = lines.count
+        while lo < hi {
+            let mid = lo + ((hi - lo) >> 1)
+            if lines[mid].time < target {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+
+        if lo == 0 {
+            return 0
+        }
+
+        let leftTime = lines[lo - 1].time
+        let leftIndex: Int
+        if lo == 1 || lines[lo - 2].time < leftTime {
+            leftIndex = lo - 1
+        } else {
+            var firstLo = 0
+            var firstHi = lo - 1
+            while firstLo < firstHi {
+                let mid = firstLo + ((firstHi - firstLo) >> 1)
+                if lines[mid].time < leftTime {
+                    firstLo = mid + 1
+                } else {
+                    firstHi = mid
+                }
+            }
+            leftIndex = firstLo
+        }
+
+        if lo == lines.count {
+            return leftIndex
+        }
+
+        let leftDistance = abs(lines[leftIndex].time - target)
+        let rightDistance = abs(lines[lo].time - target)
+        return leftDistance <= rightDistance ? leftIndex : lo
     }
 }

@@ -9,8 +9,12 @@ extension TrackpadGesture {
             || tipTapConfiguration != nil
     }
 
+    private static let settingsOrderByGesture: [TrackpadGesture: Int] = Dictionary(
+        uniqueKeysWithValues: configurableCases.enumerated().map { ($1, $0) }
+    )
+
     var settingsOrder: Int {
-        Self.configurableCases.firstIndex(of: self) ?? Self.configurableCases.count
+        Self.settingsOrderByGesture[self] ?? Self.configurableCases.count
     }
 
     /// The contact count that can also satisfy the standalone Middle Click plugin's
@@ -183,7 +187,11 @@ final class TrackpadGestureStore: ObservableObject {
         static let portableRestoreTransaction = "portable-restore-transaction.v1"
     }
 
-    @Published private(set) var mappings: [TrackpadGestureMapping]
+    @Published private(set) var mappings: [TrackpadGestureMapping] {
+        didSet {
+            rebuildMappingIndexes()
+        }
+    }
     @Published private(set) var isTesting = false
     @Published private(set) var lastTestGesture: TrackpadGesture?
     @Published private(set) var testRecognitionSequence: UInt64 = 0
@@ -192,11 +200,14 @@ final class TrackpadGestureStore: ObservableObject {
     @Published private(set) var mappingSort: TrackpadGestureMappingSort
     @Published private(set) var mappingStatusFilter: TrackpadGestureMappingStatusFilter
     @Published private(set) var mappingActionFilter: TrackpadGestureMappingActionFilter
+    private(set) var enabledGestures: Set<TrackpadGesture> = []
     private(set) var didPersistPortablePreferencesDuringInitialization = false
 
     var onViewPreferencesPersisted: (() -> Void)?
     private let storage: any PluginStorage
     private let encoder = JSONEncoder()
+    private var mappingsByGesture: [TrackpadGesture: TrackpadGestureMapping] = [:]
+    private var mappingIndicesByID: [UUID: Int] = [:]
 
     init(
         storage: any PluginStorage,
@@ -232,6 +243,7 @@ final class TrackpadGestureStore: ObservableObject {
         self.mappingActionFilter = storage.string(forKey: Key.mappingActionFilter)
             .flatMap(TrackpadGestureMappingActionFilter.init(rawValue:))
             ?? .all
+        rebuildMappingIndexes()
         migrateLegacyMiddleClickIfNeeded(legacyMiddleClick)
         didPersistPortablePreferencesDuringInitialization =
             storage.data(forKey: Key.mappings) != initialMappingsData
@@ -241,10 +253,6 @@ final class TrackpadGestureStore: ObservableObject {
                 != initialTypingGracePeriod
     }
 
-    var enabledGestures: Set<TrackpadGesture> {
-        Set(mappings.lazy.filter(\.isEnabled).map(\.gesture))
-    }
-
     var enabledOverlappingTapFingerCounts: [Int] {
         enabledOverlappingTapFingerCounts { _ in true }
     }
@@ -252,23 +260,31 @@ final class TrackpadGestureStore: ObservableObject {
     func enabledOverlappingTapFingerCounts(
         where gestureIsActive: (TrackpadGesture) -> Bool
     ) -> [Int] {
-        let enabled = Set(mappings
-            .filter { $0.isEnabled && gestureIsActive($0.gesture) }
-            .map(\.gesture))
-        let singleTapFingerCounts = Set(enabled.compactMap(\.fingerTapCount))
-        let doubleTapFingerCounts = Set(enabled.compactMap(\.doubleFingerTapCount))
+        var singleTapFingerCounts = Set<Int>()
+        var doubleTapFingerCounts = Set<Int>()
+        for gesture in enabledGestures where gestureIsActive(gesture) {
+            if let count = gesture.fingerTapCount {
+                singleTapFingerCounts.insert(count)
+            }
+            if let count = gesture.doubleFingerTapCount {
+                doubleTapFingerCounts.insert(count)
+            }
+        }
         return singleTapFingerCounts.intersection(doubleTapFingerCounts).sorted()
     }
 
     func mapping(for gesture: TrackpadGesture) -> TrackpadGestureMapping? {
-        mappings.first { $0.gesture == gesture }
+        mappingsByGesture[gesture]
     }
 
     func conflictingMapping(
         for gesture: TrackpadGesture,
         excludingID: UUID? = nil
     ) -> TrackpadGestureMapping? {
-        mappings.first { $0.id != excludingID && $0.gesture == gesture }
+        guard let existing = mappingsByGesture[gesture], existing.id != excludingID else {
+            return nil
+        }
+        return existing
     }
 
     func availableGestures(excludingID: UUID? = nil) -> [TrackpadGesture] {
@@ -301,7 +317,7 @@ final class TrackpadGestureStore: ObservableObject {
         }
 
         var candidate = mappings
-        if let index = candidate.firstIndex(where: { $0.id == mapping.id }) {
+        if let index = mappingIndicesByID[mapping.id] {
             candidate[index] = mapping
         } else {
             candidate.append(mapping)
@@ -313,7 +329,7 @@ final class TrackpadGestureStore: ObservableObject {
 
     @discardableResult
     func setEnabled(_ isEnabled: Bool, id: UUID) -> Bool {
-        guard let index = mappings.firstIndex(where: { $0.id == id }),
+        guard let index = mappingIndicesByID[id],
               mappings[index].isEnabled != isEnabled
         else {
             return false
@@ -327,9 +343,10 @@ final class TrackpadGestureStore: ObservableObject {
 
     @discardableResult
     func delete(id: UUID) -> Bool {
-        let candidate = mappings.filter { $0.id != id }
-        guard candidate.count != mappings.count,
-              persist(candidate) else { return false }
+        guard let index = mappingIndicesByID[id] else { return false }
+        var candidate = mappings
+        candidate.remove(at: index)
+        guard persist(candidate) else { return false }
         mappings = candidate
         return true
     }
@@ -689,7 +706,7 @@ final class TrackpadGestureStore: ObservableObject {
 
         if let previousRecord,
            let mappingID = previousRecord.mappingID,
-           let index = mappings.firstIndex(where: { $0.id == mappingID }),
+           let index = mappingIndicesByID[mappingID],
            mappings[index] == TrackpadGestureMapping(
                id: mappingID,
                gesture: .fingerTap(count: previousRecord.preferences.fingerCount),
@@ -729,6 +746,25 @@ final class TrackpadGestureStore: ObservableObject {
         guard persist(candidate) else { return nil }
         mappings = candidate
         return mapping.id
+    }
+
+    private func rebuildMappingIndexes() {
+        var byGesture = Dictionary<TrackpadGesture, TrackpadGestureMapping>(
+            minimumCapacity: mappings.count
+        )
+        var indicesByID = Dictionary<UUID, Int>(minimumCapacity: mappings.count)
+        var enabled = Set<TrackpadGesture>()
+        enabled.reserveCapacity(mappings.count)
+        for (index, mapping) in mappings.enumerated() {
+            byGesture[mapping.gesture] = mapping
+            indicesByID[mapping.id] = index
+            if mapping.isEnabled {
+                enabled.insert(mapping.gesture)
+            }
+        }
+        mappingsByGesture = byGesture
+        mappingIndicesByID = indicesByID
+        enabledGestures = enabled
     }
 
     private func persist(_ candidate: [TrackpadGestureMapping]) -> Bool {

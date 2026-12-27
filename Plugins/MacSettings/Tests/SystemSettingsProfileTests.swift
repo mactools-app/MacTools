@@ -307,4 +307,68 @@ final class SystemSettingsProfileTests: XCTestCase {
         XCTAssertTrue(validation.errors.contains(.nonPortableSetting(deviceSpecific.id)))
         XCTAssertTrue(validation.errors.contains(.sensitiveSetting(sensitive.id)))
     }
+
+    func testPlanAndReportIndexedLookupsMatchFirstMatchingEntry() async throws {
+        let first = makeTestRecord(
+            id: "finder.first",
+            title: "First",
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(false))
+        )
+        let second = makeTestRecord(
+            id: "finder.second",
+            title: "Second",
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(true))
+        )
+        let catalog = makeTestCatalog([first, second])
+        let profile = SystemSettingsProfile(
+            name: "Indexed",
+            entries: [
+                .init(settingID: first.id, desiredValue: .boolean(true), category: .finder),
+                .init(settingID: second.id, desiredValue: .boolean(true), category: .finder),
+            ]
+        )
+
+        let encoded = try SystemSettingsProfileCodec.encode(profile, catalog: catalog)
+        let decoded = try SystemSettingsProfileCodec.decode(encoded, catalog: catalog)
+        XCTAssertEqual(decoded.0.entries, profile.entries)
+
+        let plan = SystemSettingsProfilePlanner.makePlan(
+            profile: decoded.0,
+            catalog: catalog,
+            currentValues: [first.id: .boolean(false), second.id: .boolean(true)],
+            availability: [first.id: .available, second.id: .available]
+        )
+        XCTAssertEqual(plan.item(for: first.id)?.status, .ready)
+        XCTAssertEqual(plan.item(for: second.id)?.status, .alreadyMatches)
+        XCTAssertNil(plan.item(for: "missing"))
+
+        let report = await SystemSettingsProfileApplyCoordinator(catalog: catalog).apply(plan: plan)
+        XCTAssertFalse(report.hasPartialSuccess)
+        XCTAssertEqual(report.result(for: first.id)?.kind, .appliedAndVerified)
+        XCTAssertEqual(report.result(for: second.id)?.kind, .alreadyMatched)
+        XCTAssertNil(report.result(for: "missing"))
+
+        let duplicatePlan = SystemSettingsProfileApplyPlan(
+            profileID: profile.id,
+            profileName: profile.name,
+            items: [
+                .init(settingID: first.id, title: "First", currentValue: nil, desiredValue: .boolean(true), status: .ready, isSelected: true),
+                .init(settingID: first.id, title: "Duplicate", currentValue: nil, desiredValue: .boolean(false), status: .alreadyMatches, isSelected: false),
+            ]
+        )
+        XCTAssertEqual(duplicatePlan.item(for: first.id)?.desiredValue, .boolean(true))
+
+        let duplicateReport = SystemSettingsProfileApplyReport(
+            id: UUID(),
+            planID: duplicatePlan.id,
+            completedAt: Date(),
+            results: [
+                .init(settingID: first.id, title: "First", kind: .appliedAndVerified, message: nil),
+                .init(settingID: first.id, title: "Duplicate", kind: .failedAndRolledBack, message: "Later"),
+            ],
+            rollbackPoint: report.rollbackPoint
+        )
+        XCTAssertEqual(duplicateReport.result(for: first.id)?.kind, .appliedAndVerified)
+        XCTAssertTrue(duplicateReport.hasPartialSuccess)
+    }
 }

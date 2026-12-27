@@ -140,6 +140,93 @@ final class LyricsDocumentTests: XCTestCase {
         XCTAssertEqual(document.line(at: 6)?.text, "Line 2")
         XCTAssertNil(document.line(at: -1))
     }
+
+    func testLineIndexHintAndDuplicateTimestampTies() {
+        let document = LyricsDocument(
+            lines: [
+                LyricLine(time: 2, text: "A"),
+                LyricLine(time: 5, text: "B1"),
+                LyricLine(time: 5, text: "B2"),
+                LyricLine(time: 9, text: "C"),
+            ],
+            source: "test",
+            isSynced: true,
+            wordTiming: .none
+        )
+
+        XCTAssertNil(LyricsDocument.empty.lineIndex(at: 0, hint: 0))
+        XCTAssertNil(document.lineIndex(at: .nan, hint: 1))
+
+        let probes: [TimeInterval] = [-1, 0, 1.99, 2, 4.99, 5, 5.01, 8.99, 9, 20]
+        let hints: [Int?] = [nil, -1, 0, 1, 2, 3, 99]
+        for probe in probes {
+            let expected = document.lines.indices.last { document.lines[$0].time <= probe }
+            for hint in hints {
+                XCTAssertEqual(
+                    document.lineIndex(at: probe, hint: hint),
+                    expected,
+                    "mismatch at position=\(probe), hint=\(String(describing: hint))"
+                )
+            }
+        }
+        XCTAssertEqual(document.lineIndex(at: 5.0), 2)
+    }
+
+    func testNearestLineIndexMatchesLinearTieBreaking() {
+        let lines = [
+            LyricLine(time: 5, text: "A"),
+            LyricLine(time: 10, text: "B1"),
+            LyricLine(time: 10, text: "B2"),
+            LyricLine(time: 12, text: "C"),
+            LyricLine(time: 12, text: "C2"),
+            LyricLine(time: 20, text: "D"),
+        ]
+
+        XCTAssertNil(LyricsDocument.nearestLineIndex(in: [], to: 5))
+        XCTAssertEqual(LyricsDocument.nearestLineIndex(in: lines, to: .nan), 0)
+
+        let probes: [TimeInterval] = [-5, 0, 5, 7.5, 9.9, 10, 11, 11.5, 12, 16, 20, 50]
+        for probe in probes {
+            let linear = lines.indices.min {
+                abs(lines[$0].time - probe) < abs(lines[$1].time - probe)
+            }
+            let fast = LyricsDocument.nearestLineIndex(in: lines, to: probe)
+            XCTAssertEqual(fast, linear, "nearest mismatch at target=\(probe)")
+        }
+        XCTAssertEqual(LyricsDocument.nearestLineIndex(in: lines, to: 11.0), 1)
+    }
+
+    func testSyllableWordLookupBoundariesAndFallback() {
+        let monotonic = LyricLine(
+            time: 0,
+            end: 3.0,
+            text: "Hel lo !",
+            words: [
+                LyricWord(text: "Hel ", start: 0.0, end: 0.8),
+                LyricWord(text: "lo ", start: 1.0, end: 1.0),
+                LyricWord(text: "!", start: 1.0, end: 2.0),
+            ]
+        )
+        XCTAssertTrue(monotonic.hasMonotonicNonOverlappingWords)
+
+        for probe in [-0.5, 0.0, 0.4, 0.8, 0.9, 1.0, 1.5, 2.0, 3.0] {
+            let expectedUnsung = monotonic.words.firstIndex { probe < $0.end } ?? monotonic.words.count
+            XCTAssertEqual(monotonic.firstUnsungWordIndex(at: probe), expectedUnsung)
+        }
+        XCTAssertEqual(monotonic.firstUnsungWordIndex(at: .nan), monotonic.words.count)
+
+        let overlapping = LyricLine(
+            time: 0,
+            end: 2.0,
+            text: "AB",
+            words: [
+                LyricWord(text: "A", start: 0.0, end: 1.5),
+                LyricWord(text: "B", start: 1.0, end: 2.0),
+            ]
+        )
+        XCTAssertFalse(overlapping.hasMonotonicNonOverlappingWords)
+        XCTAssertEqual(overlapping.firstUnsungWordIndex(at: 1.2), 0)
+    }
 }
 
 @MainActor
@@ -286,6 +373,73 @@ final class AppleMusicCacheLyricsProviderTests: XCTestCase {
         XCTAssertEqual(document.lines.first?.text, "万家同檐下共享")
         XCTAssertEqual(document.lines.last?.text, "亚太繁盛四季")
         XCTAssertEqual(document.lines.first?.time ?? 0, 1.0, accuracy: 0.01)
+    }
+
+    func testLocalizedTTMLAlignsOffsetTranslationsByNearestTimestamp() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let dataDirectory = root.appendingPathComponent("fsCachedData", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let primaryTTML = """
+        <tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en"><body><div>
+          <p begin="10.0" end="12.0">Line A</p>
+          <p begin="10.0" end="12.0">Line A Duplicate</p>
+          <p begin="12.0" end="14.0">Line B</p>
+          <p begin="20.0" end="22.0">Line C</p>
+        </div></body></tt>
+        """
+        let translationTTML = """
+        <tt xmlns="http://www.w3.org/ns/ttml" xml:lang="zh-Hans"><body><div>
+          <p begin="1.0" end="2.0">Intro 1</p>
+          <p begin="2.0" end="3.0">Intro 2</p>
+          <p begin="3.0" end="4.0">Intro 3</p>
+          <p begin="11.0" end="12.0">翻译 A</p>
+          <p begin="12.2" end="14.0">翻译 B</p>
+          <p begin="25.0" end="26.0">Too Far</p>
+        </div></body></tt>
+        """
+        let response: [String: Any] = [
+            "data": [[
+                "attributes": [
+                    "name": "Offset Song",
+                    "artistName": "Offset Artist",
+                    "albumName": "Offset Album",
+                    "durationInMillis": 180_000
+                ],
+                "relationships": [
+                    "syllable-lyrics": [
+                        "data": [[
+                            "attributes": [
+                                "ttmlLocalizations": [
+                                    "en": primaryTTML,
+                                    "zh-Hans": translationTTML
+                                ]
+                            ]
+                        ]]
+                    ]
+                ]
+            ]]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: response)
+        try data.write(to: dataDirectory.appendingPathComponent(UUID().uuidString))
+
+        let provider = AppleMusicCacheLyricsProvider(cacheDirectory: root)
+        let track = TrackInfo(
+            title: "Offset Song",
+            artist: "Offset Artist",
+            album: "Offset Album",
+            duration: 180,
+            position: 10.5,
+            state: .playing
+        )
+        let document = provider.lyrics(for: track)
+        XCTAssertEqual(document.lines.count, 4)
+        XCTAssertEqual(document.lines[0].translation, "翻译 A")
+        XCTAssertNil(document.lines[1].translation)
+        XCTAssertEqual(document.lines[2].translation, "翻译 B")
+        XCTAssertNil(document.lines[3].translation)
     }
 }
 
@@ -439,6 +593,70 @@ final class KaraokeRendererTests: XCTestCase {
             color = value as? NSColor
         }
         XCTAssertEqual(color, sungColor)
+    }
+
+    func testMultiWordBoundaryEmojiAndOverlappingColoring() {
+        let line = makeLine(words: [
+            LyricWord(text: "Hello ", start: 0.0, end: 1.0),
+            LyricWord(text: "👨‍👩‍👧‍👦!", start: 1.0, end: 3.0),
+            LyricWord(text: " 世界", start: 3.5, end: 5.0),
+        ])
+
+        let midEmoji = KaraokeRenderer.attributed(
+            line: line,
+            position: 1.5,
+            font: .systemFont(ofSize: 24),
+            sungColor: sungColor,
+            upcomingColor: upcomingColor
+        )
+        XCTAssertEqual(midEmoji.string, "Hello 👨‍👩‍👧‍👦! 世界")
+        let sungPrefixLength = ("Hello 👨‍👩‍👧‍👦" as NSString).length
+        let fullLength = (midEmoji.string as NSString).length
+        var colors: [(NSRange, NSColor?)] = []
+        midEmoji.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: fullLength)) { value, range, _ in
+            colors.append((range, value as? NSColor))
+        }
+        XCTAssertEqual(colors.count, 2)
+        XCTAssertEqual(colors[0].0, NSRange(location: 0, length: sungPrefixLength))
+        XCTAssertEqual(colors[0].1, sungColor)
+        XCTAssertEqual(colors[1].0, NSRange(location: sungPrefixLength, length: fullLength - sungPrefixLength))
+        XCTAssertEqual(colors[1].1, upcomingColor)
+
+        let inGap = KaraokeRenderer.attributed(
+            line: line,
+            position: 3.2,
+            font: .systemFont(ofSize: 24),
+            sungColor: sungColor,
+            upcomingColor: upcomingColor
+        )
+        let gapSplit = ("Hello 👨‍👩‍👧‍👦!" as NSString).length
+        var gapColors: [(NSRange, NSColor?)] = []
+        inGap.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: fullLength)) { value, range, _ in
+            gapColors.append((range, value as? NSColor))
+        }
+        XCTAssertEqual(gapColors.count, 2)
+        XCTAssertEqual(gapColors[0].0, NSRange(location: 0, length: gapSplit))
+        XCTAssertEqual(gapColors[0].1, sungColor)
+        XCTAssertEqual(gapColors[1].0, NSRange(location: gapSplit, length: fullLength - gapSplit))
+        XCTAssertEqual(gapColors[1].1, upcomingColor)
+
+        let overlapping = makeLine(words: [
+            LyricWord(text: "A", start: 0.0, end: 2.0),
+            LyricWord(text: "B", start: 0.5, end: 1.0),
+        ])
+        let overlapResult = KaraokeRenderer.attributed(
+            line: overlapping,
+            position: 1.2,
+            font: .systemFont(ofSize: 24),
+            sungColor: sungColor,
+            upcomingColor: upcomingColor
+        )
+        XCTAssertEqual(overlapResult.string, "AB")
+        var overlapAllSung = true
+        overlapResult.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: 2)) { value, _, _ in
+            if (value as? NSColor) != sungColor { overlapAllSung = false }
+        }
+        XCTAssertTrue(overlapAllSung)
     }
 }
 
@@ -808,5 +1026,81 @@ final class AppleMusicLyricsPollingTests: XCTestCase {
         {"formatVersion":1,"values":{"apple-music-lyrics.font-size":{"number":999}}}
         """.data(using: .utf8)!
         XCTAssertFalse(plugin.restorePortablePreferencesReportingResult(from: invalid))
+    }
+
+    func testSeekingBeforeFirstLyricClearsCurrentLine() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let dataDirectory = root.appendingPathComponent("fsCachedData", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let ttml = """
+        <tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en"><body><div>
+          <p begin="10.0s" end="14.0s">First line</p>
+          <p begin="14.0s" end="18.0s">Second line</p>
+        </div></body></tt>
+        """
+        let response: [String: Any] = [
+            "data": [[
+                "attributes": [
+                    "name": "Song",
+                    "artistName": "Artist",
+                    "albumName": "Album",
+                    "durationInMillis": 180_000
+                ],
+                "relationships": [
+                    "syllable-lyrics": [
+                        "data": [[
+                            "attributes": ["ttmlLocalizations": ttml]
+                        ]]
+                    ]
+                ]
+            ]]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: response)
+        try data.write(to: dataDirectory.appendingPathComponent(UUID().uuidString))
+
+        AppleMusicLyricsController.pollInterval = 3600
+        defer { AppleMusicLyricsController.pollInterval = 0.5 }
+
+        let storage = makeStorage()
+        let service = MockNowPlayingService()
+        service.result = .success(TrackInfo(
+            title: "Song",
+            artist: "Artist",
+            album: "Album",
+            duration: 180,
+            position: 11.0,
+            state: .playing
+        ))
+        let controller = AppleMusicLyricsController(
+            storage: storage,
+            localization: PluginLocalization(bundle: .main),
+            nowPlayingService: service,
+            lyricsProvider: AppleMusicCacheLyricsProvider(cacheDirectory: root)
+        )
+        controller.activate()
+        controller.setEnabled(true)
+        defer { controller.deactivate() }
+
+        for _ in 0..<40 where controller.snapshot.currentLine.isEmpty {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(controller.snapshot.currentLine, "First line")
+
+        service.result = .success(TrackInfo(
+            title: "Song",
+            artist: "Artist",
+            album: "Album",
+            duration: 180,
+            position: 2.0,
+            state: .playing
+        ))
+        controller.refresh()
+        for _ in 0..<40 where !controller.snapshot.currentLine.isEmpty {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(controller.snapshot.currentLine, "")
     }
 }

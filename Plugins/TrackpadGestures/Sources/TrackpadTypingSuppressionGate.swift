@@ -45,10 +45,9 @@ final class TrackpadTypingSuppressionGate: @unchecked Sendable {
 
     func shouldSuppress(at time: TimeInterval) -> Bool {
         lock.withLock {
-            activeKeyCodes = activeKeyCodes.filter { _, lastKeyDownTime in
-                time - lastKeyDownTime < Self.maximumHeldKeyInterval
-            }
-            return isEnabled && (!activeKeyCodes.isEmpty || time < suppressedUntil)
+            guard isEnabled else { return false }
+            activeKeyCodes.pruneValues { time - $0 >= Self.maximumHeldKeyInterval }
+            return !activeKeyCodes.isEmpty || time < suppressedUntil
         }
     }
 

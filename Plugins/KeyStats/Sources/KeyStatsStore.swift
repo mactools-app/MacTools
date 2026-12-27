@@ -36,6 +36,14 @@ final class KeyStatsStore: ObservableObject {
     private let decoder = JSONDecoder()
     private var persistenceTask: Task<Void, Never>?
     private var hasPendingChanges = false
+    private var cachedDayStart: Date?
+    private var cachedNextDayStart: Date?
+    private var cachedDayCalendarID: Calendar.Identifier?
+    private var cachedDayTimeZoneID: String?
+    private var cachedDayGMTOffset: Int = 0
+    private var cachedDayKey = ""
+    private var cachedIndexDayKey: String?
+    private var keyCodeIndexByCode: [Int: Int] = [:]
 
     init(
         storage: PluginStorage,
@@ -96,27 +104,56 @@ final class KeyStatsStore: ObservableObject {
     }
 
     func recordKeyPress(keyCode: Int, name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        let trimmed = Self.fastTrim(name)
+        guard !trimmed.isEmpty, loadError == nil else {
             return
         }
 
-        mutateToday { day in
-            if let index = day.keyPresses.firstIndex(where: { $0.keyCode == keyCode }) {
-                day.keyPresses[index].count += 1
-                day.keyPresses[index].name = trimmed
-            } else if let index = day.keyPresses.firstIndex(where: {
-                $0.keyCode == nil && $0.name == trimmed
-            }) {
-                // Upgrade a legacy name-only record to a stable key code.
-                day.keyPresses[index].keyCode = keyCode
-                day.keyPresses[index].count += 1
-            } else {
-                day.keyPresses.append(
-                    KeyStatsKeyPress(keyCode: keyCode, name: trimmed, count: 1)
-                )
+        let key = dateKey(for: dateProvider())
+        var day = days[key] ?? KeyStatsDailyStats(date: key)
+        if cachedIndexDayKey != key || keyCodeIndexByCode.count > day.keyPresses.count {
+            keyCodeIndexByCode.removeAll(keepingCapacity: true)
+            for (index, press) in day.keyPresses.enumerated() {
+                if let code = press.keyCode, keyCodeIndexByCode[code] == nil {
+                    keyCodeIndexByCode[code] = index
+                }
             }
+            cachedIndexDayKey = key
         }
+        if let index = keyCodeIndexByCode[keyCode],
+           index < day.keyPresses.count,
+           day.keyPresses[index].keyCode == keyCode {
+            day.keyPresses[index].count += 1
+            day.keyPresses[index].name = trimmed
+        } else if let index = day.keyPresses.firstIndex(where: { $0.keyCode == keyCode }) {
+            keyCodeIndexByCode[keyCode] = index
+            day.keyPresses[index].count += 1
+            day.keyPresses[index].name = trimmed
+        } else if let index = day.keyPresses.firstIndex(where: {
+            $0.keyCode == nil && $0.name == trimmed
+        }) {
+            day.keyPresses[index].keyCode = keyCode
+            day.keyPresses[index].count += 1
+            keyCodeIndexByCode[keyCode] = index
+        } else {
+            keyCodeIndexByCode[keyCode] = day.keyPresses.count
+            day.keyPresses.append(
+                KeyStatsKeyPress(keyCode: keyCode, name: trimmed, count: 1)
+            )
+        }
+        days[key] = day
+        hasPendingChanges = true
+        schedulePersistence()
+    }
+
+    private static func fastTrim(_ name: String) -> String {
+        let utf8 = name.utf8
+        guard let first = utf8.first, let last = utf8.last,
+              first >= 0x21, first <= 0x7E,
+              last >= 0x21, last <= 0x7E else {
+            return name.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return name
     }
 
     func recordTrackpadUse() {
@@ -173,6 +210,7 @@ final class KeyStatsStore: ObservableObject {
         persistenceTask?.cancel()
         persistenceTask = nil
         days = prepared.candidateDays
+        invalidateKeyCodeIndex()
         hasPendingChanges = false
         loadError = nil
         return .committed
@@ -203,12 +241,71 @@ final class KeyStatsStore: ObservableObject {
         schedulePersistence()
     }
 
+    private func invalidateKeyCodeIndex() {
+        cachedIndexDayKey = nil
+        keyCodeIndexByCode.removeAll(keepingCapacity: true)
+    }
+
     private func dateKey(for date: Date) -> String {
+        let calendarID = calendar.identifier
+        let timeZoneID = calendar.timeZone.identifier
+        let gmtOffset = calendar.timeZone.secondsFromGMT(for: date)
+        if calendarID != .islamic,
+           let cachedDayStart,
+           let cachedNextDayStart,
+           cachedDayCalendarID == calendarID,
+           cachedDayTimeZoneID == timeZoneID,
+           cachedDayGMTOffset == gmtOffset,
+           date >= cachedDayStart,
+           date < cachedNextDayStart {
+            return cachedDayKey
+        }
         let components = calendar.dateComponents([.year, .month, .day], from: date)
         let year = components.year ?? 0
         let month = components.month ?? 0
         let day = components.day ?? 0
-        return String(format: "%04d-%02d-%02d", year, month, day)
+        let formatted: String
+        if (0...9999).contains(year), (0...99).contains(month), (0...99).contains(day) {
+            var buffer: [UInt8] = Array(repeating: 0x30, count: 10)
+            buffer[0] = UInt8(0x30 + (year / 1000) % 10)
+            buffer[1] = UInt8(0x30 + (year / 100) % 10)
+            buffer[2] = UInt8(0x30 + (year / 10) % 10)
+            buffer[3] = UInt8(0x30 + year % 10)
+            buffer[4] = 0x2D
+            buffer[5] = UInt8(0x30 + (month / 10) % 10)
+            buffer[6] = UInt8(0x30 + month % 10)
+            buffer[7] = 0x2D
+            buffer[8] = UInt8(0x30 + (day / 10) % 10)
+            buffer[9] = UInt8(0x30 + day % 10)
+            formatted = String(decoding: buffer, as: UTF8.self)
+        } else {
+            formatted = String(format: "%04d-%02d-%02d", year, month, day)
+        }
+        let startOfDay = calendar.startOfDay(for: date)
+        if calendarID != .islamic,
+           calendar.timeZone.secondsFromGMT(for: startOfDay) == gmtOffset,
+           let nextDate = calendar.date(byAdding: .day, value: 1, to: startOfDay) {
+            let nextStart = calendar.startOfDay(for: nextDate)
+            if date >= startOfDay, date < nextStart {
+                cachedDayStart = startOfDay
+                cachedNextDayStart = nextStart
+                cachedDayCalendarID = calendarID
+                cachedDayTimeZoneID = timeZoneID
+                cachedDayGMTOffset = gmtOffset
+                cachedDayKey = formatted
+            } else {
+                cachedDayStart = nil
+                cachedNextDayStart = nil
+                cachedDayCalendarID = nil
+                cachedDayTimeZoneID = nil
+            }
+        } else {
+            cachedDayStart = nil
+            cachedNextDayStart = nil
+            cachedDayCalendarID = nil
+            cachedDayTimeZoneID = nil
+        }
+        return formatted
     }
 
     private func schedulePersistence() {
@@ -261,6 +358,7 @@ final class KeyStatsStore: ObservableObject {
     private func reloadFromStorage() {
         let loaded = Self.loadDays(storage: storage, decoder: decoder)
         days = loaded.days
+        invalidateKeyCodeIndex()
         loadError = loaded.error
         hasPendingChanges = false
         persistenceTask?.cancel()
@@ -324,6 +422,7 @@ final class KeyStatsStore: ObservableObject {
         }
 
         days = candidate
+        invalidateKeyCodeIndex()
         hasPendingChanges = true
         return true
     }

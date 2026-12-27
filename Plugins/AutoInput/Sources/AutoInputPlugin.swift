@@ -476,7 +476,7 @@ final class AutoInputPlugin: MacToolsPlugin, PluginApplicationActivityStateHandl
             return .available
         }
         guard let sourceID = sourceID(for: reference),
-              controller.sources.contains(where: { $0.id == sourceID }) else {
+              controller.containsSource(id: sourceID) else {
             return .unavailable(localization.string(
                 "action.selectSource.unavailable",
                 defaultValue: "输入法已停用或不可用。"

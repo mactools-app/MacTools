@@ -217,4 +217,104 @@ final class KeyStatsStoreTests: XCTestCase {
 
         XCTAssertTrue(store.days.isEmpty)
     }
+
+    func testDayKeyCacheHandlesRollbackAndLegacyUpgradeKeepsIndexConsistent() throws {
+        struct LegacyDay: Encodable {
+            let date: String
+            let keyPressCounts: [String: Int]
+            let trackpadUses: Int
+        }
+        let storage = KeyStatsMemoryStorage()
+        let legacy = [
+            "2026-10-19": LegacyDay(date: "2026-10-19", keyPressCounts: ["Ф": 2], trackpadUses: 0)
+        ]
+        storage.set(try JSONEncoder().encode(legacy), forKey: "key-stats.days.v1")
+
+        var now = date(2026, 10, 19, hour: 12)
+        let store = KeyStatsStore(storage: storage, calendar: calendar, dateProvider: { now })
+        store.recordKeyPress(keyCode: 0, name: "Ф")
+        store.recordKeyPress(keyCode: 0, name: "A")
+        XCTAssertEqual(store.today.count(forKeyCode: 0), 4)
+        XCTAssertEqual(store.today.usedKeyCount, 1)
+
+        now = date(2026, 10, 18, hour: 23)
+        store.recordKeyPress(keyCode: 1, name: "S")
+        XCTAssertEqual(store.today.date, "2026-10-18")
+        XCTAssertEqual(store.stats(for: "2026-10-18").count(forKeyCode: 1), 1)
+        XCTAssertEqual(store.stats(for: "2026-10-19").count(forKeyCode: 0), 4)
+
+        XCTAssertEqual(store.resetToday(), .committed)
+        store.recordKeyPress(keyCode: 1, name: "S")
+        XCTAssertEqual(store.today.count(forKeyCode: 1), 1)
+    }
+
+    func testFormattingCachesByLocale() {
+        let sample = date(2026, 10, 19)
+        let en = KeyStatsFormatting.monthDay(sample, locale: Locale(identifier: "en_US"))
+        let zh = KeyStatsFormatting.monthDay(sample, locale: Locale(identifier: "zh_Hans"))
+        XCTAssertNotEqual(en, zh)
+        XCTAssertEqual(KeyStatsFormatting.monthDay(sample, locale: Locale(identifier: "en_US")), en)
+        XCTAssertEqual(KeyStatsFormatting.compactMonthDay(sample, locale: Locale(identifier: "en_US")),
+                       KeyStatsFormatting.compactMonthDay(sample, locale: Locale(identifier: "en_US")))
+    }
+
+    func testMidnightSpringForwardDSTUsesNextCalendarMidnight() throws {
+        var havana = Calendar(identifier: .gregorian)
+        havana.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Havana"))
+        let springDay = try XCTUnwrap(havana.date(from: DateComponents(year: 2024, month: 3, day: 10, hour: 12)))
+        let nextMidnightPlusMin = try XCTUnwrap(havana.date(from: DateComponents(year: 2024, month: 3, day: 11, hour: 0, minute: 30)))
+
+        var now = springDay
+        let store = KeyStatsStore(storage: KeyStatsMemoryStorage(), calendar: havana, dateProvider: { now })
+        store.recordKeyPress(keyCode: 0, name: "A")
+        XCTAssertEqual(store.today.date, "2024-03-10")
+
+        now = nextMidnightPlusMin
+        XCTAssertEqual(store.today.date, "2024-03-11")
+    }
+
+    func testDuplicateKeyCodeUpdatesFirstEntry() throws {
+        let storage = KeyStatsMemoryStorage()
+        let initial = [
+            "2026-10-19": KeyStatsDailyStats(
+                date: "2026-10-19",
+                keyPresses: [
+                    KeyStatsKeyPress(keyCode: 0, name: "a", count: 5),
+                    KeyStatsKeyPress(keyCode: 0, name: "b", count: 3),
+                ]
+            )
+        ]
+        storage.set(try JSONEncoder().encode(initial), forKey: "key-stats.days.v1")
+        let store = KeyStatsStore(storage: storage, calendar: calendar, dateProvider: { self.date(2026, 10, 19) })
+        store.recordKeyPress(keyCode: 0, name: "A")
+        XCTAssertEqual(store.today.count(forKeyCode: 0), 6)
+        XCTAssertEqual(store.today.keyPresses[1].count, 3)
+    }
+
+    func testIslamicCalendarAndCrossDayFallBackDSTMatchCalendarComponents() throws {
+        var islamic = Calendar(identifier: .islamic)
+        islamic.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let iso = ISO8601DateFormatter()
+        var now = try XCTUnwrap(iso.date(from: "2026-01-18T15:00:00Z"))
+        let islamicStore = KeyStatsStore(storage: KeyStatsMemoryStorage(), calendar: islamic, dateProvider: { now })
+        let expectedBefore = islamic.dateComponents([.year, .month, .day], from: now)
+        XCTAssertEqual(
+            islamicStore.today.date,
+            String(format: "%04d-%02d-%02d", expectedBefore.year!, expectedBefore.month!, expectedBefore.day!)
+        )
+        now = try XCTUnwrap(iso.date(from: "2026-01-18T21:00:00Z"))
+        let expectedAfter = islamic.dateComponents([.year, .month, .day], from: now)
+        XCTAssertEqual(
+            islamicStore.today.date,
+            String(format: "%04d-%02d-%02d", expectedAfter.year!, expectedAfter.month!, expectedAfter.day!)
+        )
+
+        var gooseBay = Calendar(identifier: .gregorian)
+        gooseBay.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Goose_Bay"))
+        var dstNow = try XCTUnwrap(iso.date(from: "1988-10-30T02:00:00Z"))
+        let dstStore = KeyStatsStore(storage: KeyStatsMemoryStorage(), calendar: gooseBay, dateProvider: { dstNow })
+        XCTAssertEqual(dstStore.today.date, "1988-10-30")
+        dstNow = try XCTUnwrap(iso.date(from: "1988-10-30T02:01:00Z"))
+        XCTAssertEqual(dstStore.today.date, "1988-10-29")
+    }
 }

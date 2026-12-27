@@ -47,18 +47,30 @@ final class CarbonAutoInputSourceCatalog: AutoInputSourceControlling {
     func start() {
         guard observers.isEmpty else { return }
         let center = DistributedNotificationCenter.default()
-        let names = [
-            Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
-            Notification.Name(kTISNotifyEnabledKeyboardInputSourcesChanged as String)
-        ]
-        observers = names.map { name in
-            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                DispatchQueue.main.async {
-                    self?.refresh()
-                    self?.onSourcesChanged?()
+        let selectedObserver = center.addObserver(
+            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let currentID = self.currentSourceID, self.sourceReferences[currentID] == nil {
+                    self.refresh()
                 }
+                self.onSourcesChanged?()
             }
         }
+        let enabledObserver = center.addObserver(
+            forName: Notification.Name(kTISNotifyEnabledKeyboardInputSourcesChanged as String),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.refresh()
+                self?.onSourcesChanged?()
+            }
+        }
+        observers = [selectedObserver, enabledObserver]
     }
 
     func stop() {

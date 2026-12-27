@@ -36,6 +36,8 @@ final class AutoInputStore: ObservableObject {
     @Published private(set) var persistenceFailure: AutoInputStoreMutationResult?
 
     private(set) var memories: [String: String]
+    private var ruleIndicesByBundleIdentifier: [String: Int]
+    private var keyboardModeRuleCount: Int
 
     private let storage: PluginStorage
     private let encoder = JSONEncoder()
@@ -78,7 +80,11 @@ final class AutoInputStore: ObservableObject {
             ? true
             : storage.bool(forKey: Keys.remembersLastInputSource)
         let decodedRules = Self.decode([AutoInputRule].self, from: storage.data(forKey: Keys.rules)) ?? []
-        self.rules = Self.normalizedRules(decodedRules)
+        let normalizedRules = Self.normalizedRules(decodedRules)
+        let ruleIndex = Self.makeRuleIndex(from: normalizedRules)
+        self.rules = normalizedRules
+        self.ruleIndicesByBundleIdentifier = ruleIndex.indicesByBundleIdentifier
+        self.keyboardModeRuleCount = ruleIndex.keyboardModeRuleCount
         let decodedMemories = Self.decode([String: String].self, from: storage.data(forKey: Keys.memories)) ?? [:]
         self.memories = decodedMemories.filter { !$0.key.isEmpty && !$0.value.isEmpty }
     }
@@ -132,7 +138,7 @@ final class AutoInputStore: ObservableObject {
                   restored.allSatisfy({ $0.bundleURLString == nil }) else { return false }
             let rebound = restored.map { rule in
                 var copy = rule
-                copy.bundleURLString = rules.first { $0.bundleIdentifier == rule.bundleIdentifier }?.bundleURLString
+                copy.bundleURLString = self.rule(for: rule.bundleIdentifier)?.bundleURLString
                 return copy
             }
             guard let persisted = try? encoder.encode(rebound) else { return false }
@@ -151,6 +157,8 @@ final class AutoInputStore: ObservableObject {
         inputHUDSize = reloaded.inputHUDSize
         inputHUDPosition = reloaded.inputHUDPosition
         rules = reloaded.rules
+        ruleIndicesByBundleIdentifier = reloaded.ruleIndicesByBundleIdentifier
+        keyboardModeRuleCount = reloaded.keyboardModeRuleCount
         memories = reloaded.memories
         persistenceFailure = nil
         if previous != portableStore.currentValues() { onPersistentPreferencesChange?() }
@@ -238,20 +246,20 @@ final class AutoInputStore: ObservableObject {
     @discardableResult
     func upsertRule(_ rule: AutoInputRule) -> AutoInputStoreMutationResult {
         var candidate = rules
-        if let index = candidate.firstIndex(where: { $0.bundleIdentifier == rule.bundleIdentifier }) {
+        if let index = ruleIndicesByBundleIdentifier[rule.bundleIdentifier] {
             candidate[index] = rule
         } else {
             candidate.append(rule)
         }
         candidate.sort { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
         let result = persist(candidate, forKey: Keys.rules)
-        if result == .committed { rules = candidate }
+        if result == .committed { applyRules(candidate) }
         return record(result)
     }
 
     @discardableResult
     func updateRule(bundleIdentifier: String, inputSourceID: String) -> AutoInputStoreMutationResult {
-        guard let index = rules.firstIndex(where: { $0.bundleIdentifier == bundleIdentifier }) else {
+        guard let index = ruleIndicesByBundleIdentifier[bundleIdentifier] else {
             return record(.committed)
         }
         var candidate = rules
@@ -266,32 +274,48 @@ final class AutoInputStore: ObservableObject {
         bundleIdentifier: String,
         keyboardMode: AutoInputKeyboardMode
     ) -> AutoInputStoreMutationResult {
-        guard let index = rules.firstIndex(where: { $0.bundleIdentifier == bundleIdentifier }),
-              rules[index].keyboardMode != keyboardMode else {
+        guard let index = ruleIndicesByBundleIdentifier[bundleIdentifier] else {
+            return record(.committed)
+        }
+        let previousMode = rules[index].keyboardMode
+        guard previousMode != keyboardMode else {
             return record(.committed)
         }
         var candidate = rules
         candidate[index].keyboardMode = keyboardMode
         let result = persist(candidate, forKey: Keys.rules)
-        if result == .committed { rules = candidate }
+        if result == .committed {
+            rules = candidate
+            if previousMode == .system {
+                keyboardModeRuleCount += 1
+            } else if keyboardMode == .system {
+                keyboardModeRuleCount -= 1
+            }
+        }
         return record(result)
     }
 
     @discardableResult
     func removeRule(bundleIdentifier: String) -> AutoInputStoreMutationResult {
-        let candidate = rules.filter { $0.bundleIdentifier != bundleIdentifier }
-        guard candidate != rules else { return record(.committed) }
+        guard let index = ruleIndicesByBundleIdentifier[bundleIdentifier] else {
+            return record(.committed)
+        }
+        var candidate = rules
+        candidate.remove(at: index)
         let result = persist(candidate, forKey: Keys.rules)
-        if result == .committed { rules = candidate }
+        if result == .committed { applyRules(candidate) }
         return record(result)
     }
 
     func rule(for bundleIdentifier: String) -> AutoInputRule? {
-        rules.first { $0.bundleIdentifier == bundleIdentifier }
+        guard let index = ruleIndicesByBundleIdentifier[bundleIdentifier] else {
+            return nil
+        }
+        return rules[index]
     }
 
     var hasKeyboardModeRules: Bool {
-        rules.contains { $0.keyboardMode != .system }
+        keyboardModeRuleCount > 0
     }
 
     @discardableResult
@@ -378,8 +402,33 @@ final class AutoInputStore: ObservableObject {
     }
 
     private func record(_ result: AutoInputStoreMutationResult) -> AutoInputStoreMutationResult {
-        persistenceFailure = result == .committed ? nil : result
+        let nextFailure: AutoInputStoreMutationResult? = result == .committed ? nil : result
+        if persistenceFailure != nextFailure {
+            persistenceFailure = nextFailure
+        }
         return result
+    }
+
+    private func applyRules(_ updatedRules: [AutoInputRule]) {
+        let ruleIndex = Self.makeRuleIndex(from: updatedRules)
+        rules = updatedRules
+        ruleIndicesByBundleIdentifier = ruleIndex.indicesByBundleIdentifier
+        keyboardModeRuleCount = ruleIndex.keyboardModeRuleCount
+    }
+
+    private static func makeRuleIndex(
+        from rules: [AutoInputRule]
+    ) -> (indicesByBundleIdentifier: [String: Int], keyboardModeRuleCount: Int) {
+        var indicesByBundleIdentifier: [String: Int] = [:]
+        indicesByBundleIdentifier.reserveCapacity(rules.count)
+        var keyboardModeRuleCount = 0
+        for (index, rule) in rules.enumerated() {
+            indicesByBundleIdentifier[rule.bundleIdentifier] = index
+            if rule.keyboardMode != .system {
+                keyboardModeRuleCount += 1
+            }
+        }
+        return (indicesByBundleIdentifier, keyboardModeRuleCount)
     }
 
     private static func decode<Value: Decodable>(_ type: Value.Type, from data: Data?) -> Value? {
