@@ -32,6 +32,15 @@ final class FanControlSMCWriterTests: XCTestCase {
         }
     }
 
+    func testVerifyCodeSignatureRejectsUnsignedBundle() throws {
+        let bundleURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("unsigned-\(UUID().uuidString).bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bundleURL) }
+
+        XCTAssertFalse(FanControlSMCWriter.verifyCodeSignature(at: bundleURL))
+    }
+
     private func attributes(
         from source: [FileAttributeKey: Any],
         replacing key: FileAttributeKey,

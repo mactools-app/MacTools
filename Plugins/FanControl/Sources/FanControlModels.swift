@@ -218,4 +218,13 @@ protocol FanControlSMCWriting: AnyObject {
     @MainActor var isInstalledHelperAvailable: Bool { get }
     @MainActor @discardableResult
     func apply(strategy: FanControlStrategy, snapshot: FanSnapshot) -> FanWriteError?
+    @MainActor @discardableResult
+    func applyAsync(strategy: FanControlStrategy, snapshot: FanSnapshot) async -> FanWriteError?
+}
+
+extension FanControlSMCWriting {
+    @MainActor @discardableResult
+    func applyAsync(strategy: FanControlStrategy, snapshot: FanSnapshot) async -> FanWriteError? {
+        apply(strategy: strategy, snapshot: snapshot)
+    }
 }

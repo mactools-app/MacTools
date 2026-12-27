@@ -165,6 +165,7 @@ final class MacSettingsController: ObservableObject {
     private let historyStore: any SystemSettingChangeHistoryStoring
     private let profileStore: any SystemSettingsProfileStoring
     private let applyCoordinator: SystemSettingsProfileApplyCoordinator
+    private let externalRefreshDebounce: Duration
     private var environment: SystemSettingEnvironment
     private var settingFocusSequence = 0
     private var refreshTask: Task<Void, Never>?
@@ -174,6 +175,8 @@ final class MacSettingsController: ObservableObject {
     private var planGeneration: UInt64 = 0
     private var writeTasks: [SystemSettingID: Task<Bool, Never>] = [:]
     private var isActive = true
+    private(set) var isWorkspaceVisible = false
+    private(set) var isPanelExpanded = false
     private var refreshGeneration: UInt64 = 0
     private var rowRevisions: [SystemSettingID: UInt64] = [:]
     private var applyingSettingIDs: Set<SystemSettingID> = []
@@ -193,13 +196,15 @@ final class MacSettingsController: ObservableObject {
         storage: any PluginStorage,
         historyStore: (any SystemSettingChangeHistoryStoring)? = nil,
         profileStore: (any SystemSettingsProfileStoring)? = nil,
-        environment: SystemSettingEnvironment = .current
+        environment: SystemSettingEnvironment = .current,
+        externalRefreshDebounce: Duration = .milliseconds(250)
     ) {
         self.catalog = catalog
         self.storage = storage
         self.historyStore = historyStore ?? SystemSettingChangeHistoryStore(storage: storage)
         self.profileStore = profileStore ?? SystemSettingsProfileStore(storage: storage)
         self.applyCoordinator = SystemSettingsProfileApplyCoordinator(catalog: catalog)
+        self.externalRefreshDebounce = externalRefreshDebounce
         self.environment = environment
         self.favoriteIDs = (storage.stringArray(forKey: StorageKey.favorites) ?? [])
             .map { SystemSettingID(rawValue: $0) }
@@ -423,6 +428,14 @@ final class MacSettingsController: ObservableObject {
         onStateChange?()
     }
 
+    func setWorkspaceVisible(_ visible: Bool) {
+        isWorkspaceVisible = visible
+    }
+
+    func setPanelExpanded(_ expanded: Bool) {
+        isPanelExpanded = expanded
+    }
+
     func refresh() {
         guard isActive else { return }
         refreshGeneration &+= 1
@@ -431,20 +444,51 @@ final class MacSettingsController: ObservableObject {
         refreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
             isRefreshing = true
+            MacSettingsPreferencesSyncScope.begin()
             defer {
                 if refreshGeneration == generation {
+                    MacSettingsPreferencesSyncScope.end()
                     isRefreshing = false
                     refreshTask = nil
                 }
             }
+            var updates: [PendingRowRefresh] = []
+            updates.reserveCapacity(catalog.records.count)
             for record in catalog.records {
                 guard !Task.isCancelled, refreshGeneration == generation else { return }
-                await refresh(record, refreshGeneration: generation)
+                if let update = await refreshState(for: record, refreshGeneration: generation) {
+                    updates.append(update)
+                }
                 await Task.yield()
             }
-            if !Task.isCancelled, refreshGeneration == generation {
-                onStateChange?()
+            guard !Task.isCancelled, refreshGeneration == generation else { return }
+            if !updates.isEmpty {
+                var merged = rowStates
+                var didUpdateRecoveries = false
+                for update in updates where canPublishRefresh(
+                    update.id,
+                    rowRevision: update.revision,
+                    refreshGeneration: generation
+                ) {
+                    merged[update.id] = update.state
+                    if let recoveryUpdate = update.recoveryUpdate, pendingRecoveries[update.id] != nil {
+                        pendingRecoveries[update.id]?.current = recoveryUpdate
+                        didUpdateRecoveries = true
+                    }
+                    if update.didFail {
+                        failedSettingIDs.insert(update.id)
+                    } else if rollbackFailureMessages[update.id] == nil {
+                        failedSettingIDs.remove(update.id)
+                    }
+                }
+                if didUpdateRecoveries {
+                    persistRecoveries()
+                }
+                if merged != rowStates {
+                    rowStates = merged
+                }
             }
+            onStateChange?()
         }
     }
 
@@ -454,6 +498,7 @@ final class MacSettingsController: ObservableObject {
         refreshTask = nil
         externalRefreshTask?.cancel()
         externalRefreshTask = nil
+        MacSettingsPreferencesSyncScope.end()
         isRefreshing = false
         for id in rowStates.keys where !applyingSettingIDs.contains(id) {
             rowStates[id]?.isLoading = false
@@ -475,41 +520,73 @@ final class MacSettingsController: ObservableObject {
     }
 
     func scheduleExternalRefresh() {
-        guard isActive else { return }
+        guard isActive, isWorkspaceVisible || isPanelExpanded else { return }
         externalRefreshTask?.cancel()
         externalRefreshTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             do {
-                try await Task.sleep(for: .milliseconds(250))
+                try await Task.sleep(for: self.externalRefreshDebounce)
             } catch {
                 return
             }
             guard !Task.isCancelled else { return }
-            self?.refresh()
+            self.refresh()
         }
     }
 
-    func refresh(_ record: SystemSettingRecord) async {
-        await refresh(record, refreshGeneration: nil)
+    private struct PendingRowRefresh {
+        let id: SystemSettingID
+        let revision: UInt64
+        let state: SystemSettingRowState
+        let recoveryUpdate: SystemSettingSnapshot??
+        let didFail: Bool
     }
 
-    private func refresh(
-        _ record: SystemSettingRecord,
+    func refresh(_ record: SystemSettingRecord) async {
+        guard let update = await refreshState(for: record, refreshGeneration: nil),
+              canPublishRefresh(
+                  update.id,
+                  rowRevision: update.revision,
+                  refreshGeneration: nil
+              ) else { return }
+        if let recoveryUpdate = update.recoveryUpdate, pendingRecoveries[update.id] != nil {
+            pendingRecoveries[update.id]?.current = recoveryUpdate
+            persistRecoveries()
+        }
+        if update.didFail {
+            failedSettingIDs.insert(update.id)
+        } else if rollbackFailureMessages[update.id] == nil {
+            failedSettingIDs.remove(update.id)
+        }
+        rowStates[update.id] = update.state
+    }
+
+    private func refreshState(
+        for record: SystemSettingRecord,
         refreshGeneration expectedRefreshGeneration: UInt64?
-    ) async {
-        guard isActive, !applyingSettingIDs.contains(record.id) else { return }
+    ) async -> PendingRowRefresh? {
+        guard isActive, !applyingSettingIDs.contains(record.id),
+              var state = rowStates[record.id] else { return nil }
         let rowRevision = rowRevisions[record.id, default: 0]
         let availability = SystemSettingCompatibilityEvaluator.availability(
             for: record.definition,
             environment: environment
         )
-        rowStates[record.id]?.availability = availability
+        state.availability = availability
         guard canRead(availability),
               record.definition.executionClass != .guidedManual,
               record.definition.executionClass != .unsupported else {
-            rowStates[record.id]?.isLoading = false
-            return
+            state.isLoading = false
+            return PendingRowRefresh(
+                id: record.id,
+                revision: rowRevision,
+                state: state,
+                recoveryUpdate: nil,
+                didFail: false
+            )
         }
-        rowStates[record.id]?.isLoading = true
+        var recoveryUpdate: SystemSettingSnapshot??
+        var didFail = false
         do {
             let recoverySnapshot = pendingRecoveries[record.id] != nil ? try await record.adapter.snapshot() : nil
             let value: SystemSettingValue
@@ -519,39 +596,41 @@ final class MacSettingsController: ObservableObject {
                 record.id,
                 rowRevision: rowRevision,
                 refreshGeneration: expectedRefreshGeneration
-            ) else { return }
+            ) else { return nil }
             guard record.definition.schema.accepts(value) else {
                 throw SystemSettingAdapterError.invalidValue
             }
-            rowStates[record.id]?.availability = availability
-            rowStates[record.id]?.value = value
+            state.availability = availability
+            state.value = value
             if let recoverySnapshot {
-                pendingRecoveries[record.id]?.current = recoverySnapshot
-                persistRecoveries()
+                recoveryUpdate = .some(recoverySnapshot)
             }
-            rowStates[record.id]?.errorMessage = rollbackFailureMessages[record.id]
-            if rollbackFailureMessages[record.id] == nil {
-                failedSettingIDs.remove(record.id)
-            }
+            state.errorMessage = rollbackFailureMessages[record.id]
         } catch {
             guard canPublishRefresh(
                 record.id,
                 rowRevision: rowRevision,
                 refreshGeneration: expectedRefreshGeneration
-            ) else { return }
-            rowStates[record.id]?.availability = runtimeFailureAvailability(
+            ) else { return nil }
+            state.availability = runtimeFailureAvailability(
                 for: record,
                 error: error
             )
-            rowStates[record.id]?.errorMessage = error.localizedDescription
+            state.errorMessage = error.localizedDescription
             if pendingRecoveries[record.id] != nil {
-                pendingRecoveries[record.id]?.current = nil
-                rowStates[record.id]?.value = nil
-                persistRecoveries()
+                recoveryUpdate = .some(nil)
+                state.value = nil
             }
-            failedSettingIDs.insert(record.id)
+            didFail = true
         }
-        rowStates[record.id]?.isLoading = false
+        state.isLoading = false
+        return PendingRowRefresh(
+            id: record.id,
+            revision: rowRevision,
+            state: state,
+            recoveryUpdate: recoveryUpdate,
+            didFail: didFail
+        )
     }
 
     var canEditSettings: Bool { isActive && operationState == .idle && pendingRecoveries.isEmpty }

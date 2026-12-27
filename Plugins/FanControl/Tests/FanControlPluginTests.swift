@@ -21,27 +21,29 @@ final class FanControlPluginTests: XCTestCase {
         XCTAssertTrue(rpm.last is NSNull)
     }
 
-    func testSelectingBuiltInPresetAppliesStrategy() {
+    func testSelectingBuiltInPresetAppliesStrategy() async {
         let writer = MockSMCWriter()
         let plugin = makePlugin(writer: writer)
 
         plugin.handleAction(.setSelection(controlID: "fan-preset-list", optionID: FanPresetBuiltInID.fullSpeed))
+        await plugin.waitForPendingHardware()
 
         XCTAssertEqual(writer.appliedStrategy, .fullSpeed)
     }
 
-    func testSliderEndedUpdatesCustomPresetRPM() {
+    func testSliderEndedUpdatesCustomPresetRPM() async {
         let writer = MockSMCWriter()
         let plugin = makePlugin(writer: writer)
         let preset = plugin.presetStore.addCustomPreset()!
         plugin.presetStore.setActivePreset(id: preset.id)
 
         plugin.handleAction(.setSlider(controlID: "fan-custom-rpm", value: 4000, phase: .ended))
+        await plugin.waitForPendingHardware()
 
         XCTAssertEqual(writer.appliedStrategy, .fixed(rpm: 4000))
     }
 
-    func testWriteErrorAppearsAndCollapseClearsIt() throws {
+    func testWriteErrorAppearsAndCollapseClearsIt() async throws {
         let original = UserDefaults.standard.string(
             forKey: PluginRuntimeLocalization.preferenceUserDefaultsKey
         )
@@ -58,6 +60,7 @@ final class FanControlPluginTests: XCTestCase {
 
         plugin.handleAction(.setDisclosureExpanded(true))
         plugin.handleAction(.setSelection(controlID: "fan-preset-list", optionID: FanPresetBuiltInID.fullSpeed))
+        await plugin.waitForPendingHardware()
         XCTAssertEqual(plugin.rowState.errorMessage, "English write error: English detail")
         let strategies = writer.appliedStrategies
         PluginRuntimeLocalization.source.setPreference("ar")
@@ -68,25 +71,54 @@ final class FanControlPluginTests: XCTestCase {
         XCTAssertNil(plugin.rowState.errorMessage)
     }
 
-    func testDeletingActiveCustomPresetResetsToAuto() {
+    func testDeletingActiveCustomPresetResetsToAuto() async {
         let writer = MockSMCWriter()
         let plugin = makePlugin(writer: writer)
         let preset = plugin.presetStore.addCustomPreset()!
         plugin.presetStore.setActivePreset(id: preset.id)
 
         plugin.handleAction(.invokeAction(controlID: "fan-delete-preset"))
+        await plugin.waitForPendingHardware()
 
         XCTAssertEqual(writer.appliedStrategy, .auto)
     }
 
-    func testDeactivateAfterSuccessfulManualPresetRestoresAuto() {
+    func testDeactivateAfterSuccessfulManualPresetRestoresAuto() async {
         let writer = MockSMCWriter()
         let plugin = makePlugin(writer: writer)
 
         plugin.handleAction(.setSelection(controlID: "fan-preset-list", optionID: FanPresetBuiltInID.fullSpeed))
+        await plugin.waitForPendingHardware()
         plugin.deactivate(reason: .hostShutdown)
 
         XCTAssertEqual(writer.appliedStrategies, [.fullSpeed, .auto])
+    }
+
+    func testSystemWillSleepDuringInFlightSwitchFromAutoRestoresAuto() async {
+        let writer = MockSMCWriter()
+        let applyStarted = expectation(description: "manual apply started")
+        var applyContinuation: CheckedContinuation<FanWriteError?, Never>?
+        writer.applyAsyncHandler = { strategy, _ in
+            guard case .fullSpeed = strategy else { return nil }
+            return await withCheckedContinuation { continuation in
+                applyContinuation = continuation
+                applyStarted.fulfill()
+            }
+        }
+        let plugin = makePlugin(writer: writer)
+        defer { applyContinuation?.resume(returning: nil) }
+
+        plugin.handleAction(.setSelection(controlID: "fan-preset-list", optionID: FanPresetBuiltInID.fullSpeed))
+        await fulfillment(of: [applyStarted], timeout: 2)
+
+        XCTAssertEqual(plugin.presetStore.activePresetID, FanPresetBuiltInID.auto)
+        plugin.handleSystemWillSleep()
+        applyContinuation?.resume(returning: nil)
+        applyContinuation = nil
+        await plugin.waitForPendingHardware()
+
+        XCTAssertEqual(writer.appliedStrategies, [.fullSpeed, .auto])
+        XCTAssertEqual(plugin.presetStore.activePresetID, FanPresetBuiltInID.auto)
     }
 
     func testCanonicalActionsPublishAndApplyEveryFanPreset() async throws {
@@ -117,6 +149,7 @@ final class FanControlPluginTests: XCTestCase {
             controlID: "fan-preset-list",
             optionID: FanPresetBuiltInID.fullSpeed
         ))
+        await plugin.waitForPendingHardware()
         writer.queuedWriteErrors = [.writeFailed(.systemMessage("target failed")), nil]
         let automatic = try XCTUnwrap(plugin.actionCatalogEntries.first(where: {
             $0.reference.parameters["preset"] == .string(FanPresetBuiltInID.auto)
@@ -143,6 +176,7 @@ final class FanControlPluginTests: XCTestCase {
             controlID: "fan-preset-list",
             optionID: FanPresetBuiltInID.fullSpeed
         ))
+        await plugin.waitForPendingHardware()
         storage.blockedSetKeys = ["active-preset-id"]
         let automatic = try XCTUnwrap(plugin.actionCatalogEntries.first(where: {
             $0.reference.parameters["preset"] == .string(FanPresetBuiltInID.auto)
@@ -218,7 +252,7 @@ final class FanControlPluginTests: XCTestCase {
         XCTAssertTrue(restored.actionAvailability(for: reference).isAvailable)
     }
 
-    func testFailedActiveRestoreRollsBackPreferencesAndHardwareStrategy() throws {
+    func testFailedActiveRestoreRollsBackPreferencesAndHardwareStrategy() async throws {
         let autoBackup = try XCTUnwrap(makePlugin().makePortablePreferencesBackup())
         let writer = MockSMCWriter()
         let plugin = makePlugin(writer: writer)
@@ -227,6 +261,7 @@ final class FanControlPluginTests: XCTestCase {
             controlID: "fan-preset-list",
             optionID: FanPresetBuiltInID.fullSpeed
         ))
+        await plugin.waitForPendingHardware()
         writer.queuedWriteErrors = [.writeFailed(.systemMessage("restore failed")), nil]
 
         XCTAssertFalse(plugin.restorePortablePreferencesReportingResult(from: autoBackup))
@@ -379,10 +414,23 @@ private final class MockSMCWriter: FanControlSMCWriting {
     var appliedStrategies: [FanControlStrategy] = []
     var writeError: FanWriteError?
     var queuedWriteErrors: [FanWriteError?] = []
+    var applyAsyncHandler: (@MainActor (FanControlStrategy, FanSnapshot) async -> FanWriteError?)?
 
     func apply(strategy: FanControlStrategy, snapshot _: FanSnapshot) -> FanWriteError? {
         appliedStrategy = strategy
         appliedStrategies.append(strategy)
+        if !queuedWriteErrors.isEmpty {
+            return queuedWriteErrors.removeFirst()
+        }
+        return writeError
+    }
+
+    func applyAsync(strategy: FanControlStrategy, snapshot: FanSnapshot) async -> FanWriteError? {
+        appliedStrategy = strategy
+        appliedStrategies.append(strategy)
+        if let applyAsyncHandler {
+            return await applyAsyncHandler(strategy, snapshot)
+        }
         if !queuedWriteErrors.isEmpty {
             return queuedWriteErrors.removeFirst()
         }

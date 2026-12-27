@@ -429,4 +429,79 @@ final class MacSettingsControllerTests: XCTestCase {
         XCTAssertEqual(controller.favoriteIndex(of: third.id), 0)
     }
 
+    func testExternalRefreshSkipsWhileHiddenAndFullRefreshPublishesRowStatesOnce() async throws {
+        let first = makeTestRecord(
+            id: "first",
+            title: "First",
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(true))
+        )
+        let second = makeTestRecord(
+            id: "second",
+            title: "Second",
+            adapter: DeterministicSystemSettingAdapter(value: .boolean(false))
+        )
+        let controller = MacSettingsController(
+            catalog: makeTestCatalog([first, second]),
+            storage: MacSettingsTestStorage(),
+            externalRefreshDebounce: .milliseconds(10)
+        )
+        var publishCount = 0
+        let cancellable = controller.$rowStates
+            .dropFirst()
+            .sink { _ in publishCount += 1 }
+        defer { cancellable.cancel() }
+
+        controller.scheduleExternalRefresh()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertFalse(controller.isRefreshing)
+        XCTAssertEqual(publishCount, 0)
+
+        controller.setWorkspaceVisible(true)
+        controller.refresh()
+        var attempts = 0
+        while !controller.isRefreshing && publishCount == 0 && attempts < 200 {
+            attempts += 1
+            await Task.yield()
+        }
+        attempts = 0
+        while controller.isRefreshing && attempts < 200 {
+            attempts += 1
+            await Task.yield()
+        }
+
+        XCTAssertEqual(publishCount, 1)
+        XCTAssertEqual(controller.rowStates[first.id]?.value, .boolean(true))
+        XCTAssertEqual(controller.rowStates[second.id]?.value, .boolean(false))
+    }
+
+    func testPreferencesSyncScopeDeduplicatesAndInvalidatesDomains() {
+        var calls: [String] = []
+        MacSettingsPreferencesSyncScope.begin()
+        defer { MacSettingsPreferencesSyncScope.end() }
+
+        XCTAssertTrue(MacSettingsPreferencesSyncScope.synchronizeIfNeeded(UserDefaults.globalDomain) {
+            calls.append("global-1")
+            return true
+        })
+        XCTAssertTrue(MacSettingsPreferencesSyncScope.synchronizeIfNeeded("NSGlobalDomain") {
+            calls.append("global-2")
+            return true
+        })
+        XCTAssertTrue(MacSettingsPreferencesSyncScope.synchronizeIfNeeded("com.apple.finder") {
+            calls.append("finder-1")
+            return true
+        })
+        XCTAssertTrue(MacSettingsPreferencesSyncScope.synchronizeIfNeeded("com.apple.finder") {
+            calls.append("finder-2")
+            return true
+        })
+        MacSettingsPreferencesSyncScope.invalidate("com.apple.finder")
+        XCTAssertTrue(MacSettingsPreferencesSyncScope.synchronizeIfNeeded("com.apple.finder") {
+            calls.append("finder-3")
+            return true
+        })
+
+        XCTAssertEqual(calls, ["global-1", "finder-1", "finder-3"])
+    }
+
 }

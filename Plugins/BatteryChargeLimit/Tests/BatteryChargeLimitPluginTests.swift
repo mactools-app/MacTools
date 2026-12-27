@@ -32,6 +32,8 @@ private final class MockBatteryWriter: BatteryChargeLimitWriting {
     var inhibitError: BatteryChargeWriteError?
     var resumeError: BatteryChargeWriteError?
     var dischargeError: BatteryChargeWriteError?
+    var onInhibit: (@MainActor () -> Void)?
+    var probeHandler: (@MainActor () async -> BatterySMCCapabilities)?
 
     init(
         isHelperAvailable: Bool = true,
@@ -47,9 +49,15 @@ private final class MockBatteryWriter: BatteryChargeLimitWriting {
 
     func probeCapabilities() -> BatterySMCCapabilities { capabilities }
 
+    func probeCapabilitiesAsync() async -> BatterySMCCapabilities {
+        if let probeHandler { return await probeHandler() }
+        return capabilities
+    }
+
     @discardableResult
     func inhibitCharging(limitPercent: Int) -> BatteryChargeWriteError? {
         inhibitCalls.append(limitPercent)
+        onInhibit?()
         return inhibitError ?? nextError
     }
 
@@ -92,30 +100,33 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
 
     // MARK: Enable / Disable
 
-    func testEnableTogglePersistsAndInhibitsCharging() {
+    func testEnableTogglePersistsAndInhibitsCharging() async {
         let writer = MockBatteryWriter()
         let plugin = makePlugin(reader: MockBatteryReader(snapshot: makeSnapshot(level: 60)), writer: writer)
         plugin.refresh()
 
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
 
         XCTAssertTrue(plugin.store.isEnabled)
         XCTAssertEqual(writer.inhibitCalls, [BatteryChargeLimits.defaultPercent])
     }
 
-    func testDisableTogglePersistsAndResumesCharging() {
+    func testDisableTogglePersistsAndResumesCharging() async {
         let writer = MockBatteryWriter()
         let plugin = makePlugin(reader: MockBatteryReader(snapshot: makeSnapshot(level: 60)), writer: writer)
         plugin.refresh()
 
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
 
         XCTAssertFalse(plugin.store.isEnabled)
         XCTAssertGreaterThanOrEqual(writer.resumeCalls, 1)
     }
 
-    func testFailedDisableFromDischargingReappliesPreviousHardwareMode() {
+    func testFailedDisableFromDischargingReappliesPreviousHardwareMode() async {
         let writer = MockBatteryWriter()
         let plugin = makePlugin(
             reader: MockBatteryReader(snapshot: makeSnapshot(level: 90)),
@@ -123,13 +134,16 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
         )
         plugin.refresh()
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
         plugin.handleAction(.invokeAction(controlID: "battery-discharge-action"))
+        await plugin.waitForPendingHardware()
         writer.inhibitCalls = []
         writer.dischargeCalls = []
         writer.resumeCalls = 0
         writer.resumeError = .writeFailed(.resumeCharging)
 
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
 
         XCTAssertTrue(plugin.store.isEnabled)
         XCTAssertEqual(plugin.store.mode, .discharging)
@@ -139,12 +153,13 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
         XCTAssertNotNil(plugin.rowState.errorMessage)
     }
 
-    func testEnableWithUnsupportedHardwareSurfacesError() {
+    func testEnableWithUnsupportedHardwareSurfacesError() async {
         let writer = MockBatteryWriter(capabilities: .none)
         let plugin = makePlugin(reader: MockBatteryReader(snapshot: makeSnapshot(level: 60)), writer: writer)
         plugin.refresh()
 
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
 
         XCTAssertFalse(plugin.store.isEnabled)
         XCTAssertNotNil(plugin.rowState.errorMessage)
@@ -180,11 +195,145 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
         XCTAssertGreaterThan(writer.resumeCalls, 0)
     }
 
-    func testDeactivateWhenEnabledRestoresUnrestrictedCharging() {
+    func testRefreshNotifiesOnlyWhenSnapshotChangesAndSafetyModePollsWhileDisplayAsleep() async {
+        let reader = MockBatteryReader(snapshot: makeSnapshot(level: 90))
+        let writer = MockBatteryWriter()
+        let plugin = makePlugin(
+            reader: reader,
+            writer: writer,
+            pollingInterval: .milliseconds(20),
+            pollingTolerance: .zero
+        )
+        defer { plugin.deactivate(reason: .disabled) }
+        var notifications = 0
+        plugin.onStateChange = { notifications += 1 }
+
+        plugin.refresh()
+        XCTAssertEqual(notifications, 1)
+
+        plugin.refresh()
+        XCTAssertEqual(notifications, 1)
+
+        reader.snapshot = makeSnapshot(level: 85)
+        plugin.refresh()
+        XCTAssertEqual(notifications, 2)
+
+        plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
+        plugin.handleAction(.invokeAction(controlID: "battery-discharge-action"))
+        await plugin.waitForPendingHardware()
+        let readsBeforeSleep = reader.readCount
+        plugin.applicationActivityStateDidChange(.displayAsleep)
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline && reader.readCount == readsBeforeSleep {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(reader.readCount, readsBeforeSleep)
+    }
+
+    func testRefreshDoesNotCancelInFlightActivation() async {
+        let storage = BatteryChargeLimitMemoryStorage()
+        storage.set(true, forKey: "is-enabled")
+        let reader = MockBatteryReader(snapshot: makeSnapshot(level: 60))
+        let writer = MockBatteryWriter()
+        let probeStarted = expectation(description: "probe started")
+        var probeContinuation: CheckedContinuation<BatterySMCCapabilities, Never>?
+        writer.probeHandler = {
+            await withCheckedContinuation { continuation in
+                probeContinuation = continuation
+                probeStarted.fulfill()
+            }
+        }
+        let plugin = makePlugin(
+            storage: storage,
+            reader: reader,
+            writer: writer,
+            pollingInterval: .milliseconds(20),
+            pollingTolerance: .zero
+        )
+        defer {
+            probeContinuation?.resume(returning: writer.capabilities)
+            plugin.deactivate(reason: .disabled)
+        }
+
+        plugin.activate(context: PluginRuntimeContext(pluginID: "battery-charge-limit", storage: storage))
+        await fulfillment(of: [probeStarted], timeout: 2)
+
+        plugin.refresh()
+        probeContinuation?.resume(returning: writer.capabilities)
+        probeContinuation = nil
+        await plugin.waitForPendingHardware()
+
+        XCTAssertEqual(writer.inhibitCalls, [BatteryChargeLimits.defaultPercent])
+    }
+
+    func testActivateStartsMonitoringEvenWhenWakeSupersedesActivationTask() async {
+        let storage = BatteryChargeLimitMemoryStorage()
+        storage.set(true, forKey: "is-enabled")
+        let reader = MockBatteryReader(snapshot: makeSnapshot(level: 60))
+        let writer = MockBatteryWriter()
+        let probeStarted = expectation(description: "probe started")
+        var probeContinuation: CheckedContinuation<BatterySMCCapabilities, Never>?
+        writer.probeHandler = {
+            await withCheckedContinuation { continuation in
+                probeContinuation = continuation
+                probeStarted.fulfill()
+            }
+        }
+        let plugin = makePlugin(
+            storage: storage,
+            reader: reader,
+            writer: writer,
+            pollingInterval: .milliseconds(20),
+            pollingTolerance: .zero
+        )
+        defer {
+            probeContinuation?.resume(returning: writer.capabilities)
+            plugin.deactivate(reason: .disabled)
+        }
+
+        plugin.activate(context: PluginRuntimeContext(pluginID: "battery-charge-limit", storage: storage))
+        await fulfillment(of: [probeStarted], timeout: 2)
+
+        plugin.handleSystemDidWake()
+        let readsAfterWake = reader.readCount
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline && reader.readCount == readsAfterWake {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(reader.readCount, readsAfterWake)
+    }
+
+    func testCanonicalReassertReturnsCancelledWhenDeactivatedMidWrite() async throws {
         let writer = MockBatteryWriter()
         let plugin = makePlugin(reader: MockBatteryReader(snapshot: makeSnapshot(level: 60)), writer: writer)
         plugin.refresh()
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
+
+        let enable = try XCTUnwrap(
+            plugin.actionCatalogEntries.first(where: {
+                $0.reference.key.actionID == "set-enabled"
+            })?.reference
+        )
+        writer.onInhibit = { [weak plugin] in
+            plugin?.deactivate(reason: .disabled)
+        }
+        let result = try await plugin.beginAction(ActionInvocation(
+            reference: enable,
+            source: .test,
+            mode: .background
+        )).result()
+
+        XCTAssertEqual(result, .cancelled)
+    }
+
+    func testDeactivateWhenEnabledRestoresUnrestrictedCharging() async {
+        let writer = MockBatteryWriter()
+        let plugin = makePlugin(reader: MockBatteryReader(snapshot: makeSnapshot(level: 60)), writer: writer)
+        plugin.refresh()
+        plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
         writer.resumeCalls = 0
         writer.dischargeCalls = []
 
@@ -196,13 +345,15 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
 
     // MARK: Limit Changes
 
-    func testLimitSliderUpdatesPersistedLimitOnEnd() {
+    func testLimitSliderUpdatesPersistedLimitOnEnd() async {
         let writer = MockBatteryWriter()
         let plugin = makePlugin(reader: MockBatteryReader(snapshot: makeSnapshot(level: 60)), writer: writer)
         plugin.refresh()
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
 
         plugin.handleAction(.setSlider(controlID: "battery-limit-slider", value: 70, phase: .ended))
+        await plugin.waitForPendingHardware()
 
         XCTAssertEqual(plugin.store.limitPercent, 70)
         // Limit change re-applies holdAtLimit using the new value.
@@ -211,49 +362,56 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
 
     // MARK: Mode Transitions
 
-    func testStartChargingResumesAndTransitionsToCharging() {
+    func testStartChargingResumesAndTransitionsToCharging() async {
         let writer = MockBatteryWriter()
         let plugin = makePlugin(reader: MockBatteryReader(snapshot: makeSnapshot(level: 60)), writer: writer)
         plugin.refresh()
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
         writer.resumeCalls = 0
 
         plugin.handleAction(.invokeAction(controlID: "battery-charge-action"))
+        await plugin.waitForPendingHardware()
 
         XCTAssertEqual(plugin.store.mode, .charging)
         XCTAssertGreaterThanOrEqual(writer.resumeCalls, 1)
     }
 
-    func testReachingLimitWhileChargingTransitionsBackToHold() {
+    func testReachingLimitWhileChargingTransitionsBackToHold() async {
         let writer = MockBatteryWriter()
         let reader = MockBatteryReader(snapshot: makeSnapshot(level: 60))
         let plugin = makePlugin(reader: reader, writer: writer)
         plugin.refresh()
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
         plugin.handleAction(.invokeAction(controlID: "battery-charge-action"))
+        await plugin.waitForPendingHardware()
         XCTAssertEqual(plugin.store.mode, .charging)
 
         // Simulate the battery reaching the configured limit.
         reader.snapshot = makeSnapshot(level: BatteryChargeLimits.defaultPercent)
         plugin.refresh()
+        await plugin.waitForPendingHardware()
 
         XCTAssertEqual(plugin.store.mode, .holdAtLimit)
     }
 
-    func testForceDischargeStartsWhenSupportedAndAboveLimit() {
+    func testForceDischargeStartsWhenSupportedAndAboveLimit() async {
         let writer = MockBatteryWriter()
         let reader = MockBatteryReader(snapshot: makeSnapshot(level: 90))
         let plugin = makePlugin(reader: reader, writer: writer)
         plugin.refresh()
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
 
         plugin.handleAction(.invokeAction(controlID: "battery-discharge-action"))
+        await plugin.waitForPendingHardware()
 
         XCTAssertEqual(plugin.store.mode, .discharging)
         XCTAssertTrue(writer.dischargeCalls.contains(true))
     }
 
-    func testEnablePersistenceFailureRollsHardwareBackAndKeepsDisabledState() {
+    func testEnablePersistenceFailureRollsHardwareBackAndKeepsDisabledState() async {
         let storage = BatteryChargeLimitMemoryStorage()
         storage.blockedSetKeys = ["is-enabled"]
         let writer = MockBatteryWriter()
@@ -265,6 +423,7 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
         plugin.refresh()
 
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
 
         XCTAssertFalse(plugin.store.isEnabled)
         XCTAssertFalse(writer.inhibitCalls.isEmpty)
@@ -309,6 +468,7 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
         )
         plugin.refresh()
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
         let discharge = try XCTUnwrap(
             plugin.actionCatalogEntries.first(where: {
                 $0.reference.key.actionID == "discharge"
@@ -332,16 +492,19 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
         XCTAssertNotNil(plugin.rowState.errorMessage)
     }
 
-    func testForceDischargeStopsWhenReachingLimit() {
+    func testForceDischargeStopsWhenReachingLimit() async {
         let writer = MockBatteryWriter()
         let reader = MockBatteryReader(snapshot: makeSnapshot(level: 90))
         let plugin = makePlugin(reader: reader, writer: writer)
         plugin.refresh()
         plugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await plugin.waitForPendingHardware()
         plugin.handleAction(.invokeAction(controlID: "battery-discharge-action"))
+        await plugin.waitForPendingHardware()
 
         reader.snapshot = makeSnapshot(level: BatteryChargeLimits.defaultPercent)
         plugin.refresh()
+        await plugin.waitForPendingHardware()
 
         XCTAssertEqual(plugin.store.mode, .holdAtLimit)
     }
@@ -378,6 +541,7 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
         )
         defer { appleSiliconPlugin.deactivate(reason: .hostShutdown) }
         appleSiliconPlugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await appleSiliconPlugin.waitForPendingHardware()
 
         let appleSiliconHost = makePluginHostForTests(
             plugins: [appleSiliconPlugin],
@@ -410,6 +574,7 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
         )
         defer { bclmPlugin.deactivate(reason: .hostShutdown) }
         bclmPlugin.handleAction(.invokeAction(controlID: "battery-enable-action"))
+        await bclmPlugin.waitForPendingHardware()
 
         let bclmHost = makePluginHostForTests(
             plugins: [bclmPlugin],
@@ -449,7 +614,9 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
     private func makePlugin(
         storage: PluginStorage? = nil,
         reader: MockBatteryReader? = nil,
-        writer: MockBatteryWriter? = nil
+        writer: MockBatteryWriter? = nil,
+        pollingInterval: Duration = .seconds(5),
+        pollingTolerance: Duration = .seconds(1)
     ) -> BatteryChargeLimitPlugin {
         let resolvedStorage: PluginStorage
         if let supplied = storage {
@@ -470,7 +637,9 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
         return BatteryChargeLimitPlugin(
             context: context,
             reader: reader ?? MockBatteryReader(),
-            writer: writer ?? MockBatteryWriter()
+            writer: writer ?? MockBatteryWriter(),
+            pollingInterval: pollingInterval,
+            pollingTolerance: pollingTolerance
         )
     }
 

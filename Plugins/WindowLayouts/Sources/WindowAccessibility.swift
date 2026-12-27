@@ -471,9 +471,11 @@ actor WindowAccessibilityWorker: ExternalWindowResolving {
         processIdentifier: pid_t
     ) throws -> AXUIElement? {
         try Task.checkCancellation()
+        let applicationElement = AXUIElementCreateApplication(processIdentifier)
+        AXUIElementSetMessagingTimeout(applicationElement, messagingTimeout)
         var element: AXUIElement?
         let result = AXUIElementCopyElementAtPosition(
-            AXUIElementCreateApplication(processIdentifier),
+            applicationElement,
             Float(location.x),
             Float(location.y),
             &element

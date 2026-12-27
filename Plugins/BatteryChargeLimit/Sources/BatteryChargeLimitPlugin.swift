@@ -52,7 +52,7 @@ private enum SettingsRowID {
 // MARK: - Plugin
 
 @MainActor
-final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
+final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding, PluginApplicationActivityStateHandling {
     var panelItems: [PluginPanelItem] {
         return [
             .row(id: "control", initialPlacement: .featurePanel,
@@ -107,6 +107,8 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
     private let localization: PluginLocalization
     private let reader: any BatteryChargeLimitReading
     private let writer: any BatteryChargeLimitWriting
+    private let pollingInterval: Duration
+    private let pollingTolerance: Duration
 
     private var isExpanded = false
     private var batterySnapshot: BatterySnapshot = .empty
@@ -147,6 +149,10 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
             return nil
         }
     }
+    private var isActivated = false
+    private var activityState: PluginApplicationActivityState = .interactive
+    private var hardwareGeneration: UInt64 = 0
+    private var pendingHardwareTask: Task<Void, Never>?
     private var requiresSMCCleanup = false
     private var monitoringTask: Task<Void, Never>?
     private var sleepObserver: (any NSObjectProtocol)?
@@ -158,40 +164,107 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
         context: PluginRuntimeContext = PluginRuntimeContext(pluginID: "battery-charge-limit"),
         reader: any BatteryChargeLimitReading = BatteryChargeLimitReader(),
         writer: (any BatteryChargeLimitWriting)? = nil,
-        localization: PluginLocalization = PluginLocalization(bundle: .main)
+        localization: PluginLocalization = PluginLocalization(bundle: .main),
+        pollingInterval: Duration = .seconds(5),
+        pollingTolerance: Duration = .seconds(1)
     ) {
         self.localization = localization
         self.store = BatteryChargeLimitStore(storage: context.storage)
         self.reader = reader
         self.writer = writer ?? BatteryChargeLimitWriter(resourceBundle: context.resourceBundle)
+        self.pollingInterval = pollingInterval
+        self.pollingTolerance = pollingTolerance
     }
 
     // MARK: - Lifecycle
 
     func activate(context: PluginRuntimeContext) {
+        isActivated = true
         batterySnapshot = reader.readSnapshot()
 
-        // Re-assert the persisted mode after app restart. SMC keys can be
-        // reset by firmware across sleep/hibernation, so on launch we
-        // re-apply whatever the user last had configured.
         if store.isEnabled {
-            capabilities = writer.probeCapabilities()
-            startActiveMonitoring()
-            applyCurrentMode(reason: "activate")
+            registerSleepWakeObservers()
+            reconcileMonitoring()
+            enqueueHardwareTask { [weak self] generation in
+                guard let self, self.isActivated, self.store.isEnabled else { return }
+                let caps = await self.writer.probeCapabilitiesAsync()
+                guard !Task.isCancelled, self.isActivated, self.store.isEnabled,
+                      self.hardwareGeneration == generation else { return }
+                self.capabilities = caps
+                _ = await self.applyCurrentModeAsync(reason: "activate", generation: generation)
+            }
         }
     }
 
     func deactivate(reason: PluginDeactivationReason) {
+        isActivated = false
+        cancelPendingHardwareTask()
         stopActiveMonitoring()
         if reason.requiresStateCleanup {
             restoreUnrestrictedChargingIfNeeded(reason: String(describing: reason), requireInstalledHelper: true)
         }
     }
 
+    func applicationActivityStateDidChange(_ state: PluginApplicationActivityState) {
+        guard activityState != state else { return }
+        activityState = state
+        reconcileMonitoring()
+    }
+
+    private var shouldPollWhileNonInteractive: Bool {
+        store.mode == .charging || store.mode == .discharging
+    }
+
+    private var shouldRunMonitoring: Bool {
+        store.isEnabled && (activityState.allowsBackgroundWork || shouldPollWhileNonInteractive)
+    }
+
+    private func reconcileMonitoring() {
+        if shouldRunMonitoring {
+            startMonitoring()
+        } else {
+            stopMonitoring()
+        }
+    }
+
+    private func cancelPendingHardwareTask() {
+        hardwareGeneration &+= 1
+        pendingHardwareTask?.cancel()
+        pendingHardwareTask = nil
+    }
+
+    private func enqueueHardwareTask(_ operation: @escaping @MainActor (UInt64) async -> Void) {
+        cancelPendingHardwareTask()
+        let generation = hardwareGeneration
+        pendingHardwareTask = Task { @MainActor [weak self] in
+            defer {
+                if self?.hardwareGeneration == generation {
+                    self?.pendingHardwareTask = nil
+                }
+            }
+            guard let self, !Task.isCancelled, self.hardwareGeneration == generation else { return }
+            await operation(generation)
+        }
+    }
+
+    func waitForPendingHardware() async {
+        while let task = pendingHardwareTask {
+            await task.value
+        }
+    }
+
     func refresh() {
-        batterySnapshot = reader.readSnapshot()
-        evaluateAutoTransitions()
-        onStateChange?()
+        let newSnapshot = reader.readSnapshot()
+        let changed = newSnapshot != batterySnapshot
+        batterySnapshot = newSnapshot
+        if store.isEnabled, pendingHardwareTask == nil {
+            enqueueHardwareTask { [weak self] generation in
+                await self?.evaluateAutoTransitionsAsync(generation: generation)
+            }
+        }
+        if changed {
+            onStateChange?()
+        }
     }
 
     // MARK: - Panel row
@@ -421,7 +494,10 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
 
         case let .setSlider(controlID, value, phase):
             guard controlID == ControlID.limitSlider, phase == .ended else { return }
-            handleLimitChange(Int(value))
+            let percent = Int(value)
+            enqueueHardwareTask { [weak self] generation in
+                _ = await self?.handleLimitChangeAsync(percent, generation: generation)
+            }
 
         case let .invokeAction(controlID):
             handleInvokeAction(controlID)
@@ -441,7 +517,10 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
               controlID == ControlID.limitSlider,
               phase == .committed
         else { return }
-        handleLimitChange(Int(value.rounded()))
+        let percent = Int(value.rounded())
+        enqueueHardwareTask { [weak self] generation in
+            _ = await self?.handleLimitChangeAsync(percent, generation: generation)
+        }
     }
     func handleShortcutAction(id: String) {}
 
@@ -455,27 +534,32 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
 
         return ActionExecutionHandle { [weak self] in
             guard let self else { return .cancelled }
-            return self.performCanonicalAction(invocation)
+            return await self.performCanonicalAction(invocation)
         }
     }
 
     private func performCanonicalAction(
         _ invocation: ActionInvocation
-    ) -> ActionExecutionResult {
+    ) async -> ActionExecutionResult {
         guard invocation.mode != .background || writer.isInstalledHelperAvailable else {
             return .failed(message: PluginKitLocalization.actionUnavailable)
         }
 
-        let succeeded: Bool
+        cancelPendingHardwareTask()
+        let generation = hardwareGeneration
+        let succeeded: Bool?
         switch invocation.reference.key.actionID {
         case ActionID.setEnabled:
             guard case let .boolean(enabled)? = invocation.reference.parameters[ActionParameterID.enabled] else {
                 return .failed(message: PluginKitLocalization.actionInvalidParameters)
             }
             if enabled, store.isEnabled {
-                succeeded = applyCurrentMode(reason: "canonical-set-enabled-reassert") == nil
+                succeeded = await applyCurrentModeAsync(
+                    reason: "canonical-set-enabled-reassert",
+                    generation: generation
+                ).map { $0 == nil }
             } else {
-                succeeded = handleEnableToggle(enabled)
+                succeeded = await handleEnableToggleAsync(enabled, generation: generation)
             }
         case ActionID.setLimit:
             guard case let .integer(limit)? = invocation.reference.parameters[ActionParameterID.limit],
@@ -483,17 +567,20 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
                   limit <= BatteryChargeLimits.maximumPercent else {
                 return .failed(message: PluginKitLocalization.actionInvalidParameters)
             }
-            succeeded = handleLimitChange(Int(limit))
+            succeeded = await handleLimitChangeAsync(Int(limit), generation: generation)
         case ActionID.hold:
-            succeeded = setModeFromAction(.holdAtLimit)
+            succeeded = await setModeFromActionAsync(.holdAtLimit, generation: generation)
         case ActionID.resume:
-            succeeded = setModeFromAction(.charging)
+            succeeded = await setModeFromActionAsync(.charging, generation: generation)
         case ActionID.discharge:
-            succeeded = setModeFromAction(.discharging)
+            succeeded = await setModeFromActionAsync(.discharging, generation: generation)
         default:
             return .failed(message: PluginKitLocalization.actionInvalidParameters)
         }
 
+        guard let succeeded, !Task.isCancelled, hardwareGeneration == generation else {
+            return .cancelled
+        }
         let failureMessage = lastErrorMessage ?? PluginKitLocalization.actionUnavailable
         return succeeded ? .succeeded() : .failed(message: failureMessage)
     }
@@ -594,13 +681,11 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
 
     // MARK: - User Actions
 
-    @discardableResult
-    private func handleEnableToggle(_ value: Bool) -> Bool {
+    private func handleEnableToggleAsync(_ value: Bool, generation: UInt64) async -> Bool? {
         if value {
-            // Probe capabilities lazily — the helper install prompt happens
-            // on first call. Surface a clear error if the hardware can't be
-            // inhibited.
-            capabilities = writer.probeCapabilities()
+            let caps = await writer.probeCapabilitiesAsync()
+            guard !Task.isCancelled, hardwareGeneration == generation else { return nil }
+            capabilities = caps
             if !capabilities.canInhibit && writer.isHelperAvailable {
                 lastError = .hardware(.noSupportedSMCKey, rollbackError: nil)
                 onStateChange?()
@@ -610,21 +695,23 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
         var candidate = store.state
         candidate.isEnabled = value
         candidate.mode = .holdAtLimit
-        return transition(to: candidate, reason: value ? "user-enable" : "user-disable")
+        return await transitionAsync(to: candidate, reason: value ? "user-enable" : "user-disable", generation: generation)
     }
 
-    @discardableResult
-    private func handleLimitChange(_ percent: Int) -> Bool {
+    private func handleLimitChangeAsync(_ percent: Int, generation: UInt64) async -> Bool? {
         var candidate = store.state
         candidate.limitPercent = percent
         if candidate.isEnabled { candidate.mode = .holdAtLimit }
-        return transition(to: candidate, reason: "limit-change")
+        return await transitionAsync(to: candidate, reason: "limit-change", generation: generation)
     }
 
     private func handleInvokeAction(_ controlID: String) {
         switch controlID {
         case ControlID.enableAction:
-            handleEnableToggle(!store.isEnabled)
+            let nextEnabled = !store.isEnabled
+            enqueueHardwareTask { [weak self] generation in
+                _ = await self?.handleEnableToggleAsync(nextEnabled, generation: generation)
+            }
 
         case ControlID.chargeAction:
             handleChargeActionTap()
@@ -658,7 +745,9 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
             // Treat as "stop discharging and hold at current level."
             targetMode = .holdAtLimit
         }
-        _ = setModeFromAction(targetMode)
+        enqueueHardwareTask { [weak self] generation in
+            _ = await self?.setModeFromActionAsync(targetMode, generation: generation)
+        }
     }
 
     private func handleDischargeActionTap() {
@@ -666,7 +755,9 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
         let targetMode: BatteryChargeMode = store.mode == .discharging
             ? .holdAtLimit
             : .discharging
-        _ = setModeFromAction(targetMode)
+        enqueueHardwareTask { [weak self] generation in
+            _ = await self?.setModeFromActionAsync(targetMode, generation: generation)
+        }
     }
 
     private var actionConfirmation: ActionConfirmation {
@@ -711,12 +802,11 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
         )
     }
 
-    @discardableResult
-    private func setModeFromAction(_ mode: BatteryChargeMode) -> Bool {
+    private func setModeFromActionAsync(_ mode: BatteryChargeMode, generation: UInt64) async -> Bool? {
         guard store.isEnabled else { return false }
         var candidate = store.state
         candidate.mode = mode
-        return transition(to: candidate, reason: "canonical-action")
+        return await transitionAsync(to: candidate, reason: "canonical-action", generation: generation)
     }
 
     private func actionFailureMessage(
@@ -736,36 +826,52 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
     // MARK: - State Application
 
     @discardableResult
-    private func applyCurrentMode(reason: String) -> BatteryChargeWriteError? {
-        apply(store.state, reason: reason)
+    private func applyCurrentModeAsync(reason: String, generation: UInt64) async -> BatteryChargeWriteError?? {
+        await applyAsync(store.state, reason: reason, generation: generation)
     }
 
     @discardableResult
-    private func apply(
+    private func applyAsync(
         _ state: BatteryChargeLimitState,
-        reason: String
-    ) -> BatteryChargeWriteError? {
+        reason: String,
+        generation: UInt64
+    ) async -> BatteryChargeWriteError?? {
+        guard !Task.isCancelled, hardwareGeneration == generation else { return .none }
         guard state.isEnabled else {
-            return restoreUnrestrictedCharging(reason: reason, requireInstalledHelper: false)
+            return await restoreUnrestrictedChargingAsync(
+                reason: reason,
+                requireInstalledHelper: false,
+                generation: generation
+            )
         }
 
         let error: BatteryChargeWriteError?
         switch state.mode {
         case .holdAtLimit:
-            let dischargeError = setForceDischarge(false)
-            let inhibitError = inhibitCharging(limitPercent: state.limitPercent)
+            guard let dischargeError = await setForceDischargeAsync(false, generation: generation),
+                  let inhibitError = await inhibitChargingAsync(limitPercent: state.limitPercent, generation: generation)
+            else { return .none }
             error = dischargeError ?? inhibitError
 
         case .charging:
-            error = restoreUnrestrictedCharging(reason: reason, requireInstalledHelper: false)
+            guard let restoreError = await restoreUnrestrictedChargingAsync(
+                reason: reason,
+                requireInstalledHelper: false,
+                generation: generation
+            ) else { return .none }
+            error = restoreError
 
         case .discharging:
-            // Force-discharge implies the inhibit keys must also be set so
-            // the adapter doesn't fight us by charging back up.
-            let inhibitError = inhibitCharging(limitPercent: state.limitPercent)
-            let dischargeError = setForceDischarge(true)
+            guard let inhibitError = await inhibitChargingAsync(limitPercent: state.limitPercent, generation: generation),
+                  let dischargeError = await setForceDischargeAsync(true, generation: generation)
+            else { return .none }
             error = inhibitError ?? dischargeError
         }
+        guard !Task.isCancelled, hardwareGeneration == generation else { return .none }
+        return .some(finishApply(error: error, reason: reason))
+    }
+
+    private func finishApply(error: BatteryChargeWriteError?, reason: String) -> BatteryChargeWriteError? {
         if let error {
             lastError = .hardware(error, rollbackError: nil)
             BatteryChargeLimitLog.plugin.error("Mode apply failed (\(reason, privacy: .public)): \(self.localizedDescription(for: error), privacy: .public)")
@@ -776,40 +882,72 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
         return error
     }
 
-    private func transition(
+    private func transitionAsync(
         to candidate: BatteryChargeLimitState,
-        reason: String
-    ) -> Bool {
+        reason: String,
+        generation: UInt64
+    ) async -> Bool? {
+        guard !Task.isCancelled, hardwareGeneration == generation else { return nil }
         let previous = store.state
         let requiresHardwareApplication = candidate.isEnabled || previous.isEnabled
-        if requiresHardwareApplication, let targetError = apply(candidate, reason: reason) {
-            let rollbackError = apply(previous, reason: "\(reason)-hardware-rollback")
-            lastError = .hardware(targetError, rollbackError: rollbackError)
-            onStateChange?()
-            return false
+        if requiresHardwareApplication {
+            guard let applyOutcome = await applyAsync(candidate, reason: reason, generation: generation) else {
+                return nil
+            }
+            if let targetError = applyOutcome {
+                guard let rollbackOutcome = await applyAsync(
+                    previous,
+                    reason: "\(reason)-hardware-rollback",
+                    generation: generation
+                ) else { return nil }
+                lastError = .hardware(targetError, rollbackError: rollbackOutcome)
+                onStateChange?()
+                return false
+            }
         }
+        guard !Task.isCancelled, hardwareGeneration == generation else { return nil }
 
         let persistenceResult = store.commit(candidate)
         guard persistenceResult == .committed else {
-            let hardwareRollbackError = requiresHardwareApplication
-                ? apply(previous, reason: "\(reason)-persistence-rollback")
-                : nil
-            let storageRollbackSucceeded: Bool
-            if case let .rejected(rollbackSucceeded) = persistenceResult {
-                storageRollbackSucceeded = rollbackSucceeded
+            let hardwareRollbackError: BatteryChargeWriteError?
+            if requiresHardwareApplication {
+                guard let rollbackOutcome = await applyAsync(
+                    previous,
+                    reason: "\(reason)-persistence-rollback",
+                    generation: generation
+                ) else { return nil }
+                hardwareRollbackError = rollbackOutcome
             } else {
-                storageRollbackSucceeded = true
+                hardwareRollbackError = nil
             }
-            lastError = .persistence(
-                storageRollbackSucceeded: storageRollbackSucceeded,
-                hardwareRollbackError: hardwareRollbackError
-            )
-            onStateChange?()
-            return false
+            return finishPersistenceFailure(persistenceResult, hardwareRollbackError: hardwareRollbackError)
         }
 
-        if candidate.isEnabled {
-            startActiveMonitoring()
+        return finishTransition(isEnabled: candidate.isEnabled)
+    }
+
+    private func finishPersistenceFailure(
+        _ persistenceResult: BatteryChargeLimitStoreCommitResult,
+        hardwareRollbackError: BatteryChargeWriteError?
+    ) -> Bool {
+        let storageRollbackSucceeded: Bool
+        if case let .rejected(rollbackSucceeded) = persistenceResult {
+            storageRollbackSucceeded = rollbackSucceeded
+        } else {
+            storageRollbackSucceeded = true
+        }
+        lastError = .persistence(
+            storageRollbackSucceeded: storageRollbackSucceeded,
+            hardwareRollbackError: hardwareRollbackError
+        )
+        onStateChange?()
+        return false
+    }
+
+    private func finishTransition(isEnabled: Bool) -> Bool {
+        if isEnabled {
+            registerSleepWakeObservers()
+            reconcileMonitoring()
         } else {
             stopActiveMonitoring()
         }
@@ -821,26 +959,23 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
     /// Automatic mode transitions driven by battery level changes.
     /// Crucially, we DO NOT transition out of `.holdAtLimit` here — the user's
     /// design choice is that "below limit, charging stays off until manual resume."
-    private func evaluateAutoTransitions() {
+    private func evaluateAutoTransitionsAsync(generation: UInt64) async {
         guard store.isEnabled, let level = batterySnapshot.levelPercent else { return }
 
         switch store.mode {
         case .charging where level >= store.limitPercent:
             var candidate = store.state
             candidate.mode = .holdAtLimit
-            _ = transition(to: candidate, reason: "auto-reached-limit")
+            _ = await transitionAsync(to: candidate, reason: "auto-reached-limit", generation: generation)
 
         case .discharging where level <= store.limitPercent:
             var candidate = store.state
             candidate.mode = .holdAtLimit
-            _ = transition(to: candidate, reason: "auto-discharged-to-limit")
+            _ = await transitionAsync(to: candidate, reason: "auto-discharged-to-limit", generation: generation)
 
         case .holdAtLimit:
-            // Re-assert the inhibit periodically — firmware can reset SMC
-            // keys across sleep, adapter unplug/replug, and rare hibernation
-            // events. Cheap to re-issue.
             if batterySnapshot.state == .charging {
-                applyCurrentMode(reason: "re-assert-inhibit")
+                await applyCurrentModeAsync(reason: "re-assert-inhibit", generation: generation)
             }
 
         default:
@@ -850,24 +985,27 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
 
     // MARK: - Monitoring
 
-    private func startActiveMonitoring() {
-        startMonitoring()
-        registerSleepWakeObservers()
-    }
-
     private func stopActiveMonitoring() {
         unregisterSleepWakeObservers()
         stopMonitoring()
     }
 
     private func startMonitoring() {
-        guard monitoringTask == nil else { return }
+        guard shouldRunMonitoring, monitoringTask == nil else { return }
         monitoringTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                self?.batterySnapshot = self?.reader.readSnapshot() ?? .empty
-                self?.evaluateAutoTransitions()
-                self?.onStateChange?()
-                try? await Task.sleep(for: .seconds(5))
+                guard let self, self.shouldRunMonitoring else { return }
+                let newSnapshot = self.reader.readSnapshot()
+                let changed = newSnapshot != self.batterySnapshot
+                self.batterySnapshot = newSnapshot
+                if self.pendingHardwareTask == nil {
+                    await self.evaluateAutoTransitionsAsync(generation: self.hardwareGeneration)
+                }
+                guard !Task.isCancelled, self.shouldRunMonitoring else { return }
+                if changed {
+                    self.onStateChange?()
+                }
+                try? await Task.sleep(for: self.pollingInterval, tolerance: self.pollingTolerance)
             }
         }
     }
@@ -911,11 +1049,15 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
         BatteryChargeLimitLog.plugin.info("System will sleep — current mode: \(String(describing: self.store.mode), privacy: .public)")
     }
 
-    private func handleSystemDidWake() {
-        guard store.isEnabled else { return }
+    func handleSystemDidWake() {
+        guard isActivated, store.isEnabled else { return }
         batterySnapshot = reader.readSnapshot()
-        applyCurrentMode(reason: "did-wake")
-        BatteryChargeLimitLog.plugin.info("System did wake — re-asserted mode: \(String(describing: self.store.mode), privacy: .public)")
+        enqueueHardwareTask { [weak self] generation in
+            guard let self, self.isActivated, self.store.isEnabled else { return }
+            guard await self.applyCurrentModeAsync(reason: "did-wake", generation: generation) != nil,
+                  !Task.isCancelled, self.isActivated, self.hardwareGeneration == generation else { return }
+            BatteryChargeLimitLog.plugin.info("System did wake — re-asserted mode: \(String(describing: self.store.mode), privacy: .public)")
+        }
     }
 
     // MARK: - Panel Builder
@@ -1101,26 +1243,26 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
         error.localizedDescription(localization: localization)
     }
 
-    @discardableResult
-    private func inhibitCharging(limitPercent: Int) -> BatteryChargeWriteError? {
-        let error = writer.inhibitCharging(limitPercent: limitPercent)
-        markCleanupRequiredIfNeeded(after: error)
-        return error
+    private func inhibitChargingAsync(limitPercent: Int, generation: UInt64) async -> BatteryChargeWriteError?? {
+        let previousCleanup = requiresSMCCleanup
+        requiresSMCCleanup = true
+        let error = await writer.inhibitChargingAsync(limitPercent: limitPercent)
+        guard !Task.isCancelled, hardwareGeneration == generation else { return .none }
+        if let error, !error.mayHaveChangedSMCState {
+            requiresSMCCleanup = previousCleanup
+        }
+        return .some(error)
     }
 
-    @discardableResult
-    private func setForceDischarge(_ on: Bool) -> BatteryChargeWriteError? {
-        let error = writer.setForceDischarge(on)
-        if on {
-            markCleanupRequiredIfNeeded(after: error)
+    private func setForceDischargeAsync(_ on: Bool, generation: UInt64) async -> BatteryChargeWriteError?? {
+        let previousCleanup = requiresSMCCleanup
+        if on { requiresSMCCleanup = true }
+        let error = await writer.setForceDischargeAsync(on)
+        guard !Task.isCancelled, hardwareGeneration == generation else { return .none }
+        if on, let error, !error.mayHaveChangedSMCState {
+            requiresSMCCleanup = previousCleanup
         }
-        return error
-    }
-
-    private func markCleanupRequiredIfNeeded(after error: BatteryChargeWriteError?) {
-        if error == nil || error?.mayHaveChangedSMCState == true {
-            requiresSMCCleanup = true
-        }
+        return .some(error)
     }
 
     private func restoreUnrestrictedChargingIfNeeded(reason: String, requireInstalledHelper: Bool) {
@@ -1129,22 +1271,38 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding {
             return
         }
 
-        _ = restoreUnrestrictedCharging(reason: reason, requireInstalledHelper: requireInstalledHelper)
-    }
-
-    @discardableResult
-    private func restoreUnrestrictedCharging(
-        reason: String,
-        requireInstalledHelper: Bool
-    ) -> BatteryChargeWriteError? {
         guard !requireInstalledHelper || writer.isInstalledHelperAvailable else {
             BatteryChargeLimitLog.plugin.info("Skipped SMC charge cleanup for \(reason, privacy: .public); helper is not installed")
-            return nil
+            return
         }
 
         let dischargeError = writer.setForceDischarge(false)
         let resumeError = writer.resumeCharging()
+        _ = finishRestoreUnrestrictedCharging(dischargeError: dischargeError, resumeError: resumeError, reason: reason)
+    }
 
+    private func restoreUnrestrictedChargingAsync(
+        reason: String,
+        requireInstalledHelper: Bool,
+        generation: UInt64
+    ) async -> BatteryChargeWriteError?? {
+        guard !requireInstalledHelper || writer.isInstalledHelperAvailable else {
+            BatteryChargeLimitLog.plugin.info("Skipped SMC charge cleanup for \(reason, privacy: .public); helper is not installed")
+            return .some(nil)
+        }
+
+        let dischargeError = await writer.setForceDischargeAsync(false)
+        guard !Task.isCancelled, hardwareGeneration == generation else { return .none }
+        let resumeError = await writer.resumeChargingAsync()
+        guard !Task.isCancelled, hardwareGeneration == generation else { return .none }
+        return .some(finishRestoreUnrestrictedCharging(dischargeError: dischargeError, resumeError: resumeError, reason: reason))
+    }
+
+    private func finishRestoreUnrestrictedCharging(
+        dischargeError: BatteryChargeWriteError?,
+        resumeError: BatteryChargeWriteError?,
+        reason: String
+    ) -> BatteryChargeWriteError? {
         if resumeError == nil && dischargeError == nil {
             requiresSMCCleanup = false
             BatteryChargeLimitLog.plugin.info("Cleared SMC charge-control state for \(reason, privacy: .public)")

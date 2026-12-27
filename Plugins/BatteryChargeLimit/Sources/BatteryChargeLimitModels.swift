@@ -182,4 +182,26 @@ protocol BatteryChargeLimitWriting: AnyObject {
     @MainActor @discardableResult func inhibitCharging(limitPercent: Int) -> BatteryChargeWriteError?
     @MainActor @discardableResult func resumeCharging() -> BatteryChargeWriteError?
     @MainActor @discardableResult func setForceDischarge(_ on: Bool) -> BatteryChargeWriteError?
+    @MainActor func probeCapabilitiesAsync() async -> BatterySMCCapabilities
+    @MainActor @discardableResult func inhibitChargingAsync(limitPercent: Int) async -> BatteryChargeWriteError?
+    @MainActor @discardableResult func resumeChargingAsync() async -> BatteryChargeWriteError?
+    @MainActor @discardableResult func setForceDischargeAsync(_ on: Bool) async -> BatteryChargeWriteError?
+}
+
+extension BatteryChargeLimitWriting {
+    @MainActor func probeCapabilitiesAsync() async -> BatterySMCCapabilities {
+        probeCapabilities()
+    }
+
+    @MainActor @discardableResult func inhibitChargingAsync(limitPercent: Int) async -> BatteryChargeWriteError? {
+        inhibitCharging(limitPercent: limitPercent)
+    }
+
+    @MainActor @discardableResult func resumeChargingAsync() async -> BatteryChargeWriteError? {
+        resumeCharging()
+    }
+
+    @MainActor @discardableResult func setForceDischargeAsync(_ on: Bool) async -> BatteryChargeWriteError? {
+        setForceDischarge(on)
+    }
 }
