@@ -24,7 +24,7 @@ private struct ActivityBarPluginProvider: PluginProvider {
 }
 
 @MainActor
-final class ActivityBarPlugin: MacToolsPlugin, PluginActionProviding, PluginActionPermissionProviding {
+final class ActivityBarPlugin: MacToolsPlugin, PluginApplicationActivityStateHandling, PluginActionProviding, PluginActionPermissionProviding {
     var panelItems: [PluginPanelItem] {
         return [
             .row(id: "control", initialPlacement: .featurePanel,
@@ -122,6 +122,10 @@ final class ActivityBarPlugin: MacToolsPlugin, PluginActionProviding, PluginActi
         self.controller.onStatisticsChange = { [weak self] in
             guard let self, !self.visiblePanelItemIDs.isEmpty else { return }
             self.onStateChange?()
+        }
+        self.controller.hasVisibleStatisticsSurface = { [weak self] in
+            guard let self else { return false }
+            return !self.visiblePanelItemIDs.isEmpty
         }
     }
 
@@ -277,6 +281,10 @@ final class ActivityBarPlugin: MacToolsPlugin, PluginActionProviding, PluginActi
 
     func refresh() {
         controller.refresh()
+    }
+
+    func applicationActivityStateDidChange(_ state: PluginApplicationActivityState) {
+        controller.setApplicationActivityState(state)
     }
 
     func handleAction(_ action: PluginPanelAction) {

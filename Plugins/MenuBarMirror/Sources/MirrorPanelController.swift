@@ -46,6 +46,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
     @Published private(set) var dimmed: Set<String> = []
     @Published private(set) var barHidden = false
     private var refreshTask: Task<Void, Never>?
+    private var allowsBackgroundWork = true
     private var clickTask: Task<Void, Never>?
     private var interactionID: UUID?
     private weak var ownedPopover: NSPopover?
@@ -168,8 +169,24 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
         return true
     }
 
+    func setApplicationActivityState(_ state: PluginApplicationActivityState) {
+        let allowed = state.allowsBackgroundWork
+        guard allowsBackgroundWork != allowed else { return }
+        allowsBackgroundWork = allowed
+        if allowed {
+            if let display, panel != nil {
+                startRefreshing(display)
+            }
+        } else {
+            refreshTask?.cancel()
+            refreshTask = nil
+        }
+    }
+
     private func startRefreshing(_ target: MirrorDisplay) {
         refreshTask?.cancel()
+        refreshTask = nil
+        guard allowsBackgroundWork else { return }
         let blend = layout.blendIcons == true
         let initialItems = snapshot?.items ?? []
         refreshTask = Task.detached(priority: .userInitiated) { [weak self, source] in
@@ -204,7 +221,7 @@ final class MirrorPanelController: NSObject, ObservableObject, NSWindowDelegate 
 
     // A nil style pauses reading the strip during interaction.
     private func nextRefreshStyle(on target: MirrorDisplay) -> Bool? {
-        guard !Task.isCancelled, display == target, checkPermissions(),
+        guard !Task.isCancelled, allowsBackgroundWork, display == target, checkPermissions(),
               clickTask == nil, dragStart == nil, !editing || snapshot == nil else { return nil }
         return layout.blendIcons == true
     }

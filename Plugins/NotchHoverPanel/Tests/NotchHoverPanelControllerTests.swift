@@ -776,6 +776,56 @@ final class NotchHoverPanelControllerTests: XCTestCase {
         XCTAssertTrue(showDelayRow.keywords.contains("dwell-token"))
     }
 
+    func testMouseMonitoringRequiresSupportedDisplayAndInteractiveActivity() {
+        let screens = TestState([NotchHoverScreenSnapshot]())
+        let mouse = TestState(NSPoint.zero)
+        let controller = NotchHoverPanelController(
+            storage: NotchHoverMemoryStorage(),
+            screensProvider: { screens.value },
+            mouseLocationProvider: { mouse.value }
+        )
+        let plugin = NotchHoverPanelPlugin(controller: controller)
+        defer { plugin.deactivate(reason: .hostShutdown) }
+
+        var isPanelVisible = false
+        var dismissals = 0
+        controller.isPresentedMenuBarPanelVisible = { isPanelVisible }
+        controller.requestMenuBarPanelPresentation = { _ in
+            isPanelVisible = true
+            return true
+        }
+        controller.requestMenuBarPanelDismissal = { _ in
+            dismissals += 1
+            isPanelVisible = false
+            return true
+        }
+
+        plugin.activate(context: PluginRuntimeContext(pluginID: "notch-hover"))
+        XCTAssertFalse(controller.isMouseMonitoringActive, "Non-notch displays must install no mouse monitors.")
+
+        screens.value = [Self.notchScreenSnapshot()]
+        plugin.refresh()
+        XCTAssertTrue(controller.isMouseMonitoringActive)
+
+        controller.setShowDelay(0)
+        mouse.value = Self.triggerPoint
+        controller.handlePointerLocation(mouse.value)
+        waitForScheduledWork()
+        XCTAssertTrue(controller.snapshot.isPanelVisible)
+
+        plugin.applicationActivityStateDidChange(.displayAsleep)
+        XCTAssertFalse(controller.isMouseMonitoringActive)
+        XCTAssertFalse(controller.snapshot.isPanelVisible)
+        XCTAssertEqual(dismissals, 1)
+
+        plugin.applicationActivityStateDidChange(.interactive)
+        XCTAssertTrue(controller.isMouseMonitoringActive)
+
+        screens.value = []
+        plugin.refresh()
+        XCTAssertFalse(controller.isMouseMonitoringActive)
+    }
+
     private func makeController(storage: NotchHoverMemoryStorage) -> NotchHoverPanelController {
         NotchHoverPanelController(
             storage: storage,

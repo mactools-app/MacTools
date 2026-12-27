@@ -26,6 +26,7 @@ protocol NotchHoverPanelControlling: AnyObject, PluginMenuBarPanelPresenting,
     func activate()
     func deactivate()
     func refresh()
+    func setApplicationActivityState(_ state: PluginApplicationActivityState)
     func setPanelStyleSelectionSupported(_ supported: Bool)
     func setEnabled(_ isEnabled: Bool)
     func setShowsMenuBarIcon(_ showsMenuBarIcon: Bool)
@@ -91,7 +92,10 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
     private var verticalTriggerReach: Double
     private var showDelay: Double
     private var hideDelay: Double
+    private var isActivated = false
+    private var allowsBackgroundWork = true
     private var displays: [NotchHoverDisplay] = []
+    private var minimumTriggerY: CGFloat = .infinity
     private var activeDisplay: NotchHoverDisplay?
     private var ownsPanelPresentation = false
     /// True while this controller's own pointer-left close animates.
@@ -211,19 +215,22 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
         )
     }
 
+    var isMouseMonitoringActive: Bool {
+        localMouseMonitor != nil || globalMouseMonitor != nil
+    }
+
     // MARK: - Lifecycle
 
     func activate() {
+        isActivated = true
         installScreenObserver()
         installMenuTrackingObserver()
         refreshDisplays()
         applyMenuBarIconVisibility()
-        if isEnabled {
-            startMouseMonitoring()
-        }
     }
 
     func deactivate() {
+        isActivated = false
         cancelScheduledInteractions()
         stopMouseMonitoring()
         if let screenObserver {
@@ -254,6 +261,16 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
         onStateChange?()
     }
 
+    func setApplicationActivityState(_ state: PluginApplicationActivityState) {
+        let allowed = state.allowsBackgroundWork
+        guard allowsBackgroundWork != allowed else { return }
+        allowsBackgroundWork = allowed
+        reconcileMouseMonitoring()
+        if !allowed {
+            dismissOwnedPanel(animated: false)
+        }
+    }
+
     // MARK: - Preferences
 
     func setEnabled(_ isEnabled: Bool) {
@@ -263,7 +280,6 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
 
         if isEnabled {
             refreshDisplays()
-            startMouseMonitoring()
         } else {
             cancelScheduledInteractions()
             stopMouseMonitoring()
@@ -365,11 +381,7 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
         storage.set(hideDelay, forKey: StorageKey.hideDelay)
 
         refreshDisplays()
-        if isEnabled {
-            startMouseMonitoring()
-        } else {
-            cancelScheduledInteractions()
-            stopMouseMonitoring()
+        if !isEnabled {
             dismissOwnedPanel(animated: true)
         }
         applyMenuBarIconVisibility()
@@ -594,12 +606,26 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
             verticalTriggerReach: appliesClassicGeometry ? CGFloat(verticalTriggerReach) : 0,
             enableBelowTrigger: appliesClassicGeometry ? enableBelowTrigger : false
         )
+        minimumTriggerY = displays
+            .flatMap(\.triggerRects)
+            .map(\.minY)
+            .min() ?? .infinity
         // Keep the active display aligned with the refreshed trigger inventory so
         // removing the lower trigger while the panel is open does not keep it
         // active through stale trigger geometry.
         if let activeDisplay,
            let matching = displays.first(where: { $0.displayID == activeDisplay.displayID }) {
             self.activeDisplay = matching
+        }
+        reconcileMouseMonitoring()
+    }
+
+    private func reconcileMouseMonitoring() {
+        if isActivated && isEnabled && !displays.isEmpty && allowsBackgroundWork {
+            startMouseMonitoring()
+        } else {
+            cancelScheduledInteractions()
+            stopMouseMonitoring()
         }
     }
 
@@ -656,17 +682,28 @@ final class NotchHoverPanelController: NotchHoverPanelControlling {
             matching: Self.mouseEventMask
         ) { [weak self] event in
             MainActor.assumeIsolated {
-                self?.handlePointerLocation(NSEvent.mouseLocation)
+                self?.handleMouseEvent()
             }
             return event
         }
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: Self.mouseEventMask
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handlePointerLocation(NSEvent.mouseLocation)
+            MainActor.assumeIsolated {
+                self?.handleMouseEvent()
             }
         }
+    }
+
+    private func handleMouseEvent() {
+        let location = mouseLocationProvider()
+        if !ownsPanelPresentation,
+           !waitsForTriggerExit,
+           showWorkItem == nil,
+           location.y < minimumTriggerY {
+            return
+        }
+        handlePointerLocation(location)
     }
 
     private func stopMouseMonitoring() {

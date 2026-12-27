@@ -10,6 +10,7 @@ protocol DockLockMonitoring: AnyObject {
     @discardableResult
     func start() -> Bool
     func stop()
+    func refreshEnvironment()
 }
 
 enum DockLockCursorBoundary {
@@ -43,9 +44,9 @@ enum DockLockCursorBoundary {
             return nil
         }
 
-        let dockScreenIndices = screens.indices.filter { screens[$0].hostsBottomDock }
+        let hasDockScreen = screens.contains(where: \.hostsBottomDock)
         // If macOS does not expose a unique visible Dock edge, preserve native pointer behavior.
-        guard !dockScreenIndices.isEmpty, !dockScreenIndices.contains(screenIndex) else {
+        guard hasDockScreen, !screens[screenIndex].hostsBottomDock else {
             return nil
         }
 
@@ -93,15 +94,20 @@ final class DockLockMonitor: NSObject, DockLockMonitoring {
         subsystem: Bundle.main.bundleIdentifier ?? "cc.ggbond.mactools",
         category: "DockLockPlugin"
     )
+    private let dockDefaults = UserDefaults(suiteName: "com.apple.dock")
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var eventTapCallbackPointer: UnsafeMutableRawPointer?
-    private var dockPositionTimer: Timer?
-    private var shouldClampPointer = false
+    private var screenObserver: NSObjectProtocol?
+    private var spaceObserver: NSObjectProtocol?
+    private var cachedScreenGeometries: [DockLockCursorBoundary.ScreenGeometry] = []
+    private var cachedPrimaryDisplayHeight: CGFloat = 0
+    private var isClampingActive = false
 
     @discardableResult
     func start() -> Bool {
         guard eventTap == nil else {
+            refreshEnvironment()
             return true
         }
 
@@ -138,9 +144,8 @@ final class DockLockMonitor: NSObject, DockLockMonitoring {
         self.eventTap = eventTap
         self.runLoopSource = runLoopSource
         eventTapCallbackPointer = callbackPointer
-        refreshDockPosition()
-        CGEvent.tapEnable(tap: eventTap, enable: true)
-        startDockPositionPolling()
+        installEnvironmentObservers()
+        refreshEnvironment()
         return true
     }
 
@@ -149,6 +154,7 @@ final class DockLockMonitor: NSObject, DockLockMonitoring {
             return
         }
 
+        removeEnvironmentObservers()
         if let eventTapCallbackPointer {
             let context = Unmanaged<CallbackContext>
                 .fromOpaque(eventTapCallbackPointer)
@@ -166,8 +172,9 @@ final class DockLockMonitor: NSObject, DockLockMonitoring {
             Unmanaged<CallbackContext>.fromOpaque(eventTapCallbackPointer).release()
             self.eventTapCallbackPointer = nil
         }
-        dockPositionTimer?.invalidate()
-        dockPositionTimer = nil
+        cachedScreenGeometries = []
+        cachedPrimaryDisplayHeight = 0
+        isClampingActive = false
     }
 
     private static let eventTapCallback: CGEventTapCallBack = { _, type, event, userInfo in
@@ -182,53 +189,74 @@ final class DockLockMonitor: NSObject, DockLockMonitoring {
 
     private func handle(event: CGEvent, type: CGEventType) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let eventTap {
+            if let eventTap, isClampingActive {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }
             return Unmanaged.passUnretained(event)
         }
 
-        // Auto-hide needs the real screen edge to reveal the Dock, so protection pauses in that mode.
-        guard shouldClampPointer else {
+        guard isClampingActive else {
             return Unmanaged.passUnretained(event)
         }
 
-        let screens = NSScreen.screens
-        let screenGeometries = screens.map {
-            DockLockCursorBoundary.ScreenGeometry(
-                frame: $0.frame,
-                visibleFrame: $0.visibleFrame
-            )
-        }
-        let primaryDisplayHeight = screens.first(where: { $0.frame.minX == 0 && $0.frame.minY == 0 })?.frame.height ?? 0
         if let clampedLocation = DockLockCursorBoundary.clampedQuartzLocation(
             for: event.location,
-            primaryDisplayHeight: primaryDisplayHeight,
-            screens: screenGeometries
+            primaryDisplayHeight: cachedPrimaryDisplayHeight,
+            screens: cachedScreenGeometries
         ) {
             event.location = clampedLocation
         }
         return Unmanaged.passUnretained(event)
     }
 
-    private func startDockPositionPolling() {
-        let timer = Timer(
-            timeInterval: 0.5,
-            target: self,
-            selector: #selector(refreshDockPosition),
-            userInfo: nil,
-            repeats: true
-        )
-        dockPositionTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
+    private func installEnvironmentObservers() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshEnvironment()
+        }
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshEnvironment()
+        }
     }
 
-    @objc private func refreshDockPosition() {
-        let dockDefaults = UserDefaults(suiteName: "com.apple.dock")
-        shouldClampPointer = DockLockDockPreferences.shouldClamp(
+    private func removeEnvironmentObservers() {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+            self.spaceObserver = nil
+        }
+    }
+
+    func refreshEnvironment() {
+        guard let eventTap else { return }
+        let screens = NSScreen.screens
+        let geometries = screens.map {
+            DockLockCursorBoundary.ScreenGeometry(
+                frame: $0.frame,
+                visibleFrame: $0.visibleFrame
+            )
+        }
+        let primaryDisplayHeight = screens
+            .first(where: { $0.frame.minX == 0 && $0.frame.minY == 0 })?
+            .frame.height ?? 0
+        let dockAllowsClamping = DockLockDockPreferences.shouldClamp(
             orientationValue: dockDefaults?.object(forKey: "orientation"),
             autoHideValue: dockDefaults?.object(forKey: "autohide")
         )
+        cachedScreenGeometries = geometries
+        cachedPrimaryDisplayHeight = primaryDisplayHeight
+        isClampingActive = dockAllowsClamping && geometries.count > 1 && primaryDisplayHeight > 0
+        CGEvent.tapEnable(tap: eventTap, enable: isClampingActive)
     }
 }
 
@@ -377,7 +405,9 @@ final class DockLockPlugin:
         monitor.stop()
     }
 
-    func refresh() {}
+    func refresh() {
+        monitor.refreshEnvironment()
+    }
 
     var rowState: PluginPanelRowState {
         PluginPanelRowState(

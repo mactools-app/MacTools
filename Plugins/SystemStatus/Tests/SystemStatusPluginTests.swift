@@ -345,6 +345,36 @@ final class SystemStatusPluginTests: XCTestCase {
         XCTAssertEqual(viewModel.snapshot.history.last?.diskWriteBytesPerSecond, 1_024)
     }
 
+    func testActivityStatePausesSamplingWithGapMarkerAndResumesOnInteractive() async {
+        let sampler = StubSystemStatusSampler()
+        let historyStore = StubSystemStatusHistoryStore()
+        let viewModel = SystemStatusViewModel(
+            sampler: sampler,
+            historyStore: historyStore,
+            schedule: .foregroundRestart
+        )
+        defer { viewModel.stop() }
+        let plugin = SystemStatusPlugin(viewModel: viewModel)
+
+        viewModel.startForeground()
+        await viewModel.refreshSnapshotNow(referenceDate: Date(timeIntervalSince1970: 2_000))
+        let countBeforeSleep = viewModel.snapshot.history.count
+        XCTAssertGreaterThan(countBeforeSleep, 0)
+        XCTAssertNotNil(viewModel.snapshot.history.last?.diskReadBytesPerSecond)
+
+        plugin.applicationActivityStateDidChange(.displayAsleep)
+        XCTAssertTrue(viewModel.activeDemand.isEmpty)
+        XCTAssertEqual(viewModel.snapshot.history.count, countBeforeSleep + 1)
+        XCTAssertNil(viewModel.snapshot.history.last?.cpuUsage)
+        XCTAssertNil(viewModel.snapshot.history.last?.diskReadBytesPerSecond)
+
+        let resumedSample = expectation(description: "Resumed sample after wake")
+        await sampler.observeNextFastCollection { resumedSample.fulfill() }
+        plugin.applicationActivityStateDidChange(.interactive)
+        await fulfillment(of: [resumedSample], timeout: 2)
+        XCTAssertFalse(viewModel.activeDemand.isEmpty)
+    }
+
 }
 
 private actor StubSystemStatusSampler: SystemStatusSampling {

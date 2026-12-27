@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import MacToolsPluginKit
 
 @MainActor
 protocol ActivityBarInputMonitoring: AnyObject {
@@ -9,6 +10,7 @@ protocol ActivityBarInputMonitoring: AnyObject {
 
     func start()
     func stop()
+    func setApplicationActivityState(_ state: PluginApplicationActivityState)
 }
 
 @MainActor
@@ -25,11 +27,34 @@ final class ActivityBarInputMonitor: ActivityBarInputMonitoring {
     private var activeAppSince: Date?
     private var screenTimeTimer: Timer?
     private var workspaceObserver: NSObjectProtocol?
-
-    private nonisolated(unsafe) static var lastScrollTime: Date = .distantPast
+    private var allowsBackgroundWork = true
+    private var lastScrollUptime: TimeInterval = -.infinity
 
     var status: ActivityBarInputMonitorStatus = .idle
     var onEvent: ((ActivityBarInputEvent) -> Void)?
+
+    func setApplicationActivityState(_ state: PluginApplicationActivityState) {
+        let allowed = state.allowsBackgroundWork
+        guard allowsBackgroundWork != allowed else { return }
+        allowsBackgroundWork = allowed
+
+        if let eventTap {
+            CGEvent.tapEnable(tap: eventTap, enable: allowed)
+        }
+
+        guard workspaceObserver != nil else { return }
+
+        if allowed {
+            activeApp = frontmostAppName
+            activeAppSince = Date()
+            startScreenTimeTimer()
+        } else {
+            flushScreenTime()
+            screenTimeTimer?.invalidate()
+            screenTimeTimer = nil
+            activeAppSince = nil
+        }
+    }
 
     func start() {
         guard status != .running else {
@@ -105,7 +130,7 @@ final class ActivityBarInputMonitor: ActivityBarInputMonitoring {
                     .fromOpaque(userInfo)
                     .takeUnretainedValue()
 
-                Task { @MainActor in
+                MainActor.assumeIsolated {
                     monitor.handleCGEvent(type: eventType)
                 }
 
@@ -121,15 +146,19 @@ final class ActivityBarInputMonitor: ActivityBarInputMonitoring {
         eventTap = tap
         runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
+        CGEvent.tapEnable(tap: tap, enable: allowsBackgroundWork)
         status = .running
     }
 
     private func handleCGEvent(type: CGEventType) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let eventTap {
+            if let eventTap, allowsBackgroundWork {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }
+            return
+        }
+
+        guard allowsBackgroundWork else {
             return
         }
 
@@ -139,12 +168,12 @@ final class ActivityBarInputMonitor: ActivityBarInputMonitoring {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             onEvent?(.pointerClick(app: currentActiveAppName()))
         case .scrollWheel:
-            let now = Date()
-            guard now.timeIntervalSince(Self.lastScrollTime) > Timing.scrollGestureGap else {
-                Self.lastScrollTime = now
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - lastScrollUptime > Timing.scrollGestureGap else {
+                lastScrollUptime = now
                 return
             }
-            Self.lastScrollTime = now
+            lastScrollUptime = now
             onEvent?(.scroll(app: currentActiveAppName()))
         default:
             break
@@ -153,7 +182,7 @@ final class ActivityBarInputMonitor: ActivityBarInputMonitoring {
 
     private func startScreenTimeTracking() {
         activeApp = frontmostAppName
-        activeAppSince = Date()
+        activeAppSince = allowsBackgroundWork ? Date() : nil
 
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -168,15 +197,24 @@ final class ActivityBarInputMonitor: ActivityBarInputMonitoring {
                     return
                 }
 
-                self.flushScreenTime()
+                if self.allowsBackgroundWork {
+                    self.flushScreenTime()
+                    self.activeAppSince = Date()
+                }
                 self.activeApp = activatedAppName ?? self.frontmostAppName
-                self.activeAppSince = Date()
             }
         }
 
-        screenTimeTimer = Timer.scheduledTimer(withTimeInterval: Timing.screenTimeFlushInterval, repeats: true) { [weak self] _ in
+        if allowsBackgroundWork {
+            startScreenTimeTimer()
+        }
+    }
+
+    private func startScreenTimeTimer() {
+        screenTimeTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: Timing.screenTimeFlushInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else {
+                guard let self, self.allowsBackgroundWork, self.workspaceObserver != nil else {
                     return
                 }
 
@@ -184,6 +222,8 @@ final class ActivityBarInputMonitor: ActivityBarInputMonitoring {
                 self.activeAppSince = Date()
             }
         }
+        timer.tolerance = 3.0
+        screenTimeTimer = timer
     }
 
     private func flushScreenTime() {

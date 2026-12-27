@@ -232,6 +232,16 @@ final class ActivityBarPluginTests: XCTestCase {
         XCTAssertEqual(reloaded.today.durationSeconds, 10, accuracy: 0.1)
     }
 
+    func testInactiveActivityStateFlushesInputStats() {
+        let harness = makeHarness()
+        harness.inputMonitor.emit(.keystroke(app: "Terminal"))
+
+        harness.plugin.applicationActivityStateDidChange(.displayAsleep)
+
+        let reloaded = ActivityBarStatsStore(storage: harness.storage)
+        XCTAssertEqual(reloaded.today.totalInputs, 1)
+    }
+
     private func makeHarness(
         storage providedStorage: ActivityBarMemoryStorage? = nil,
         codingStats: ActivityBarCodingSessionStore? = nil,
