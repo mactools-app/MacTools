@@ -66,7 +66,10 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                 descriptor: rowDescriptor,
                 state: rowState,
                 action: { [weak self] action in self?.handleRowAction(action) }
-            ),
+            )
+            .onVisibilityChange { [weak self] visible in
+                self?.controller.setPanelVisible(visible)
+            },
         ]
     }
 
@@ -286,6 +289,9 @@ final class AppleMusicLyricsPlugin: MacToolsPlugin {
                 ),
             ]
         )
+        .onVisibilityChange { [weak self] visible in
+            self?.controller.setSettingsVisible(visible)
+        }
     }
 
     var onStateChange: (() -> Void)? {

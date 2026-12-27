@@ -158,7 +158,6 @@ final class AppleShortcutsController: ObservableObject {
             pendingSettingsRefresh = false
             cancelSettingsRefresh()
             cancelIconLoads()
-            discardCachedIcons()
             return
         }
         refreshForSettings(force: false)
@@ -260,6 +259,16 @@ final class AppleShortcutsController: ObservableObject {
             if refreshFolderMemberships {
                 let loadedFolders = try await runner.listFolders()
                 try Task.checkCancellation()
+                guard isCurrent(
+                    lifecycleGeneration: generation,
+                    settingsVisibilityGeneration: expectedSettingsVisibilityGeneration
+                ) else { return }
+
+                let loader = visualMetadataLoader
+                let visualMetadataTask: Task<Result<[UUID: AppleShortcutVisualMetadata], AppleShortcutsVisualMetadataError>, Never>? =
+                    refreshVisualMetadata ? Task { await loader.loadVisualMetadata() } : nil
+                defer { visualMetadataTask?.cancel() }
+
                 memberships = try await loadMemberships(for: loadedFolders)
                 try Task.checkCancellation()
                 guard isCurrent(
@@ -267,9 +276,8 @@ final class AppleShortcutsController: ObservableObject {
                     settingsVisibilityGeneration: expectedSettingsVisibilityGeneration
                 ) else { return }
 
-                let visualMetadataResult = refreshVisualMetadata
-                    ? await visualMetadataLoader.loadVisualMetadata()
-                    : .success([UUID: AppleShortcutVisualMetadata]())
+                let visualMetadataResult = await visualMetadataTask?.value ?? .success([:])
+                try Task.checkCancellation()
                 guard isCurrent(
                     lifecycleGeneration: generation,
                     settingsVisibilityGeneration: expectedSettingsVisibilityGeneration
@@ -320,6 +328,8 @@ final class AppleShortcutsController: ObservableObject {
 
             if libraryIdentity(of: snapshot.discovery.shortcuts) != libraryIdentity(of: discovery.shortcuts) {
                 libraryRevision &+= 1
+                discardCachedIcons()
+                failedIconIDs.removeAll()
             }
             snapshot.discovery = discovery
             snapshot.lastSuccessfulRefresh = now()
@@ -478,6 +488,7 @@ final class AppleShortcutsController: ObservableObject {
         pendingSettingsRefresh = false
         cancelIconLoads()
         discardCachedIcons()
+        failedIconIDs.removeAll()
         snapshot.isRefreshing = false
         snapshot.errorMessage = nil
         snapshot.operationMessage = nil

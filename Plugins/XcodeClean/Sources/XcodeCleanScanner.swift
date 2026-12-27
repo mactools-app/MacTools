@@ -80,6 +80,7 @@ struct LocalXcodeCleanFileSystem: XcodeCleanFileSystemProviding, @unchecked Send
         var status = stat()
         guard lstat(root, &status) == 0, status.st_flags & UInt32(SF_DATALESS) == 0 else { return 0 }
         var total: Int64 = 0
+        var countedHardLinks: Set<HardLinkKey> = []
         var directories = [root]
         while let directory = directories.popLast() {
             if isCancelled() || Task.isCancelled { throw CancellationError() }
@@ -96,10 +97,16 @@ struct LocalXcodeCleanFileSystem: XcodeCleanFileSystemProviding, @unchecked Send
                                   let name = bytes.withUnsafeBytes({ String(bytes: $0.dropLast(), encoding: .utf8) }),
                                   name != ".", name != "..", !name.contains("/") else { continue }
                             let child = directory == "/" ? "/" + name : directory + "/" + name
-                            // Preserve Foundation's package boundary, querying only directories.
-                            let values = try? URL(fileURLWithPath: child, isDirectory: true).resourceValues(forKeys: [.isPackageKey])
-                            if values?.isPackage != true { directories.append(child) }
+                            directories.append(child)
                         } else {
+                            // Hard links are deduped by (devid, fileID) matching DiskCleanDirectoryTreeWalker.
+                            if (entry.linkCount ?? 0) > 1,
+                               let devid = entry.devid,
+                               let fileID = entry.fileID {
+                                guard countedHardLinks.insert(HardLinkKey(devid: devid, fileID: fileID)).inserted else {
+                                    continue
+                                }
+                            }
                             total += max(entry.dataLength ?? 0, 0)
                         }
                     }
@@ -112,6 +119,11 @@ struct LocalXcodeCleanFileSystem: XcodeCleanFileSystemProviding, @unchecked Send
             }
         }
         return total
+    }
+
+    private struct HardLinkKey: Hashable {
+        let devid: UInt64
+        let fileID: UInt64
     }
 
     func itemExists(at path: String) -> Bool {

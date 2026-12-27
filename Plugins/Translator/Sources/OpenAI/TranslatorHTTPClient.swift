@@ -2,6 +2,7 @@ import Foundation
 
 protocol TranslatorHTTPClient: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    func bytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse)
 }
 
 extension URLSession: TranslatorHTTPClient {
@@ -17,6 +18,20 @@ extension URLSession: TranslatorHTTPClient {
         }
 
         return (data, httpResponse)
+    }
+
+    func bytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        guard request.url != nil else { throw OpenAICompatibleClientError.invalidResponse }
+        let (bytes, response) = try await bytes(
+            for: request,
+            delegate: TranslatorRedirectDelegate()
+        )
+
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw OpenAICompatibleClientError.invalidResponse
+        }
+
+        return (bytes, httpResponse)
     }
 }
 

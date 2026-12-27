@@ -199,7 +199,7 @@ struct TranslatorPanelView: View {
             desiredResults = 0
         case let .single(result):
             hasResults = true
-            if result.showsProgress || result.showsRetry {
+            if (result.showsProgress && result.text?.isEmpty != false) || result.showsRetry {
                 hasNonTextSingleResult = true
                 desiredResults = 0
             } else if result.text?.isEmpty == false {
@@ -573,19 +573,43 @@ struct TranslatorPanelView: View {
     ) -> some View {
         Group {
             if result.showsProgress {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(text("panel.resultPlaceholder.translating", "正在翻译..."))
-                        .font(PluginTypography.detail.font)
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, Layout.groupInnerPadding)
-                .padding(.vertical, 14)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                    if height > 0 { singleNonTextResultHeight = height }
+                if let partialText = result.text, !partialText.isEmpty {
+                    let effectiveHeight = max(allocatedHeight, 26)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(partialText)
+                                .font(.system(size: 16.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineSpacing(4)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
+                        .padding(.vertical, 14)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                            singleOutputContentHeight = height
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: effectiveHeight)
+                    .padding(.horizontal, Layout.groupInnerPadding)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(text("panel.resultPlaceholder.translating", "正在翻译..."))
+                            .font(PluginTypography.detail.font)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, Layout.groupInnerPadding)
+                    .padding(.vertical, 14)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                        if height > 0 { singleNonTextResultHeight = height }
+                    }
                 }
             } else if result.showsRetry {
                 HStack(alignment: .top, spacing: 10) {
@@ -758,11 +782,7 @@ struct TranslatorPanelView: View {
             }
             .frame(minHeight: 26)
 
-            if row.showsProgress {
-                Text(text("panel.resultPlaceholder.translating", "正在翻译..."))
-                    .font(PluginTypography.detail.font)
-                    .foregroundStyle(.secondary)
-            } else if row.isError {
+            if row.isError {
                 Text(row.errorMessage ?? text("openAIClient.error.requestFailed", "请求失败，请稍后重试"))
                     .font(PluginTypography.detail.font)
                     .foregroundStyle(Color(nsColor: .systemRed))
@@ -775,6 +795,10 @@ struct TranslatorPanelView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if row.showsProgress {
+                Text(text("panel.resultPlaceholder.translating", "正在翻译..."))
+                    .font(PluginTypography.detail.font)
+                    .foregroundStyle(.secondary)
             } else {
                 Text(text("panel.resultPlaceholder.idle", "等待翻译"))
                     .font(PluginTypography.detail.font)

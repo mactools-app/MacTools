@@ -20,7 +20,8 @@ struct OpenAICompatibleClient: Sendable {
         text: String,
         languageSelection: TranslatorLanguageSelection,
         configuration: OpenAICompatibleConfiguration,
-        apiKey: String
+        apiKey: String,
+        onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> TranslationResult {
         let sourceLanguageName = languageSelection.source?.promptName ?? "Auto Detect"
         let targetLanguageName = languageSelection.target.promptName
@@ -41,33 +42,184 @@ struct OpenAICompatibleClient: Sendable {
                 reasoningEffort: activeReasoningEffort,
                 apiKey: apiKey
             )
-            let (data, response) = try await performRequest(request)
+            let outcome = try await performStreamingOrDataRequest(request, onPartial: onPartial)
 
-            if (200 ... 299).contains(response.statusCode) {
-                let content = try decodeContent(from: data)
+            switch outcome {
+            case let .content(content):
                 return TranslationResult(
                     providerTitle: localization.string("openAIClient.providerTitle", defaultValue: "OpenAI 翻译"),
                     text: content,
                     sourceText: text,
                     languageSelection: languageSelection
                 )
-            }
+            case let .httpError(statusCode, data):
+                let errorPayload = OpenAICompatibleAPIErrorPayload.parse(from: data)
+                if !didRetryWithoutReasoningEffort,
+                   activeReasoningEffort != nil,
+                   statusCode == 400 || statusCode == 422,
+                   errorPayload?.indicatesUnsupportedReasoningEffort == true
+                {
+                    didRetryWithoutReasoningEffort = true
+                    activeReasoningEffort = nil
+                    TranslatorLog.provider.info("retrying translation request without reasoning_effort")
+                    continue
+                }
 
-            let errorPayload = OpenAICompatibleAPIErrorPayload.parse(from: data)
-            if !didRetryWithoutReasoningEffort,
-               activeReasoningEffort != nil,
-               response.statusCode == 400 || response.statusCode == 422,
-               errorPayload?.indicatesUnsupportedReasoningEffort == true
-            {
-                didRetryWithoutReasoningEffort = true
-                activeReasoningEffort = nil
-                TranslatorLog.provider.info("retrying translation request without reasoning_effort")
+                TranslatorLog.provider.error("translation request failed with status \(statusCode, privacy: .public)")
+                throw Self.mapHTTPError(statusCode: statusCode, payload: errorPayload)
+            }
+        }
+    }
+
+    private enum TranslationRequestOutcome {
+        case content(String)
+        case httpError(statusCode: Int, data: Data)
+    }
+
+    private func performStreamingOrDataRequest(
+        _ request: URLRequest,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> TranslationRequestOutcome {
+        do {
+            let (bytes, response) = try await httpClient.bytes(for: request)
+            guard (200 ... 299).contains(response.statusCode) else {
+                let data = try await Self.collectData(from: bytes, expectedLength: response.expectedContentLength)
+                return .httpError(statusCode: response.statusCode, data: data)
+            }
+            if response.mimeType?.lowercased() == "application/json" {
+                let data = try await Self.collectData(from: bytes, expectedLength: response.expectedContentLength)
+                return .content(try decodeContent(from: data))
+            }
+            return .content(try await decodeSSEStream(bytes: bytes, onPartial: onPartial))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .timedOut {
+            TranslatorLog.provider.error("translation request timed out")
+            throw OpenAICompatibleClientError.timedOut
+        } catch let error as OpenAICompatibleClientError {
+            throw error
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            TranslatorLog.provider.error("translation request transport error")
+            throw OpenAICompatibleClientError.requestFailed
+        }
+    }
+
+    private static let maxReservedResponseBytes: Int64 = 4 * 1024 * 1024
+
+    private static func collectData(from bytes: URLSession.AsyncBytes, expectedLength: Int64) async throws -> Data {
+        var data = Data()
+        if expectedLength > 0 {
+            data.reserveCapacity(Int(min(expectedLength, Self.maxReservedResponseBytes)))
+        }
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            data.append(byte)
+        }
+        return data
+    }
+
+    private func decodeSSEStream(
+        bytes: URLSession.AsyncBytes,
+        onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> String {
+        let decoder = JSONDecoder()
+        let clock = ContinuousClock()
+        var content = ""
+        var sawPayload = false
+        var sawRefusal = false
+        var finishReason: String?
+        var sawFirstContentLine = false
+        var bufferedLines: [String] = []
+        var isBufferingJSON = false
+        var lastEmit: ContinuousClock.Instant?
+
+        for try await rawLine in bytes.lines {
+            try Task.checkCancellation()
+            let stripped = rawLine.hasPrefix("\u{FEFF}") ? String(rawLine.dropFirst()) : rawLine
+            let line = stripped.trimmingCharacters(in: .whitespaces)
+            if isBufferingJSON {
+                bufferedLines.append(stripped)
                 continue
             }
-
-            TranslatorLog.provider.error("translation request failed with status \(response.statusCode, privacy: .public)")
-            throw Self.mapHTTPError(statusCode: response.statusCode, payload: errorPayload)
+            guard !line.isEmpty else { continue }
+            if !sawFirstContentLine {
+                sawFirstContentLine = true
+                if line.hasPrefix("{") || line.hasPrefix("[") {
+                    isBufferingJSON = true
+                    bufferedLines.append(stripped)
+                    continue
+                }
+            }
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard !payload.isEmpty else { continue }
+            if payload == "[DONE]" { sawPayload = true; break }
+            sawPayload = true
+            let payloadData = Data(payload.utf8)
+            guard let chunk = try? decoder.decode(OpenAIChatCompletionsStreamChunk.self, from: payloadData) else {
+                throw OpenAICompatibleClientError.parseFailed
+            }
+            if let errorPayload = OpenAICompatibleAPIErrorPayload.parse(from: payloadData) {
+                throw Self.mapSSEError(payload: errorPayload)
+            }
+            guard let choice = chunk.choices?.first else { continue }
+            if let refusal = choice.delta?.refusal?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !refusal.isEmpty {
+                sawRefusal = true
+            }
+            if let messageRefusal = choice.message?.refusal?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !messageRefusal.isEmpty {
+                sawRefusal = true
+            }
+            if let reason = choice.finishReason {
+                finishReason = reason
+            }
+            let deltaText = choice.delta?.content?.combinedText ?? choice.message?.content?.combinedText ?? ""
+            if !deltaText.isEmpty {
+                content.append(deltaText)
+                if let onPartial {
+                    let now = clock.now
+                    if lastEmit == nil || now - lastEmit! >= .milliseconds(40) {
+                        lastEmit = now
+                        onPartial(content)
+                    }
+                }
+            }
         }
+
+        if isBufferingJSON {
+            return try decodeContent(from: Data(bufferedLines.joined(separator: "\n").utf8))
+        }
+        if sawRefusal {
+            throw OpenAICompatibleClientError.refused
+        }
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        if finishReason?.lowercased() == "length" {
+            throw OpenAICompatibleClientError.truncated
+        }
+        throw sawPayload ? OpenAICompatibleClientError.emptyResponse : OpenAICompatibleClientError.parseFailed
+    }
+
+    private static func mapSSEError(payload: OpenAICompatibleAPIErrorPayload) -> OpenAICompatibleClientError {
+        let combined = [payload.code, payload.type, payload.message]
+            .compactMap { $0?.lowercased() }
+            .joined(separator: " ")
+        if combined.contains("rate_limit") || combined.contains("rate limit") {
+            return .rateLimited
+        }
+        if combined.contains("timeout") || combined.contains("timed out") {
+            return .timedOut
+        }
+        if combined.contains("unauthorized") || combined.contains("invalid_api_key") || combined.contains("authentication") {
+            return .unauthorized
+        }
+        return mapHTTPError(statusCode: 400, payload: payload)
     }
 
     private func makeURLRequest(
@@ -82,7 +234,7 @@ struct OpenAICompatibleClient: Sendable {
             messages: [
                 OpenAIChatCompletionsRequest.Message(role: "user", content: prompt),
             ],
-            stream: false,
+            stream: true,
             reasoningEffort: reasoningEffort
         )
 
@@ -103,25 +255,6 @@ struct OpenAICompatibleClient: Sendable {
 
         request.httpBody = try JSONEncoder().encode(requestBody)
         return request
-    }
-
-    private func performRequest(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        do {
-            return try await httpClient.data(for: request)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error as URLError where error.code == .cancelled {
-            throw CancellationError()
-        } catch let error as URLError where error.code == .timedOut {
-            TranslatorLog.provider.error("translation request timed out")
-            throw OpenAICompatibleClientError.timedOut
-        } catch let error as OpenAICompatibleClientError {
-            throw error
-        } catch {
-            // Log only the transport-level error category; never log headers, API keys, or bodies.
-            TranslatorLog.provider.error("translation request transport error")
-            throw OpenAICompatibleClientError.requestFailed
-        }
     }
 
     private static func mapHTTPError(
@@ -465,4 +598,25 @@ private struct OpenAIChatCompletionsResponse: Decodable {
     }
 
     let choices: [Choice]
+}
+
+private struct OpenAIChatCompletionsStreamChunk: Decodable {
+    struct Payload: Decodable {
+        let content: OpenAIChatCompletionsResponse.MessageContent?
+        let refusal: String?
+    }
+
+    struct Choice: Decodable {
+        let delta: Payload?
+        let message: Payload?
+        let finishReason: String?
+
+        enum CodingKeys: String, CodingKey {
+            case delta
+            case message
+            case finishReason = "finish_reason"
+        }
+    }
+
+    let choices: [Choice]?
 }

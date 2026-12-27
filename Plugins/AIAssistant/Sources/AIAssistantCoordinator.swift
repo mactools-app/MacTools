@@ -94,6 +94,10 @@ final class AIAssistantCoordinator {
 
     // MARK: - Actions
 
+    private var completedResult: AIProcessResult? {
+        snapshot.phase == .success ? snapshot.result : snapshot.retainedResult
+    }
+
     func startProcessing(
         prompt: AIAssistantPrompt,
         context: SelectedTextCaptureContext = SelectedTextCaptureContext(),
@@ -102,7 +106,7 @@ final class AIAssistantCoordinator {
         let isSamePrompt = lastPrompt?.id == prompt.id
         let retainedResult: AIProcessResult?
         if isSamePrompt {
-            retainedResult = snapshot.result ?? snapshot.retainedResult
+            retainedResult = completedResult
         } else {
             finishedSnapshot = nil
             if snapshot != .idle {
@@ -157,7 +161,7 @@ final class AIAssistantCoordinator {
         case .close:
             close()
         case .copyResult:
-            copy(snapshot.result?.text ?? snapshot.retainedResult?.text)
+            copy(completedResult?.text)
         case .openSettings:
             break
         }
@@ -364,15 +368,35 @@ final class AIAssistantCoordinator {
         do {
             var configuration = provider.configuration
             configuration.temperature = prompt.temperature
+            let providerTitle = provider.title
+            let promptName = prompt.normalizedName
             var result = try await provider.client.complete(
                 prompt: renderedPrompt,
                 systemPrompt: prompt.systemPrompt,
                 configuration: configuration,
-                apiKey: provider.apiKey
+                apiKey: provider.apiKey,
+                onPartial: { [weak self] partialText, partialReasoning in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.isActiveGeneration(generation), self.snapshot.phase == .processing else { return }
+                        self.snapshot = AIAssistantPanelSnapshot(
+                            phase: .processing,
+                            sourceText: sourceText,
+                            result: AIProcessResult(
+                                providerTitle: providerTitle,
+                                text: partialText,
+                                reasoningText: partialReasoning,
+                                sourceText: sourceText,
+                                promptName: promptName
+                            ),
+                            errorMessage: nil,
+                            retainedResult: retainedResult
+                        )
+                    }
+                }
             )
-            result.providerTitle = provider.title
+            result.providerTitle = providerTitle
             result.sourceText = sourceText
-            result.promptName = prompt.normalizedName
+            result.promptName = promptName
 
             guard isActiveGeneration(generation) else { return }
 
@@ -443,7 +467,7 @@ final class AIAssistantCoordinator {
               let sourceText = lastSourceText, !sourceText.isEmpty,
               let prompt = lastPrompt else { return }
 
-        let retainedResult = snapshot.result ?? snapshot.retainedResult
+        let retainedResult = completedResult
         launchTask { coordinator, generation in
             await coordinator.process(
                 sourceText: sourceText,
@@ -459,7 +483,7 @@ final class AIAssistantCoordinator {
         guard let prompt = lastPrompt else { return }
 
         if let sourceText = lastSourceText, !sourceText.isEmpty {
-            let retainedResult = snapshot.result ?? snapshot.retainedResult
+            let retainedResult = completedResult
             launchTask { coordinator, generation in
                 await coordinator.process(
                     sourceText: sourceText,
@@ -482,7 +506,7 @@ final class AIAssistantCoordinator {
         let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let prompt = lastPrompt else { return }
 
-        let retainedResult = snapshot.result ?? snapshot.retainedResult
+        let retainedResult = completedResult
         lastSourceText = trimmed
         launchTask { coordinator, generation in
             await coordinator.process(

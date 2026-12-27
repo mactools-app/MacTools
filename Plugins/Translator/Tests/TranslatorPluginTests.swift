@@ -1831,7 +1831,7 @@ private actor ControllableTranslatorHTTPClient: TranslatorHTTPClient {
         let payload: [String: Any] = ["choices": [["message": ["content": content]]]]
         let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
         let url = recordedRequests[index].url ?? URL(string: "https://example.com")!
-        let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+        let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         continuation.resume(returning: (data, response))
     }
 
@@ -1842,7 +1842,7 @@ private actor ControllableTranslatorHTTPClient: TranslatorHTTPClient {
         switch behavior {
         case let .immediate(statusCode, body):
             let url = request.url ?? URL(string: "https://example.com")!
-            let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
+            let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
             return (body, response)
         case .suspend:
             return try await withCheckedThrowingContinuation { continuation in
@@ -1852,6 +1852,11 @@ private actor ControllableTranslatorHTTPClient: TranslatorHTTPClient {
                 }
             }
         }
+    }
+
+    func bytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        let (data, response) = try await data(for: request)
+        return try await TranslatorStubURLProtocol.stream(data: data, response: response, for: request)
     }
 }
 

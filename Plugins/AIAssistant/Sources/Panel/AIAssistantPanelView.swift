@@ -260,7 +260,10 @@ struct AIAssistantPanelView: View {
                                     : localization.string("panel.status.reprocessing", defaultValue: "正在重新处理，先前的结果暂时保留...")
                             )
                         }
-                        if let retained = snapshot.retainedResult {
+                        if let partial = snapshot.result,
+                           !partial.text.isEmpty || partial.reasoningText?.isEmpty == false {
+                            resultCard(partial)
+                        } else if let retained = snapshot.retainedResult {
                             resultCard(retained)
                         }
                     }

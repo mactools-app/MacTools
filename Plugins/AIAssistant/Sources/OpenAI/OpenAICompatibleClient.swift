@@ -8,7 +8,8 @@ protocol AIProcessing: Sendable {
         prompt: String,
         systemPrompt: String?,
         configuration: OpenAICompatibleConfiguration,
-        apiKey: String
+        apiKey: String,
+        onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)?
     ) async throws -> AIProcessResult
 }
 
@@ -33,7 +34,8 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
         prompt: String,
         systemPrompt: String?,
         configuration: OpenAICompatibleConfiguration,
-        apiKey: String
+        apiKey: String,
+        onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)? = nil
     ) async throws -> AIProcessResult {
         try Task.checkCancellation()
 
@@ -50,7 +52,7 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
             messages: messages,
             temperature: configuration.temperature,
             reasoning: configuration.reasoningRequested,
-            stream: false
+            stream: true
         )
 
         var request = URLRequest(
@@ -64,8 +66,7 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
         request.setValue(apiKey, forHTTPHeaderField: "api-key")
         request.httpBody = try JSONEncoder().encode(requestBody)
 
-        let (data, response) = try await performDataRequest(request, operation: "completion")
-        let decoded = try decodeResponse(from: data, response: response)
+        let decoded = try await performCompletionRequest(request, onPartial: onPartial)
         return AIProcessResult(
             providerTitle: localization.string("openAIClient.providerTitle", defaultValue: "AI 助手"),
             text: decoded.content,
@@ -73,6 +74,153 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
             sourceText: "",
             promptName: ""
         )
+    }
+
+    private func performCompletionRequest(
+        _ request: URLRequest,
+        onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)?
+    ) async throws -> (content: String, reasoningContent: String?) {
+        do {
+            let (bytes, response) = try await httpClient.bytes(for: request)
+            try Task.checkCancellation()
+
+            guard (200 ... 299).contains(response.statusCode) else {
+                let data = try await Self.collectData(from: bytes, expectedLength: response.expectedContentLength)
+                let serverMessage = Self.extractErrorMessage(from: data)
+                AIAssistantLog.provider.error(
+                    "completion request failed with status \(response.statusCode, privacy: .private)"
+                )
+                if response.statusCode == 401 || response.statusCode == 403 {
+                    throw OpenAICompatibleClientError.unauthorized(message: serverMessage)
+                }
+                throw OpenAICompatibleClientError.requestFailed(message: serverMessage ?? "HTTP \(response.statusCode)")
+            }
+
+            if response.mimeType?.lowercased() == "application/json" {
+                let data = try await Self.collectData(from: bytes, expectedLength: response.expectedContentLength)
+                return try decodeResponse(from: data, response: response)
+            }
+
+            return try await decodeSSEStream(bytes: bytes, response: response, onPartial: onPartial)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
+        } catch let error as OpenAICompatibleClientError {
+            throw error
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            AIAssistantLog.provider.error("completion request transport error")
+            throw OpenAICompatibleClientError.requestFailed
+        }
+    }
+
+    private static let maxReservedResponseBytes: Int64 = 4 * 1024 * 1024
+
+    private static func collectData(from bytes: URLSession.AsyncBytes, expectedLength: Int64) async throws -> Data {
+        var data = Data()
+        if expectedLength > 0 {
+            data.reserveCapacity(Int(min(expectedLength, Self.maxReservedResponseBytes)))
+        }
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            data.append(byte)
+        }
+        return data
+    }
+
+    private func decodeSSEStream(
+        bytes: URLSession.AsyncBytes,
+        response: HTTPURLResponse,
+        onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)?
+    ) async throws -> (content: String, reasoningContent: String?) {
+        let decoder = JSONDecoder()
+        let clock = ContinuousClock()
+        var content = ""
+        var reasoning = ""
+        var sawPayload = false
+        var sawFirstContentLine = false
+        var bufferedLines: [String] = []
+        var isBufferingJSON = false
+        var lastEmit: ContinuousClock.Instant?
+
+        for try await rawLine in bytes.lines {
+            try Task.checkCancellation()
+            let stripped = rawLine.hasPrefix("\u{FEFF}") ? String(rawLine.dropFirst()) : rawLine
+            let line = stripped.trimmingCharacters(in: .whitespaces)
+            if isBufferingJSON {
+                bufferedLines.append(stripped)
+                continue
+            }
+            guard !line.isEmpty else { continue }
+            if !sawFirstContentLine {
+                sawFirstContentLine = true
+                if line.hasPrefix("{") || line.hasPrefix("[") {
+                    isBufferingJSON = true
+                    bufferedLines.append(stripped)
+                    continue
+                }
+            }
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard !payload.isEmpty else { continue }
+            if payload == "[DONE]" { sawPayload = true; break }
+            sawPayload = true
+            let didAppend = try Self.applyStreamChunk(
+                payload,
+                decoder: decoder,
+                content: &content,
+                reasoning: &reasoning
+            )
+            if let onPartial, didAppend {
+                let now = clock.now
+                if let lastEmit, now - lastEmit < .milliseconds(40) {
+                    continue
+                }
+                lastEmit = now
+                onPartial(content, reasoning.isEmpty ? nil : reasoning)
+            }
+        }
+
+        if isBufferingJSON {
+            let data = Data(bufferedLines.joined(separator: "\n").utf8)
+            return try decodeResponse(from: data, response: response)
+        }
+
+        return try Self.finalizeStreamResult(content: content, reasoning: reasoning, sawPayload: sawPayload)
+    }
+
+    private static func applyStreamChunk(
+        _ payload: String,
+        decoder: JSONDecoder,
+        content: inout String,
+        reasoning: inout String
+    ) throws -> Bool {
+        guard let chunk = try? decoder.decode(OpenAIChatCompletionsStreamChunk.self, from: Data(payload.utf8)) else {
+            throw OpenAICompatibleClientError.parseFailed
+        }
+        if let error = chunk.error, error.isActive {
+            throw OpenAICompatibleClientError.requestFailed(message: error.message)
+        }
+        guard let choice = chunk.choices?.first else { return false }
+        let deltaContent = choice.delta?.content ?? choice.message?.content ?? ""
+        let deltaReasoning = choice.delta?.reasoningContent ?? choice.message?.reasoningContent ?? ""
+        if !deltaContent.isEmpty { content.append(deltaContent) }
+        if !deltaReasoning.isEmpty { reasoning.append(deltaReasoning) }
+        return !deltaContent.isEmpty || !deltaReasoning.isEmpty
+    }
+
+    private static func finalizeStreamResult(
+        content: String,
+        reasoning: String,
+        sawPayload: Bool
+    ) throws -> (content: String, reasoningContent: String?) {
+        let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedContent.isEmpty else {
+            throw sawPayload ? OpenAICompatibleClientError.emptyResponse : OpenAICompatibleClientError.parseFailed
+        }
+        let trimmedReasoning = reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmedContent, trimmedReasoning.isEmpty ? nil : trimmedReasoning)
     }
 
     /// Fetches the list of available model IDs from the provider's `/models`
@@ -340,24 +488,15 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
             guard !payload.isEmpty else { continue }
             if payload == "[DONE]" { sawPayload = true; break }
             sawPayload = true
-            guard let chunk = try? decoder.decode(OpenAIChatCompletionsStreamChunk.self, from: Data(payload.utf8)) else {
-                throw OpenAICompatibleClientError.parseFailed
-            }
-            if let error = chunk.error, error.isActive {
-                throw OpenAICompatibleClientError.requestFailed(message: error.message)
-            }
-            if let choice = chunk.choices?.first {
-                content.append(choice.delta?.content ?? choice.message?.content ?? "")
-                reasoning.append(choice.delta?.reasoningContent ?? choice.message?.reasoningContent ?? "")
-            }
+            _ = try Self.applyStreamChunk(
+                payload,
+                decoder: decoder,
+                content: &content,
+                reasoning: &reasoning
+            )
         }
 
-        let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedContent.isEmpty else {
-            throw sawPayload ? OpenAICompatibleClientError.emptyResponse : OpenAICompatibleClientError.parseFailed
-        }
-        let trimmedReasoning = reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (trimmedContent, trimmedReasoning.isEmpty ? nil : trimmedReasoning)
+        return try Self.finalizeStreamResult(content: content, reasoning: reasoning, sawPayload: sawPayload)
     }
 }
 

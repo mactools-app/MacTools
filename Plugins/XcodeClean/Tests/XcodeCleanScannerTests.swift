@@ -66,18 +66,21 @@ final class XcodeCleanScannerTests: XCTestCase {
         XCTAssertEqual(result.cleanableCandidates.count, 0)
     }
 
-    func testSizingPreservesPackageBoundariesAndDoesNotFollowSymlinks() throws {
+    func testSizingTraversesPackagesDeduplicatesHardLinksAndDoesNotFollowSymlinks() throws {
         let temp = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         let root = temp.appendingPathComponent("Build")
         let package = root.appendingPathComponent("Sample.app")
+        let archive = root.appendingPathComponent("Sample.xcarchive")
         let nested = root.appendingPathComponent("Objects/café %")
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: archive.appendingPathComponent("Products/Applications/Sample.app"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
         let file = nested.appendingPathComponent("object.o")
         try Data(repeating: 1, count: 17).write(to: file)
         try FileManager.default.linkItem(at: file, to: root.appendingPathComponent("alias.o"))
         try Data(repeating: 1, count: 101).write(to: package.appendingPathComponent("payload"))
+        try Data(repeating: 1, count: 53).write(to: archive.appendingPathComponent("Products/Applications/Sample.app/binary"))
         let outside = temp.appendingPathComponent("Outside")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try Data(repeating: 1, count: 997).write(to: outside.appendingPathComponent("payload"))
@@ -85,9 +88,10 @@ final class XcodeCleanScannerTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("file-link"), withDestinationURL: file)
 
         let fileSystem = LocalXcodeCleanFileSystem()
-        // Foundation counts each hard-link path, skips child packages, and visits a package root.
-        XCTAssertEqual(try fileSystem.sizeOfItem(at: root.path), 34)
+        // Traverses into .app/.xcarchive packages, deduplicates hard links by (devid, fileID), skips symlinks.
+        XCTAssertEqual(try fileSystem.sizeOfItem(at: root.path), 17 + 101 + 53)
         XCTAssertEqual(try fileSystem.sizeOfItem(at: package.path), 101)
+        XCTAssertEqual(try fileSystem.sizeOfItem(at: archive.path), 53)
         XCTAssertEqual(try fileSystem.sizeOfItem(at: file.path), 17)
         let rootLink = temp.appendingPathComponent("root-link")
         try FileManager.default.createSymbolicLink(at: rootLink, withDestinationURL: root)

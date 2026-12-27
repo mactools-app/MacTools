@@ -910,7 +910,13 @@ private final class RecordingAIAssistantPanelController: AIAssistantPanelControl
 }
 
 private struct ValidationEchoAIProcessor: AIProcessing {
-    func complete(prompt: String, systemPrompt: String?, configuration: OpenAICompatibleConfiguration, apiKey: String) async throws -> AIProcessResult {
+    func complete(
+        prompt: String,
+        systemPrompt: String?,
+        configuration: OpenAICompatibleConfiguration,
+        apiKey: String,
+        onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)?
+    ) async throws -> AIProcessResult {
         AIProcessResult(providerTitle: "Synthetic", text: prompt, reasoningText: nil, sourceText: "", promptName: "")
     }
 }

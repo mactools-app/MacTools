@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 import MacToolsPluginKit
 @testable import AppleMusicLyricsPlugin
@@ -441,6 +442,120 @@ final class AppleMusicCacheLyricsProviderTests: XCTestCase {
         XCTAssertEqual(document.lines[2].translation, "翻译 B")
         XCTAssertNil(document.lines[3].translation)
     }
+
+    func testReadsInlineCatalogResponseFromCacheDBViaSQLite3() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let ttml = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xml:lang=\"en\"><body><div><p begin=\"1.0s\" end=\"3.0s\">Cached line</p></div></body></tt>"
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "data": [[
+                "attributes": [
+                    "name": "DB Song",
+                    "artistName": "DB Artist",
+                    "albumName": "DB Album",
+                    "durationInMillis": 120_000
+                ],
+                "relationships": [
+                    "syllable-lyrics": ["data": [["attributes": ["ttmlLocalizations": ttml]]]]
+                ]
+            ]]
+        ])
+
+        let dbURL = root.appendingPathComponent("Cache.db")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+        let connection = try XCTUnwrap(db)
+        defer { sqlite3_close(connection) }
+        XCTAssertEqual(sqlite3_exec(connection, """
+            CREATE TABLE cfurl_cache_response (entry_ID INTEGER PRIMARY KEY, request_key TEXT, time_stamp INTEGER);
+            CREATE TABLE cfurl_cache_receiver_data (entry_ID INTEGER PRIMARY KEY, isDataOnFS INTEGER, receiver_data BLOB);
+            INSERT INTO cfurl_cache_response VALUES (1, 'https://amp-api.music.apple.com/v1/catalog/us/songs/1/syllable-lyrics', 100);
+            """, nil, nil, nil), SQLITE_OK)
+
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(connection, "INSERT INTO cfurl_cache_receiver_data VALUES (1, 0, ?1);", -1, &stmt, nil), SQLITE_OK)
+        let statement = try XCTUnwrap(stmt)
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        payload.withUnsafeBytes { bytes in
+            _ = sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), transient)
+        }
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE)
+
+        let provider = AppleMusicCacheLyricsProvider(cacheDirectory: root)
+        let document = provider.lyrics(for: TrackInfo(
+            title: "DB Song",
+            artist: "DB Artist",
+            album: "DB Album",
+            duration: 120,
+            position: 1.5,
+            state: .playing
+        ))
+        XCTAssertEqual(document.lines.first?.text, "Cached line")
+    }
+
+    func testFallsBackToFSCachedDataWhenCacheDBOnlyHasLowScoreMatch() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let dataDir = root.appendingPathComponent("fsCachedData", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func makePayload(name: String, artist: String, album: String, line: String) throws -> Data {
+            let ttml = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xml:lang=\"en\"><body><div><p begin=\"1.0s\" end=\"3.0s\">\(line)</p></div></body></tt>"
+            return try JSONSerialization.data(withJSONObject: [
+                "data": [[
+                    "attributes": [
+                        "name": name,
+                        "artistName": artist,
+                        "albumName": album,
+                        "durationInMillis": 120_000
+                    ],
+                    "relationships": [
+                        "syllable-lyrics": ["data": [["attributes": ["ttmlLocalizations": ttml]]]]
+                    ]
+                ]]
+            ])
+        }
+
+        let lowScore = try makePayload(name: "Track One Live", artist: "Artist", album: "Other", line: "Wrong line")
+        let exact = try makePayload(name: "Track One", artist: "Artist", album: "Album", line: "Exact line")
+        try exact.write(to: dataDir.appendingPathComponent(UUID().uuidString))
+
+        let dbURL = root.appendingPathComponent("Cache.db")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+        let connection = try XCTUnwrap(db)
+        defer { sqlite3_close(connection) }
+        XCTAssertEqual(sqlite3_exec(connection, """
+            CREATE TABLE cfurl_cache_response (entry_ID INTEGER PRIMARY KEY, request_key TEXT, time_stamp INTEGER);
+            CREATE TABLE cfurl_cache_receiver_data (entry_ID INTEGER PRIMARY KEY, isDataOnFS INTEGER, receiver_data BLOB);
+            INSERT INTO cfurl_cache_response VALUES (1, 'https://amp-api.music.apple.com/v1/catalog/us/songs/1/syllable-lyrics', 100);
+            """, nil, nil, nil), SQLITE_OK)
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(connection, "INSERT INTO cfurl_cache_receiver_data VALUES (1, 0, ?1);", -1, &stmt, nil), SQLITE_OK)
+        let statement = try XCTUnwrap(stmt)
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        lowScore.withUnsafeBytes { bytes in
+            _ = sqlite3_bind_blob(statement, 1, bytes.baseAddress, Int32(bytes.count), transient)
+        }
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE)
+
+        let provider = AppleMusicCacheLyricsProvider(cacheDirectory: root)
+        let document = provider.lyrics(for: TrackInfo(
+            title: "Track One",
+            artist: "Artist",
+            album: "Album",
+            duration: 120,
+            position: 1.5,
+            state: .playing
+        ))
+        XCTAssertEqual(document.lines.first?.text, "Exact line")
+    }
 }
 
 final class KaraokeRendererTests: XCTestCase {
@@ -817,20 +932,20 @@ final class AppleMusicLyricsPollingTests: XCTestCase {
     func testSlowRequestTimesOutAndKeepsOneRequestInFlight() async {
         let storage = makeStorage()
         let service = MockNowPlayingService()
-        // Simulated Music reply is slower than the 1.5 s watchdog.
-        service.delay = 3.0
+        service.delay = 0.5
         service.result = .success(playingTrack())
         let controller = AppleMusicLyricsController(
             storage: storage,
             localization: PluginLocalization(bundle: .main),
-            nowPlayingService: service
+            nowPlayingService: service,
+            fetchTimeout: 0.15
         )
         controller.activate()
         controller.setEnabled(true)
 
         // Past the deadline the timeout must be reported even though the
         // synchronous AppleScript is still running.
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        try? await Task.sleep(nanoseconds: 250_000_000)
         XCTAssertEqual(service.fetchCount, 1)
         XCTAssertTrue(
             controller.snapshot.errorMessage?.contains("did not respond") == true,
@@ -840,32 +955,30 @@ final class AppleMusicLyricsPollingTests: XCTestCase {
         // The slot stays occupied until the slow call finishes, so a manual
         // refresh must not start a second request.
         controller.refresh()
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(service.fetchCount, 1, "one request must stay in flight")
 
         // After the slow call completes the slot frees and polling resumes.
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        try? await Task.sleep(nanoseconds: 350_000_000)
         controller.refresh()
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertGreaterThan(service.fetchCount, 1, "polling must resume after the slot frees")
     }
 
     func testDisableReenableDuringSlowQueryDoesNotQueueExtraQueries() async {
         let storage = makeStorage()
         let service = MockNowPlayingService()
-        // Simulated Music reply is slower than a poll interval, so the request
-        // slot stays occupied while the feature is toggled off and on.
-        service.delay = 2.0
+        service.delay = 0.4
         service.result = .success(playingTrack())
         let controller = AppleMusicLyricsController(
             storage: storage,
             localization: PluginLocalization(bundle: .main),
-            nowPlayingService: service
+            nowPlayingService: service,
+            fetchTimeout: 1.5
         )
         controller.activate()
         controller.setEnabled(true)
-        // Wait for the first (slow) request to start.
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(service.fetchCount, 1)
 
         // Toggle the feature off and on three times while the first request is
@@ -875,7 +988,7 @@ final class AppleMusicLyricsPollingTests: XCTestCase {
         for _ in 0..<3 {
             controller.setEnabled(false)
             controller.setEnabled(true)
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            try? await Task.sleep(nanoseconds: 30_000_000)
         }
         XCTAssertEqual(
             service.fetchCount, 1,
@@ -884,24 +997,19 @@ final class AppleMusicLyricsPollingTests: XCTestCase {
 
         // Once the slow reply finishes the slot frees, so a later refresh
         // issues a fresh request and polling resumes.
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        try? await Task.sleep(nanoseconds: 400_000_000)
         controller.refresh()
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertGreaterThan(service.fetchCount, 1, "polling must resume after the slot frees")
     }
 
     func testValidReplyAppliedAfterTwoOffOnCyclesDuringSlowQuery() async {
         let storage = makeStorage()
         let service = MockNowPlayingService()
-        // Disable the polling timer so the test can control exactly which
-        // requests run instead of spontaneous timer polls.
         AppleMusicLyricsController.pollInterval = 3600
         defer { AppleMusicLyricsController.pollInterval = 0.5 }
         let track = playingTrack()
-        // Only the first (blocked) query is slow. The first two queries return
-        // a track; a later superseding refresh reports nothing playing, so a
-        // discarded valid reply would leave the displayed title empty.
-        service.delay = 2.0
+        service.delay = 0.4
         service.delayedCallCount = 1
         service.resultProvider = { call in
             call <= 2 ? .success(track) : .success(nil)
@@ -909,11 +1017,12 @@ final class AppleMusicLyricsPollingTests: XCTestCase {
         let controller = AppleMusicLyricsController(
             storage: storage,
             localization: PluginLocalization(bundle: .main),
-            nowPlayingService: service
+            nowPlayingService: service,
+            fetchTimeout: 1.5
         )
         controller.activate()
         controller.setEnabled(true)
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(service.fetchCount, 1)
 
         // Toggle the feature off and on twice while the first query is blocked.
@@ -922,7 +1031,7 @@ final class AppleMusicLyricsPollingTests: XCTestCase {
         for _ in 0..<2 {
             controller.setEnabled(false)
             controller.setEnabled(true)
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            try? await Task.sleep(nanoseconds: 30_000_000)
         }
         XCTAssertEqual(
             service.fetchCount, 1,
@@ -931,9 +1040,9 @@ final class AppleMusicLyricsPollingTests: XCTestCase {
 
         // Wait for the blocked query to finish (its reply is discarded) and
         // the slot to free, then start the next query with a refresh.
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        try? await Task.sleep(nanoseconds: 400_000_000)
         controller.refresh()
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        try? await Task.sleep(nanoseconds: 100_000_000)
 
         // The refresh's valid reply must be applied, not discarded by a stale
         // completion from the earlier request or by a queued request that was

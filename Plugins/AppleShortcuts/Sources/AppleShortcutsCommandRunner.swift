@@ -430,6 +430,12 @@ private final class AppleShortcutsProcessExecution: @unchecked Sendable {
             completeAfterExit(status: nil)
             return
         }
+        if lease.remainingMemberPIDs()?.isEmpty == true {
+            let status = lease.reapLeader()
+            lock.withLock { if processLease === lease { processLease = nil } }
+            completeAfterExit(status: status)
+            return
+        }
         lease.signal(SIGTERM)
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }

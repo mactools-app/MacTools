@@ -477,7 +477,8 @@ final class CalendarComponentViewModelTests: XCTestCase {
             kind: .reminder
         )]
         let refresh = expectation(description: "Store change refreshes the reminder snapshot")
-        service.onRemindersRefresh = refresh.fulfill
+        refresh.expectedFulfillmentCount = 2
+        service.onRemindersRequest = refresh.fulfill
         let updated = expectation(description: "Store change reloads events")
         updated.expectedFulfillmentCount = 2
         service.onEventsRequest = updated.fulfill
@@ -530,9 +531,8 @@ final class CalendarComponentViewModelTests: XCTestCase {
             color: .accent,
             kind: .reminder
         )]
-        service.onRemindersRequest = nil
         let refresh = expectation(description: "Snapshot refreshed after merged activation")
-        service.onRemindersRefresh = refresh.fulfill
+        service.onRemindersRequest = refresh.fulfill
         center.post(name: .EKEventStoreChanged, object: nil)
         center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         await fulfillment(of: [refresh], timeout: 1)
@@ -570,21 +570,21 @@ final class CalendarComponentViewModelTests: XCTestCase {
         service.onRemindersRequest = nil
         service.onEventsRequest = nil
 
-        // Suspend the reminder refresh so the notification handler is mid-flight
+        // Suspend the reminder fetch so the notification handler is mid-flight
         // when the widget closes.
-        service.suspendRemindersRefresh = true
-        let refreshStarted = expectation(description: "Reminder refresh started")
-        service.onRemindersRefresh = refreshStarted.fulfill
+        service.suspendRemindersFetch = true
+        let refreshStarted = expectation(description: "Reminder fetch started")
+        service.onRemindersRequest = refreshStarted.fulfill
         center.post(name: .EKEventStoreChanged, object: nil)
         await fulfillment(of: [refreshStarted], timeout: 1)
 
         let rangesBeforeStop = service.eventRanges.count
         model.stop()
-        service.suspendRemindersRefresh = false
-        service.remindersRefreshContinuation?.resume()
-        service.remindersRefreshContinuation = nil
+        service.suspendRemindersFetch = false
+        service.remindersFetchContinuation?.resume()
+        service.remindersFetchContinuation = nil
 
-        // A closed widget must not refresh again after the in-flight refresh
+        // A closed widget must not refresh again after the in-flight fetch
         // completes.
         let extraFetch = expectation(description: "No extra fetch while closed")
         extraFetch.isInverted = true
@@ -624,7 +624,6 @@ final class CalendarComponentViewModelTests: XCTestCase {
         XCTAssertEqual(model.agendaDays.first?.events.map(\.title), ["Old title"])
 
         service.onRemindersRequest = nil
-        service.onRemindersRefresh = nil
         let hiddenEvents = expectation(description: "Reminders turned off reloads events")
         service.onEventsRequest = hiddenEvents.fulfill
         let refreshCountWhileOff = service.reminderRefreshCount
@@ -653,7 +652,7 @@ final class CalendarComponentViewModelTests: XCTestCase {
         let shown = expectation(description: "Turning reminders back on reloads")
         service.onEventsRequest = shown.fulfill
         let refreshed = expectation(description: "Turning reminders back on refreshes the snapshot")
-        service.onRemindersRefresh = refreshed.fulfill
+        service.onRemindersRequest = refreshed.fulfill
         model.configureAgenda(range: CalendarAgendaRange(), isVisible: true, showsReminders: true)
         await fulfillment(of: [shown, refreshed], timeout: 1)
         XCTAssertEqual(model.agendaDays.first?.events.map(\.title), ["New title"])
@@ -694,7 +693,7 @@ final class CalendarComponentViewModelTests: XCTestCase {
         // A system time-zone change must invalidate the reminder snapshot so the
         // widget recalculates reminder dates in the new local time zone.
         let refresh = expectation(description: "Time-zone change refreshes the snapshot")
-        service.onRemindersRefresh = refresh.fulfill
+        service.onRemindersRequest = refresh.fulfill
         let reloaded = expectation(description: "Time-zone change reloads events")
         service.onEventsRequest = reloaded.fulfill
         center.post(name: .NSSystemTimeZoneDidChange, object: nil)
@@ -703,7 +702,7 @@ final class CalendarComponentViewModelTests: XCTestCase {
         model.stop()
     }
 
-    func testStopMarksReminderSnapshotStaleAndReopenRefreshes() async throws {
+    func testReopenReusesWarmCacheWhenCleanAndRefreshesAfterStoreChange() async throws {
         let calendar = Self.makeCalendar()
         let today = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 4, day: 15)))
         let service = MockCalendarEventService()
@@ -718,10 +717,12 @@ final class CalendarComponentViewModelTests: XCTestCase {
             color: .accent,
             kind: .reminder
         )]
+        let center = NotificationCenter()
         let model = CalendarComponentViewModel(
             eventService: service,
             holidayProvider: .empty,
             calendar: calendar,
+            notificationCenter: center,
             today: today,
             now: { today }
         )
@@ -730,9 +731,21 @@ final class CalendarComponentViewModelTests: XCTestCase {
         model.start()
         await fulfillment(of: [initial], timeout: 1)
         XCTAssertEqual(model.agendaDays.first?.events.map(\.title), ["Old title"])
+        let initialEventCount = service.eventRanges.count
         let initialRefreshCount = service.reminderRefreshCount
 
-        // The reminder library changes while the widget is hidden.
+        // Reopening while clean reuses the warm cache with zero EventKit I/O.
+        model.stop()
+        let unexpectedFetch = expectation(description: "Clean reopen must not refetch EventKit")
+        unexpectedFetch.isInverted = true
+        service.onEventsRequest = unexpectedFetch.fulfill
+        service.onRemindersRequest = unexpectedFetch.fulfill
+        model.start()
+        await fulfillment(of: [unexpectedFetch], timeout: 0.1)
+        XCTAssertEqual(service.eventRanges.count, initialEventCount)
+        XCTAssertEqual(service.reminderRefreshCount, initialRefreshCount)
+
+        // An EventKit change while stopped marks the cache dirty so reopening refreshes.
         model.stop()
         service.reminderInputs = [CalendarEventInput(
             id: "reminder-2",
@@ -744,12 +757,12 @@ final class CalendarComponentViewModelTests: XCTestCase {
             kind: .reminder
         )]
         service.onRemindersRequest = nil
+        center.post(name: .EKEventStoreChanged, object: nil)
 
-        // Reopening must refetch rather than reuse the cached snapshot.
-        let reloaded = expectation(description: "Reopen reloads events")
+        let reloaded = expectation(description: "Reopen after change reloads events")
         service.onEventsRequest = reloaded.fulfill
-        let refreshed = expectation(description: "Reopen refreshes the reminder snapshot")
-        service.onRemindersRefresh = refreshed.fulfill
+        let refreshed = expectation(description: "Reopen after change refreshes reminders")
+        service.onRemindersRequest = refreshed.fulfill
         model.start()
         await fulfillment(of: [reloaded, refreshed], timeout: 1)
         XCTAssertGreaterThan(service.reminderRefreshCount, initialRefreshCount)
@@ -865,13 +878,12 @@ private final class MockCalendarEventService: CalendarEventServicing {
     private(set) var reminderRanges: [(start: Date, end: Date)] = []
     var onEventsRequest: (() -> Void)?
     var onRemindersRequest: (() -> Void)?
-    var onRemindersRefresh: (() -> Void)?
     var eventInputs: [CalendarEventInput] = []
     var reminderInputs: [CalendarEventInput] = []
     var shouldFail = false
     var hostProvidesReminderPrivacyDescription = true
-    var suspendRemindersRefresh = false
-    var remindersRefreshContinuation: CheckedContinuation<Void, Never>?
+    var suspendRemindersFetch = false
+    var remindersFetchContinuation: CheckedContinuation<Void, Never>?
     private(set) var reminderRefreshCount = 0
     private var reminderSnapshot: [CalendarEventInput] = []
     private var reminderSnapshotIsStale = true
@@ -895,19 +907,14 @@ private final class MockCalendarEventService: CalendarEventServicing {
         reminderRanges.append((startDate, endDate))
         onRemindersRequest?()
         if reminderSnapshotIsStale {
-            await refreshReminders()
+            reminderRefreshCount += 1
+            if suspendRemindersFetch {
+                await withCheckedContinuation { remindersFetchContinuation = $0 }
+            }
+            reminderSnapshot = reminderInputs
+            reminderSnapshotIsStale = false
         }
         return reminderSnapshot.filter { $0.startDate < endDate && $0.endDate > startDate }
-    }
-
-    func refreshReminders() async {
-        reminderRefreshCount += 1
-        onRemindersRefresh?()
-        if suspendRemindersRefresh {
-            await withCheckedContinuation { remindersRefreshContinuation = $0 }
-        }
-        reminderSnapshot = reminderInputs
-        reminderSnapshotIsStale = false
     }
 
     func invalidateReminderSnapshot() {

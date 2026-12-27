@@ -89,9 +89,10 @@ public actor HomebrewCommandRunner: HomebrewCommandRunning {
     private struct ActiveExecution: Sendable {
         let id: UUID
         let lease: PluginProcessGroupLease
+        let isReadOnly: Bool
     }
 
-    private var activeExecution: ActiveExecution?
+    private var activeExecutions: [UUID: ActiveExecution] = [:]
     private var cancelledExecutionIDs: Set<UUID> = []
     private var cancellationWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
 
@@ -105,7 +106,11 @@ public actor HomebrewCommandRunner: HomebrewCommandRunning {
         onOutput: @escaping @MainActor (String) -> Void,
         onError: @escaping @MainActor (String) -> Void
     ) async throws -> Int32 {
-        if activeExecution != nil {
+        let isReadOnly = Self.isReadOnlyCommand(arguments)
+        let hasConflict = isReadOnly
+            ? activeExecutions.values.contains { !$0.isReadOnly }
+            : !activeExecutions.isEmpty
+        if hasConflict {
             throw NSError(
                 domain: "HomebrewCommandRunner",
                 code: 1,
@@ -141,9 +146,10 @@ public actor HomebrewCommandRunner: HomebrewCommandRunning {
         )
         let execution = ActiveExecution(
             id: UUID(),
-            lease: PluginProcessGroupLease(processID: launch.processID)
+            lease: PluginProcessGroupLease(processID: launch.processID),
+            isReadOnly: isReadOnly
         )
-        activeExecution = execution
+        activeExecutions[execution.id] = execution
         let outputHandle = FileHandle(
             fileDescriptor: launch.outputDescriptor,
             closeOnDealloc: true
@@ -244,15 +250,22 @@ public actor HomebrewCommandRunner: HomebrewCommandRunning {
     }
 
     public func cancel() async {
-        guard let execution = activeExecution else { return }
-        cancelledExecutionIDs.insert(execution.id)
-        execution.lease.signal(SIGTERM)
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            await self?.forceKill(executionID: execution.id)
+        let executions = Array(activeExecutions.values)
+        guard !executions.isEmpty else { return }
+        for execution in executions {
+            cancelledExecutionIDs.insert(execution.id)
+            execution.lease.signal(SIGTERM)
+            let executionID = execution.id
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                await self?.forceKill(executionID: executionID)
+            }
         }
-        await withCheckedContinuation { continuation in
-            cancellationWaiters[execution.id, default: []].append(continuation)
+        for execution in executions {
+            guard activeExecutions[execution.id] != nil else { continue }
+            await withCheckedContinuation { continuation in
+                cancellationWaiters[execution.id, default: []].append(continuation)
+            }
         }
     }
 
@@ -335,17 +348,26 @@ public actor HomebrewCommandRunner: HomebrewCommandRunning {
     }
 
     private func forceKill(executionID: UUID) {
-        guard let activeExecution, activeExecution.id == executionID else { return }
-        activeExecution.lease.signal(SIGKILL)
+        activeExecutions[executionID]?.lease.signal(SIGKILL)
     }
 
     private func finishProcess(executionID: UUID) -> Bool {
         let wasCancelled = cancelledExecutionIDs.remove(executionID) != nil
-        if activeExecution?.id == executionID {
-            activeExecution = nil
-        }
+        activeExecutions.removeValue(forKey: executionID)
         cancellationWaiters.removeValue(forKey: executionID)?.forEach { $0.resume() }
         return wasCancelled
+    }
+
+    private nonisolated static func isReadOnlyCommand(_ arguments: [String]) -> Bool {
+        guard let subcommand = arguments.first else { return false }
+        switch subcommand {
+        case "list", "outdated", "info", "search":
+            return true
+        case "tap":
+            return arguments.count == 1
+        default:
+            return false
+        }
     }
 
     private nonisolated static func waitForProcessGroupToExit(
