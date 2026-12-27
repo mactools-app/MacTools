@@ -158,3 +158,50 @@ final class WindowFrameWriteTransactionTests: XCTestCase {
         XCTAssertEqual(writeCount, 2)
     }
 }
+
+@MainActor
+final class WindowCenteredGuideControllerTests: XCTestCase {
+    private final class SpyEnvironment: WindowCenteredGuideEnvironment {
+        var isTrusted = true
+        private(set) var candidateLookups: [CGPoint] = []
+
+        func candidate(at pointer: CGPoint) -> WindowCenteredGuideCandidate? {
+            candidateLookups.append(pointer)
+            return nil
+        }
+
+        func resolve(_ candidate: WindowCenteredGuideCandidate) async throws -> AccessibilityWindowHandle {
+            throw WindowLayoutError.windowUnavailable
+        }
+
+        func snapshot(_ window: AccessibilityWindowHandle) async throws -> WindowCenteredGuideSnapshot {
+            throw WindowLayoutError.windowUnavailable
+        }
+
+        func screens() -> [WindowScreen] { [] }
+        func usableFrame(for screen: WindowScreen) -> CGRect { .zero }
+        func show(_ result: WindowSnapResult, on screen: WindowScreen) {}
+        func hide() {}
+        func snap(_ window: AccessibilityWindowHandle, expected: CGRect, target: CGRect, usableFrame: CGRect) async throws {}
+    }
+
+    func testCandidateLookupStartsOnlyAfterDragExceedsTwoPoints() {
+        let environment = SpyEnvironment()
+        let controller = WindowCenteredGuideController(environment: environment)
+        controller.configure(enabled: true, respectsStageManager: true)
+
+        let press = CGPoint(x: 100, y: 100)
+        controller.handle(.init(type: .leftMouseDown, location: press, flags: []))
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 102, y: 100), flags: []))
+        XCTAssertTrue(environment.candidateLookups.isEmpty)
+
+        controller.handle(.init(type: .leftMouseUp, location: CGPoint(x: 102, y: 100), flags: []))
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 120, y: 120), flags: []))
+        XCTAssertTrue(environment.candidateLookups.isEmpty)
+
+        controller.handle(.init(type: .leftMouseDown, location: press, flags: []))
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 120, y: 100), flags: []))
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 130, y: 100), flags: []))
+        XCTAssertEqual(environment.candidateLookups, [CGPoint(x: 120, y: 100)])
+    }
+}

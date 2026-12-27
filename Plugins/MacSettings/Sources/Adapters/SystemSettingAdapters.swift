@@ -551,11 +551,54 @@ protocol SystemDefaultsDomainStoring {
 }
 
 @MainActor
+enum MacSettingsPreferencesSyncScope {
+    private static var syncedDomains: Set<String>?
+
+    static func begin() {
+        syncedDomains = []
+    }
+
+    static func end() {
+        syncedDomains = nil
+    }
+
+    static func synchronizeIfNeeded(_ domain: String, sync: () -> Bool) -> Bool {
+        let key = normalizedDomain(domain)
+        guard var synced = syncedDomains else {
+            return sync()
+        }
+        if synced.contains(key) {
+            return true
+        }
+        let succeeded = sync()
+        if succeeded {
+            synced.insert(key)
+            syncedDomains = synced
+        }
+        return succeeded
+    }
+
+    static func invalidate(_ domain: String) {
+        let key = normalizedDomain(domain)
+        syncedDomains?.remove(key)
+    }
+
+    private static func normalizedDomain(_ domain: String) -> String {
+        if domain == UserDefaults.globalDomain || domain == "NSGlobalDomain" {
+            return kCFPreferencesAnyApplication as String
+        }
+        return domain
+    }
+}
+
+@MainActor
 struct ProcessSystemDefaultsDomainStore: SystemDefaultsDomainStoring {
     private static let executable = URL(filePath: "/usr/bin/defaults")
 
     func object(forKey key: String, inDomain domain: String) throws -> Any? {
-        _ = CFPreferencesAppSynchronize(domain as NSString)
+        _ = MacSettingsPreferencesSyncScope.synchronizeIfNeeded(domain) {
+            CFPreferencesAppSynchronize(domain as NSString)
+        }
         return CFPreferencesCopyAppValue(key as NSString, domain as NSString)
     }
 
@@ -569,6 +612,7 @@ struct ProcessSystemDefaultsDomainStore: SystemDefaultsDomainStoring {
                 message?.isEmpty == false ? message! : MacSettingsStrings.text("Could not save system settings.")
             )
         }
+        MacSettingsPreferencesSyncScope.invalidate(domain)
     }
 
     static func writeArguments(for object: Any) throws -> [String] {

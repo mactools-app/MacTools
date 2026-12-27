@@ -130,6 +130,8 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
     private var lastApplyError: FanWriteError?
     private var requiresAutoRestore = false
     private var isActivated = false
+    private var hardwareGeneration: UInt64 = 0
+    private var pendingHardwareTask: Task<Void, Never>?
     private var monitoringTask: Task<Void, Never>?
     private var sleepObserver: (any NSObjectProtocol)?
     private var wakeObserver: (any NSObjectProtocol)?
@@ -179,11 +181,16 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
         // spurious admin prompts on launch.
         let preset = presetStore.activePreset
         if case .auto = preset.strategy { return }
-        applyActivePreset()
+        enqueueHardwareTask { [weak self] generation in
+            guard let self, self.isActivated else { return }
+            if case .auto = self.presetStore.activePreset.strategy { return }
+            _ = await self.applyActivePresetAsync(generation: generation)
+        }
     }
 
     func deactivate(reason: PluginDeactivationReason) {
         unregisterSleepWakeObservers()
+        cancelPendingHardwareTask()
         stopMonitoring()
         isPrimaryPanelVisible = false
         isSettingsVisible = false
@@ -192,6 +199,32 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
             restoreAutomaticControlIfNeeded(reason: String(describing: reason))
         }
         isActivated = false
+    }
+
+    private func cancelPendingHardwareTask() {
+        hardwareGeneration &+= 1
+        pendingHardwareTask?.cancel()
+        pendingHardwareTask = nil
+    }
+
+    private func enqueueHardwareTask(_ operation: @escaping @MainActor (UInt64) async -> Void) {
+        cancelPendingHardwareTask()
+        let generation = hardwareGeneration
+        pendingHardwareTask = Task { @MainActor [weak self] in
+            defer {
+                if self?.hardwareGeneration == generation {
+                    self?.pendingHardwareTask = nil
+                }
+            }
+            guard let self, !Task.isCancelled, self.hardwareGeneration == generation else { return }
+            await operation(generation)
+        }
+    }
+
+    func waitForPendingHardware() async {
+        while let task = pendingHardwareTask {
+            await task.value
+        }
     }
 
     func refresh() {
@@ -341,13 +374,17 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
         case let .setSelection(controlID, optionID):
             guard controlID == ControlID.presetList else { return }
             guard let preset = presetStore.allPresets.first(where: { $0.id == optionID }) else { return }
-            _ = applyPresetFromAction(preset)
+            enqueueHardwareTask { [weak self] generation in
+                _ = await self?.applyPresetFromActionAsync(preset, generation: generation)
+            }
 
         case let .setSlider(controlID, value, phase):
             guard controlID == ControlID.customSlider, phase == .ended else { return }
             let rpm = Int(value)
             let activeID = presetStore.activePresetID
-            applyCustomRPMFromPanel(id: activeID, rpm: rpm)
+            enqueueHardwareTask { [weak self] generation in
+                await self?.applyCustomRPMFromPanelAsync(id: activeID, rpm: rpm, generation: generation)
+            }
 
         case let .invokeAction(controlID):
             handleInvokeAction(controlID)
@@ -370,25 +407,40 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
             return ActionExecutionHandle { .failed(message: PluginKitLocalization.actionInvalidParameters) }
         }
         return ActionExecutionHandle { [weak self] in
-            self?.applyPresetFromAction(preset)
-                ?? .failed(message: PluginKitLocalization.actionUnavailable)
+            guard let self else { return .failed(message: PluginKitLocalization.actionUnavailable) }
+            self.cancelPendingHardwareTask()
+            return await self.applyPresetFromActionAsync(preset, generation: self.hardwareGeneration)
         }
     }
 
-    private func applyPresetFromAction(_ preset: FanPreset) -> ActionExecutionResult {
+    private func applyPresetFromActionAsync(_ preset: FanPreset, generation: UInt64) async -> ActionExecutionResult {
         let previousPreset = presetStore.activePreset
-        guard apply(preset: preset) else {
+        guard let applied = await applyAsync(preset: preset, generation: generation) else {
+            return .cancelled
+        }
+        guard applied else {
             let targetError = lastApplyError
-            let rollbackSucceeded = lastApplyError?.mayHaveChangedFanState != true
-                || apply(preset: previousPreset)
+            let rollbackSucceeded: Bool
+            if lastApplyError?.mayHaveChangedFanState == true {
+                guard let rolledBack = await applyAsync(preset: previousPreset, generation: generation) else {
+                    return .cancelled
+                }
+                rollbackSucceeded = rolledBack
+            } else {
+                rollbackSucceeded = true
+            }
+            guard !Task.isCancelled, hardwareGeneration == generation else { return .cancelled }
             lastError = .applyFailed(targetError, rollbackFailed: !rollbackSucceeded)
             onStateChange?()
             let failureMessage = lastErrorMessage ?? PluginKitLocalization.actionUnavailable
             return .failed(message: failureMessage)
         }
+        guard !Task.isCancelled, hardwareGeneration == generation else { return .cancelled }
         guard presetStore.setActivePreset(id: preset.id) else {
-            let rollbackSucceeded = apply(preset: previousPreset)
-            lastError = .persistenceFailed(rollbackFailed: !rollbackSucceeded)
+            guard let rolledBack = await applyAsync(preset: previousPreset, generation: generation) else {
+                return .cancelled
+            }
+            lastError = .persistenceFailed(rollbackFailed: !rolledBack)
             onStateChange?()
             let failureMessage = lastErrorMessage ?? PluginKitLocalization.actionUnavailable
             return .failed(message: failureMessage)
@@ -398,7 +450,7 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
         return .succeeded()
     }
 
-    private func applyCustomRPMFromPanel(id: String, rpm: Int) {
+    private func applyCustomRPMFromPanelAsync(id: String, rpm: Int, generation: UInt64) async {
         guard var targetPreset = presetStore.allPresets.first(where: { $0.id == id }),
               !targetPreset.isBuiltIn else {
             return
@@ -408,17 +460,25 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
             FanRPMLimits.absoluteMin,
             min(FanRPMLimits.absoluteMax, rpm)
         ))
-        guard apply(preset: targetPreset) else {
+        guard let applied = await applyAsync(preset: targetPreset, generation: generation) else { return }
+        guard applied else {
             let targetError = lastApplyError
-            let rollbackSucceeded = lastApplyError?.mayHaveChangedFanState != true
-                || apply(preset: previousPreset)
+            let rollbackSucceeded: Bool
+            if lastApplyError?.mayHaveChangedFanState == true {
+                guard let rolledBack = await applyAsync(preset: previousPreset, generation: generation) else { return }
+                rollbackSucceeded = rolledBack
+            } else {
+                rollbackSucceeded = true
+            }
+            guard !Task.isCancelled, hardwareGeneration == generation else { return }
             lastError = .applyFailed(targetError, rollbackFailed: !rollbackSucceeded)
             onStateChange?()
             return
         }
+        guard !Task.isCancelled, hardwareGeneration == generation else { return }
         guard presetStore.updateCustomPresetRPM(id: id, rpm: rpm) else {
-            let rollbackSucceeded = apply(preset: previousPreset)
-            lastError = .persistenceFailed(rollbackFailed: !rollbackSucceeded)
+            guard let rolledBack = await applyAsync(preset: previousPreset, generation: generation) else { return }
+            lastError = .persistenceFailed(rollbackFailed: !rolledBack)
             onStateChange?()
             return
         }
@@ -480,18 +540,30 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
                 onStateChange?()
                 return
             }
-            guard applyActivePreset() else {
-                let targetError = lastApplyError
-                let preferencesRestored = presetStore.restorePortablePreferences(
-                    from: previousPreferences
-                )
-                let hardwareRestored = preferencesRestored && apply(preset: previousPreset)
-                lastError = .applyFailed(targetError, rollbackFailed: !hardwareRestored)
-                onStateChange?()
-                return
+            enqueueHardwareTask { [weak self] generation in
+                guard let self else { return }
+                guard let applied = await self.applyActivePresetAsync(generation: generation) else { return }
+                guard applied else {
+                    let targetError = self.lastApplyError
+                    let preferencesRestored = self.presetStore.restorePortablePreferences(
+                        from: previousPreferences
+                    )
+                    let hardwareRestored: Bool
+                    if preferencesRestored {
+                        guard let restored = await self.applyAsync(preset: previousPreset, generation: generation) else { return }
+                        hardwareRestored = restored
+                    } else {
+                        hardwareRestored = false
+                    }
+                    guard !Task.isCancelled, self.hardwareGeneration == generation else { return }
+                    self.lastError = .applyFailed(targetError, rollbackFailed: !hardwareRestored)
+                    self.onStateChange?()
+                    return
+                }
+                guard !Task.isCancelled, self.hardwareGeneration == generation else { return }
+                self.lastError = nil
+                self.onStateChange?()
             }
-            lastError = nil
-            onStateChange?()
 
         default:
             break
@@ -504,11 +576,37 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
     }
 
     @discardableResult
+    private func applyActivePresetAsync(generation: UInt64) async -> Bool? {
+        await applyAsync(preset: presetStore.activePreset, generation: generation)
+    }
+
+    @discardableResult
     private func apply(preset: FanPreset) -> Bool {
+        cancelPendingHardwareTask()
         let snapshot = fanSnapshot.fanCount > 0 ? fanSnapshot : smcReader.readSnapshot()
         let result = smcWriter.apply(strategy: preset.strategy, snapshot: snapshot)
+        return finishApply(strategy: preset.strategy, result: result)
+    }
+
+    @discardableResult
+    private func applyAsync(preset: FanPreset, generation: UInt64) async -> Bool? {
+        guard !Task.isCancelled, hardwareGeneration == generation else { return nil }
+        let snapshot = fanSnapshot.fanCount > 0 ? fanSnapshot : smcReader.readSnapshot()
+        let previousAutoRestore = requiresAutoRestore
+        if case .auto = preset.strategy {} else {
+            requiresAutoRestore = true
+        }
+        let result = await smcWriter.applyAsync(strategy: preset.strategy, snapshot: snapshot)
+        guard !Task.isCancelled, hardwareGeneration == generation else { return nil }
+        if let result, result.mayHaveChangedFanState != true {
+            requiresAutoRestore = previousAutoRestore
+        }
+        return finishApply(strategy: preset.strategy, result: result)
+    }
+
+    private func finishApply(strategy: FanControlStrategy, result: FanWriteError?) -> Bool {
         lastApplyError = result
-        updateAutoRestoreRequirement(afterApplying: preset.strategy, result: result)
+        updateAutoRestoreRequirement(afterApplying: strategy, result: result)
         if let err = result {
             lastError = .applyFailed(err, rollbackFailed: false)
             FanControlLog.plugin.error("Apply preset failed: \(err.localizedDescription, privacy: .public)")
@@ -644,6 +742,7 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
     }
 
     private func handleSystemWillSleep() {
+        cancelPendingHardwareTask()
         let preset = presetStore.activePreset
         guard case .auto = preset.strategy else {
             restoreAutomaticControlIfNeeded(reason: "system sleep")
@@ -652,11 +751,17 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
     }
 
     private func handleSystemDidWake() {
+        guard isActivated else { return }
         fanSnapshot = smcReader.readSnapshot()
         let preset = presetStore.activePreset
         if case .auto = preset.strategy { return }
-        applyActivePreset()
-        FanControlLog.plugin.info("System did wake — re-applied active preset: \(preset.name, privacy: .public)")
+        enqueueHardwareTask { [weak self] generation in
+            guard let self, self.isActivated else { return }
+            if case .auto = self.presetStore.activePreset.strategy { return }
+            guard await self.applyActivePresetAsync(generation: generation) == true,
+                  !Task.isCancelled, self.hardwareGeneration == generation else { return }
+            FanControlLog.plugin.info("System did wake — re-applied active preset: \(self.presetStore.activePreset.name, privacy: .public)")
+        }
     }
 
     // MARK: - Panel Builder

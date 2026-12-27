@@ -31,7 +31,6 @@ final class MenuBarHiddenObserver {
     private var mouseDownLocation: NSPoint?
 
     private let debounceInterval: TimeInterval = 0.2
-    private let pollInterval: Duration = .milliseconds(1500)
 
     func start() {
         guard cancellables.isEmpty else { return }
@@ -117,7 +116,7 @@ final class MenuBarHiddenObserver {
         }
         globalMouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseDownMask) { [weak self] event in
             let modifierFlags = event.modifierFlags
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.handleMouseDown(modifierFlags: modifierFlags)
             }
         }
@@ -129,7 +128,7 @@ final class MenuBarHiddenObserver {
         }
         globalDragMonitor = NSEvent.addGlobalMonitorForEvents(matching: dragMask) { [weak self] event in
             let modifierFlags = event.modifierFlags
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.handleMouseDragged(modifierFlags: modifierFlags)
             }
         }
@@ -140,7 +139,7 @@ final class MenuBarHiddenObserver {
             return event
         }
         globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseUpMask) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.handleMouseUp()
             }
         }
@@ -179,7 +178,7 @@ final class MenuBarHiddenObserver {
     private func handleMouseDragged(modifierFlags: NSEvent.ModifierFlags) {
         guard
             !isDraggingMenuBarItem,
-            mouseDownStartedInMenuBar || isCommandPressed(modifierFlags),
+            mouseDownStartedInMenuBar || modifierFlags.contains(.command),
             isMouseInsideMenuBarBand()
         else {
             return

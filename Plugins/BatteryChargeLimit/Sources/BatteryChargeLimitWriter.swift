@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// Writes battery charge-control SMC values via the bundled privileged helper.
 /// Follows the same setuid-helper + AppleScript install pattern used by
@@ -13,11 +14,17 @@ final class BatteryChargeLimitWriter: BatteryChargeLimitWriting {
         static let installDirectory = "/Library/PrivilegedHelperTools"
     }
 
+    private nonisolated static let helperQueue = DispatchQueue(
+        label: "cc.ggbond.mactools.battery-smc-helper",
+        qos: .utility
+    )
+
     private let fileManager: FileManager
     private let resourceBundle: Bundle
     let helperInstallPath: String
 
     private var resolvedHelperPath: String?
+    private var verifiedHelper: (bundleURL: URL, modificationDate: Date, fileSize: Int64)?
     private var cachedCapabilities: BatterySMCCapabilities?
 
     init(
@@ -51,7 +58,30 @@ final class BatteryChargeLimitWriter: BatteryChargeLimitWriting {
         case .failure: return .none
         }
 
-        let output = runHelperCapturingOutput(path: resolvedPath, args: ["probe"])
+        let output = Self.helperQueue.sync {
+            Self.runHelperProcessCapturingOutput(path: resolvedPath, args: ["probe"])
+        }
+        return parseAndCacheCapabilities(from: output)
+    }
+
+    func probeCapabilitiesAsync() async -> BatterySMCCapabilities {
+        if let cached = cachedCapabilities { return cached }
+
+        let resolvedPath: String
+        switch helperPath() {
+        case .success(let p): resolvedPath = p
+        case .failure: return .none
+        }
+
+        let output = await withCheckedContinuation { continuation in
+            Self.helperQueue.async {
+                continuation.resume(returning: Self.runHelperProcessCapturingOutput(path: resolvedPath, args: ["probe"]))
+            }
+        }
+        return parseAndCacheCapabilities(from: output)
+    }
+
+    private func parseAndCacheCapabilities(from output: String?) -> BatterySMCCapabilities {
         guard let json = output, let data = json.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Bool]
         else {
@@ -85,6 +115,20 @@ final class BatteryChargeLimitWriter: BatteryChargeLimitWriting {
     }
 
     @discardableResult
+    func inhibitChargingAsync(limitPercent: Int) async -> BatteryChargeWriteError? {
+        let path: String
+        switch helperPath() {
+        case .success(let p): path = p
+        case .failure(let e): return e
+        }
+        let clamped = max(BatteryChargeLimits.minimumPercent, min(BatteryChargeLimits.maximumPercent, limitPercent))
+        if !(await runHelperAsync(path: path, args: ["inhibit", "\(clamped)"])) {
+            return .writeFailed(.inhibitCharging)
+        }
+        return nil
+    }
+
+    @discardableResult
     func resumeCharging() -> BatteryChargeWriteError? {
         let path: String
         switch helperPath() {
@@ -92,6 +136,19 @@ final class BatteryChargeLimitWriter: BatteryChargeLimitWriting {
         case .failure(let e): return e
         }
         if !runHelper(path: path, args: ["resume"]) {
+            return .writeFailed(.resumeCharging)
+        }
+        return nil
+    }
+
+    @discardableResult
+    func resumeChargingAsync() async -> BatteryChargeWriteError? {
+        let path: String
+        switch helperPath() {
+        case .success(let p): path = p
+        case .failure(let e): return e
+        }
+        if !(await runHelperAsync(path: path, args: ["resume"])) {
             return .writeFailed(.resumeCharging)
         }
         return nil
@@ -110,6 +167,19 @@ final class BatteryChargeLimitWriter: BatteryChargeLimitWriting {
         return nil
     }
 
+    @discardableResult
+    func setForceDischargeAsync(_ on: Bool) async -> BatteryChargeWriteError? {
+        let path: String
+        switch helperPath() {
+        case .success(let p): path = p
+        case .failure(let e): return e
+        }
+        if !(await runHelperAsync(path: path, args: ["discharge", on ? "on" : "off"])) {
+            return .writeFailed(.toggleDischarge)
+        }
+        return nil
+    }
+
     // MARK: - Helper install / verification
 
     private var bundledHelperURL: URL? {
@@ -122,83 +192,130 @@ final class BatteryChargeLimitWriter: BatteryChargeLimitWriting {
 
     private func helperPath() -> Result<String, BatteryChargeWriteError> {
         guard let bundledHelperURL else { return .failure(.helperNotFound) }
-        guard verifyBundleContainingBundledHelper(bundledHelperURL) else {
+        guard let bundleURL = Self.enclosingBundleURL(for: bundledHelperURL) else {
             return .failure(.helperVerificationFailed)
         }
-        if let installed = installedHelperPath(matching: bundledHelperURL) {
-            return .success(installed)
+        if let installed = installedHelperPath(matching: bundledHelperURL, bundleURL: bundleURL, allowUnverifiedMatch: false) {
+            return .success(installed.path)
+        }
+        guard Self.verifyCodeSignature(at: bundleURL) else {
+            verifiedHelper = nil
+            return .failure(.helperVerificationFailed)
+        }
+        if let installed = installedHelperPath(matching: bundledHelperURL, bundleURL: bundleURL, allowUnverifiedMatch: true) {
+            verifiedHelper = (bundleURL, installed.modificationDate, installed.fileSize)
+            return .success(installed.path)
         }
         if let err = installBundledHelper(from: bundledHelperURL) {
             return .failure(err)
         }
-        guard let installed = installedHelperPath(matching: bundledHelperURL) else {
+        guard let installed = installedHelperPath(matching: bundledHelperURL, bundleURL: bundleURL, allowUnverifiedMatch: true) else {
             return .failure(.helperInstallFailed(.missingAfterInstall))
         }
-        return .success(installed)
+        verifiedHelper = (bundleURL, installed.modificationDate, installed.fileSize)
+        return .success(installed.path)
     }
 
-    private func installedHelperPath(matching bundledHelperURL: URL) -> String? {
-        if let cached = resolvedHelperPath,
-           isExecutable(at: cached),
-           installedHelperMatchesBundled(installedPath: cached, bundledURL: bundledHelperURL) {
-            return cached
-        }
-        guard isExecutable(at: helperInstallPath),
-              installedHelperMatchesBundled(installedPath: helperInstallPath, bundledURL: bundledHelperURL)
-        else {
+    private func installedHelperPath(
+        matching bundledHelperURL: URL,
+        bundleURL: URL? = nil,
+        allowUnverifiedMatch: Bool = true
+    ) -> (path: String, modificationDate: Date, fileSize: Int64)? {
+        let resolvedBundleURL = bundleURL ?? Self.enclosingBundleURL(for: bundledHelperURL)
+        let candidatePath = (resolvedHelperPath.flatMap { isExecutable(at: $0) ? $0 : nil })
+            ?? (isExecutable(at: helperInstallPath) ? helperInstallPath : nil)
+        guard let candidatePath else {
+            verifiedHelper = nil
             return nil
         }
-        resolvedHelperPath = helperInstallPath
-        return helperInstallPath
+        guard let match = installedHelperMatchesBundled(
+            installedPath: candidatePath,
+            bundledURL: bundledHelperURL,
+            bundleURL: resolvedBundleURL,
+            allowUnverifiedMatch: allowUnverifiedMatch
+        ) else {
+            if allowUnverifiedMatch {
+                verifiedHelper = nil
+            }
+            return nil
+        }
+        resolvedHelperPath = candidatePath
+        return (candidatePath, match.modificationDate, match.fileSize)
     }
 
     private func isExecutable(at path: String) -> Bool {
         fileManager.isExecutableFile(atPath: path)
     }
 
-    private func installedHelperMatchesBundled(installedPath: String, bundledURL: URL) -> Bool {
+    private func installedHelperMatchesBundled(
+        installedPath: String,
+        bundledURL: URL,
+        bundleURL: URL?,
+        allowUnverifiedMatch: Bool
+    ) -> (modificationDate: Date, fileSize: Int64)? {
         guard let installedAttrs = try? fileManager.attributesOfItem(atPath: installedPath),
               let installedSize = installedAttrs[.size] as? NSNumber,
               let installedModifiedAt = installedAttrs[.modificationDate] as? Date,
               let bundledAttrs = try? fileManager.attributesOfItem(atPath: bundledURL.path),
               let bundledSize = bundledAttrs[.size] as? NSNumber,
-              let bundledModifiedAt = bundledAttrs[.modificationDate] as? Date,
-              let installedData = try? Data(contentsOf: URL(fileURLWithPath: installedPath)),
-              let bundledData = try? Data(contentsOf: bundledURL)
+              let bundledModifiedAt = bundledAttrs[.modificationDate] as? Date
         else {
-            return false
+            return nil
         }
-        guard installedSize == bundledSize else { return false }
-        return installedModifiedAt.timeIntervalSince(bundledModifiedAt) >= -1
-            && installedData == bundledData
+        guard installedSize == bundledSize,
+              installedModifiedAt.timeIntervalSince(bundledModifiedAt) >= -1
+        else {
+            return nil
+        }
+        let sizeValue = installedSize.int64Value
+        if let bundleURL,
+           let cached = verifiedHelper,
+           cached.bundleURL == bundleURL,
+           cached.modificationDate == installedModifiedAt,
+           cached.fileSize == sizeValue {
+            return (installedModifiedAt, sizeValue)
+        }
+        guard allowUnverifiedMatch,
+              let installedData = try? Data(contentsOf: URL(fileURLWithPath: installedPath)),
+              let bundledData = try? Data(contentsOf: bundledURL),
+              installedData == bundledData
+        else {
+            return nil
+        }
+        return (installedModifiedAt, sizeValue)
     }
 
-    private func verifyBundleContainingBundledHelper(_ helperURL: URL) -> Bool {
+    private static func enclosingBundleURL(for helperURL: URL) -> URL? {
         var current = helperURL.deletingLastPathComponent()
         while current.path != "/" {
             if current.pathExtension == "bundle" {
-                return verifyCodeSignature(at: current)
+                return current
             }
             current.deleteLastPathComponent()
         }
-        return false
+        return nil
     }
 
-    private func verifyCodeSignature(at url: URL) -> Bool {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        task.arguments = ["--verify", "--strict", "--deep", url.path]
-        task.standardOutput = Pipe()
-        task.standardError = Pipe()
-
-        do {
-            try task.run()
-            task.waitUntilExit()
-            return task.terminationStatus == 0
-        } catch {
-            BatteryChargeLimitLog.writer.error("codesign verification failed: \(error.localizedDescription, privacy: .public)")
+    static func verifyCodeSignature(at url: URL) -> Bool {
+        var staticCode: SecStaticCode?
+        let createStatus = SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode)
+        guard createStatus == errSecSuccess, let staticCode else {
+            BatteryChargeLimitLog.writer.error("SecStaticCodeCreateWithPath failed: \(createStatus)")
             return false
         }
+        var error: Unmanaged<CFError>?
+        let status = SecStaticCodeCheckValidityWithErrors(
+            staticCode,
+            SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode),
+            nil,
+            &error
+        )
+        if status != errSecSuccess {
+            let message = error?.takeRetainedValue().localizedDescription ?? "\(status)"
+            BatteryChargeLimitLog.writer.error("codesign verification failed: \(message, privacy: .public)")
+            return false
+        }
+        return true
     }
 
     private func installBundledHelper(from sourceURL: URL) -> BatteryChargeWriteError? {
@@ -226,11 +343,40 @@ final class BatteryChargeLimitWriter: BatteryChargeLimitWriting {
         }
 
         resolvedHelperPath = nil
+        verifiedHelper = nil
         return nil
     }
 
     @discardableResult
     private func runHelper(path: String, args: [String]) -> Bool {
+        let result = Self.helperQueue.sync {
+            Self.runHelperProcess(path: path, args: args)
+        }
+        if result.status == 0 { return true }
+        BatteryChargeLimitLog.writer.error(
+            "battery-smc-helper failed with status \(result.status): \(result.errorMessage ?? "unknown", privacy: .public)"
+        )
+        return false
+    }
+
+    @discardableResult
+    private func runHelperAsync(path: String, args: [String]) async -> Bool {
+        let result = await withCheckedContinuation { continuation in
+            Self.helperQueue.async {
+                continuation.resume(returning: Self.runHelperProcess(path: path, args: args))
+            }
+        }
+        if result.status == 0 { return true }
+        BatteryChargeLimitLog.writer.error(
+            "battery-smc-helper failed with status \(result.status): \(result.errorMessage ?? "unknown", privacy: .public)"
+        )
+        return false
+    }
+
+    private nonisolated static func runHelperProcess(
+        path: String,
+        args: [String]
+    ) -> (status: Int32, errorMessage: String?) {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: path)
         task.arguments = args
@@ -240,23 +386,19 @@ final class BatteryChargeLimitWriter: BatteryChargeLimitWriting {
 
         do {
             try task.run()
-            task.waitUntilExit()
-            if task.terminationStatus == 0 { return true }
-
             let data = errorPipe.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            if task.terminationStatus == 0 { return (0, nil) }
+
             let message = String(data: data, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            BatteryChargeLimitLog.writer.error(
-                "battery-smc-helper failed with status \(task.terminationStatus): \(message ?? "unknown", privacy: .public)"
-            )
+            return (task.terminationStatus, message)
         } catch {
-            BatteryChargeLimitLog.writer.error("battery-smc-helper launch failed: \(error.localizedDescription, privacy: .public)")
+            return (-1, error.localizedDescription)
         }
-
-        return false
     }
 
-    private func runHelperCapturingOutput(path: String, args: [String]) -> String? {
+    private nonisolated static func runHelperProcessCapturingOutput(path: String, args: [String]) -> String? {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: path)
         task.arguments = args
@@ -267,12 +409,11 @@ final class BatteryChargeLimitWriter: BatteryChargeLimitWriting {
 
         do {
             try task.run()
+            let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
             task.waitUntilExit()
             guard task.terminationStatus == 0 else { return nil }
-            let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
             return String(data: data, encoding: .utf8)
         } catch {
-            BatteryChargeLimitLog.writer.error("battery-smc-helper probe failed: \(error.localizedDescription, privacy: .public)")
             return nil
         }
     }

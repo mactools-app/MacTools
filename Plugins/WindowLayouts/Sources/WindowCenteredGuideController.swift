@@ -4,12 +4,14 @@ import MacToolsPluginKit
 
 @MainActor
 final class WindowCenteredGuideController {
+    private static let dragStartThreshold: CGFloat = 2
+
     private let environment: any WindowCenteredGuideEnvironment
     private let cadence: Duration
     private var task: Task<Void, Never>?
     private var generation: UInt64 = 0
+    private var pendingPressLocation: CGPoint?
     private var pointer = CGPoint.zero
-    private var hasDragEvent = false
     private var lastDragAt: ContinuousClock.Instant?
     private var released = false
     private var releasedAt: ContinuousClock.Instant?
@@ -49,25 +51,32 @@ final class WindowCenteredGuideController {
         switch event.type {
         case .leftMouseDown:
             cancel()
-            guard environment.isTrusted,
-                  let candidate = environment.candidate(at: event.location) else { return }
+            guard environment.isTrusted else { return }
+            pendingPressLocation = event.location
             pointer = event.location
-            pointerHistory.record(pointer)
-            hasDragEvent = false
-            released = false
-            let currentGeneration = generation
-            let originalPointer = pointer
-            // The CG baseline is captured synchronously on mouse down, before AX resolution.
-            task = Task { [weak self] in
-                guard let self else { return }
-                await self.track(candidate, originalPointer: originalPointer, generation: currentGeneration)
-            }
         case .leftMouseDragged:
             pointer = event.location
+            if let pressLocation = pendingPressLocation {
+                guard hypot(event.location.x - pressLocation.x, event.location.y - pressLocation.y) > Self.dragStartThreshold else {
+                    return
+                }
+                pendingPressLocation = nil
+                guard environment.isTrusted,
+                      let candidate = environment.candidate(at: event.location) else { return }
+                pointerHistory.record(event.location)
+                lastDragAt = .now
+                let currentGeneration = generation
+                task = Task { [weak self] in
+                    guard let self else { return }
+                    await self.track(candidate, originalPointer: event.location, generation: currentGeneration)
+                }
+                return
+            }
+            guard task != nil else { return }
             pointerHistory.record(pointer)
-            hasDragEvent = true
             lastDragAt = .now
         case .leftMouseUp:
+            pendingPressLocation = nil
             pointer = event.location
             released = true
             releasedAt = .now
@@ -83,7 +92,7 @@ final class WindowCenteredGuideController {
         generation &+= 1
         task?.cancel()
         task = nil
-        hasDragEvent = false
+        pendingPressLocation = nil
         lastDragAt = nil
         released = false
         releasedAt = nil
@@ -118,15 +127,13 @@ final class WindowCenteredGuideController {
             var usableFrames: [String: CGRect] = [:]
             while !Task.isCancelled, self.generation == generation, environment.isTrusted {
                 guard environment.screens() == initialScreens else { return }
-                // A held click without dragging needs only its initial state read.
                 if sampledInitialState, !released,
-                   !hasDragEvent || (lastDragAt.map { ContinuousClock.now - $0 > WindowCenteredGuidePolicy.frameLagAllowance } == true
-                                    && !policy.isAwaitingCorrelatedFrame) {
+                   lastDragAt.map({ ContinuousClock.now - $0 > WindowCenteredGuidePolicy.frameLagAllowance }) == true,
+                   !policy.isAwaitingCorrelatedFrame {
                     try await Task.sleep(for: cadence)
                     continue
                 }
                 let sampleReleased = released
-                let sampleHasDrag = hasDragEvent
                 let snapshot: WindowCenteredGuideSnapshot
                 if !sampledInitialState || sampleReleased {
                     snapshot = try await environment.snapshot(window)
@@ -168,28 +175,24 @@ final class WindowCenteredGuideController {
                     usableFrames[screen.id] = usable
                 }
                 guard snapshot.isEligible(in: usable) else { return }
-                if sampleHasDrag {
-                    let result = policy.update(
-                        snapshot: snapshot, pointer: samplePointer, usableFrame: usable, screenID: screen.id,
-                        recentPointers: sampleReleased ? [] : pointerHistory.points()
-                    )
-                    guard !policy.isCancelled else { return }
-                    if sampleReleased {
-                        if result == nil, policy.isAwaitingCorrelatedFrame,
-                           let releasedAt, ContinuousClock.now - releasedAt < WindowCenteredGuidePolicy.frameLagAllowance {
-                            try await Task.sleep(for: cadence)
-                            continue
-                        }
-                        if let result, result.isFullySnapped,
-                           environment.usableFrame(for: screen) == usable {
-                            try await environment.snap(window, expected: snapshot.frame, target: result.defaultFrame, usableFrame: usable)
-                        }
-                        return
+                let result = policy.update(
+                    snapshot: snapshot, pointer: samplePointer, usableFrame: usable, screenID: screen.id,
+                    recentPointers: sampleReleased ? [] : pointerHistory.points()
+                )
+                guard !policy.isCancelled else { return }
+                if sampleReleased {
+                    if result == nil, policy.isAwaitingCorrelatedFrame,
+                       let releasedAt, ContinuousClock.now - releasedAt < WindowCenteredGuidePolicy.frameLagAllowance {
+                        try await Task.sleep(for: cadence)
+                        continue
                     }
-                    if let result { environment.show(result, on: screen) }
-                } else if sampleReleased {
+                    if let result, result.isFullySnapped,
+                       environment.usableFrame(for: screen) == usable {
+                        try await environment.snap(window, expected: snapshot.frame, target: result.defaultFrame, usableFrame: usable)
+                    }
                     return
                 }
+                if let result { environment.show(result, on: screen) }
                 try await Task.sleep(for: cadence)
             }
         } catch {

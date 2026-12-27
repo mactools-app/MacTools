@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import MacToolsPluginKit
 
 // MARK: - FanControlSMCWriter
@@ -16,12 +17,18 @@ final class FanControlSMCWriter: FanControlSMCWriting {
         static let installDirectory = "/Library/PrivilegedHelperTools"
     }
 
+    private nonisolated static let helperQueue = DispatchQueue(
+        label: "cc.ggbond.mactools.fan-smc-helper",
+        qos: .utility
+    )
+
     private let fileManager: FileManager
     private let resourceBundle: Bundle
     private let localization: PluginLocalization
     let helperInstallPath: String
 
     private var resolvedHelperPath: String?
+    private var verifiedHelper: (bundleURL: URL, modificationDate: Date, fileSize: Int64)?
 
     init(
         resourceBundle: Bundle = .main,
@@ -64,35 +71,71 @@ final class FanControlSMCWriter: FanControlSMCWriting {
             return error
         }
 
+        let (commands, partialFailure) = Self.commands(for: strategy, snapshot: snapshot)
+        var allOK = true
+        for args in commands {
+            if !runHelper(path: resolvedPath, args: args) { allOK = false }
+        }
+        return allOK ? nil : .writeFailed(partialFailure)
+    }
+
+    @discardableResult
+    func applyAsync(strategy: FanControlStrategy, snapshot: FanSnapshot) async -> FanWriteError? {
+        let resolvedPath: String
+        switch helperPath() {
+        case .success(let path):
+            resolvedPath = path
+        case .failure(let error):
+            FanControlLog.writer.error("smc-helper not found")
+            return error
+        }
+
+        let (commands, partialFailure) = Self.commands(for: strategy, snapshot: snapshot)
+        var failures: [(status: Int32, errorMessage: String?)] = []
+        for args in commands {
+            guard !Task.isCancelled else { return nil }
+            let result = await withCheckedContinuation { continuation in
+                Self.helperQueue.async {
+                    continuation.resume(returning: Self.runHelperProcess(path: resolvedPath, args: args))
+                }
+            }
+            if result.status != 0 {
+                failures.append(result)
+            }
+        }
+        guard !Task.isCancelled else { return nil }
+
+        for failure in failures {
+            FanControlLog.writer.error(
+                "smc-helper failed with status \(failure.status): \(failure.errorMessage ?? "unknown", privacy: .public)"
+            )
+        }
+        return failures.isEmpty ? nil : .writeFailed(partialFailure)
+    }
+
+    private static func commands(
+        for strategy: FanControlStrategy,
+        snapshot: FanSnapshot
+    ) -> (commands: [[String]], partialFailure: FanWriteFailure) {
         let fanCount = max(1, snapshot.fanCount)
 
         switch strategy {
         case .auto:
-            var allOK = true
-            for i in 0..<fanCount {
-                if !runHelper(path: resolvedPath, args: ["auto", "\(i)"]) { allOK = false }
-            }
-            if !allOK {
-                return .writeFailed(.restoreAutoPartial)
-            }
+            return ((0..<fanCount).map { ["auto", "\($0)"] }, .restoreAutoPartial)
 
         case .fullSpeed:
-            var allOK = true
-            for i in 0..<fanCount {
+            let commands = (0..<fanCount).map { i in
                 let maxRPM = i < snapshot.fanMaxSpeeds.count
                     ? snapshot.fanMaxSpeeds[i]
                     : FanRPMLimits.fallbackMax
                 let safe = max(FanRPMLimits.absoluteMin, min(FanRPMLimits.absoluteMax, maxRPM))
-                if !runHelper(path: resolvedPath, args: ["set", "\(i)", "\(safe)"]) { allOK = false }
+                return ["set", "\(i)", "\(safe)"]
             }
-            if !allOK {
-                return .writeFailed(.fullSpeedPartial)
-            }
+            return (commands, .fullSpeedPartial)
 
         case .fixed(let rpm):
             let safe = max(FanRPMLimits.absoluteMin, min(FanRPMLimits.absoluteMax, rpm))
-            var allOK = true
-            for i in 0..<fanCount {
+            let commands = (0..<fanCount).map { i in
                 let perFanMax = i < snapshot.fanMaxSpeeds.count
                     ? snapshot.fanMaxSpeeds[i]
                     : FanRPMLimits.fallbackMax
@@ -100,33 +143,41 @@ final class FanControlSMCWriter: FanControlSMCWriting {
                     ? snapshot.fanMinSpeeds[i]
                     : FanRPMLimits.fallbackMin
                 let clamped = max(perFanMin, min(perFanMax, safe))
-                if !runHelper(path: resolvedPath, args: ["set", "\(i)", "\(clamped)"]) { allOK = false }
+                return ["set", "\(i)", "\(clamped)"]
             }
-            if !allOK {
-                return .writeFailed(.fixedRPMPartial)
-            }
+            return (commands, .fixedRPMPartial)
         }
-
-        return nil
     }
 
     // MARK: - Private
 
-    private func installedHelperPath(matching bundledHelperURL: URL) -> String? {
-        if let cached = resolvedHelperPath,
-           isExecutable(at: cached),
-           installedHelperMatchesBundled(installedPath: cached, bundledURL: bundledHelperURL) {
-            return cached
-        }
-
-        guard isExecutable(at: helperInstallPath),
-              installedHelperMatchesBundled(installedPath: helperInstallPath, bundledURL: bundledHelperURL)
-        else {
+    private func installedHelperPath(
+        matching bundledHelperURL: URL,
+        bundleURL: URL? = nil,
+        allowUnverifiedMatch: Bool = true
+    ) -> (path: String, modificationDate: Date, fileSize: Int64)? {
+        let resolvedBundleURL = bundleURL ?? Self.enclosingBundleURL(for: bundledHelperURL)
+        let candidatePath = (resolvedHelperPath.flatMap { isExecutable(at: $0) ? $0 : nil })
+            ?? (isExecutable(at: helperInstallPath) ? helperInstallPath : nil)
+        guard let candidatePath else {
+            verifiedHelper = nil
             return nil
         }
 
-        resolvedHelperPath = helperInstallPath
-        return helperInstallPath
+        guard let match = installedHelperMatchesBundled(
+            installedPath: candidatePath,
+            bundledURL: bundledHelperURL,
+            bundleURL: resolvedBundleURL,
+            allowUnverifiedMatch: allowUnverifiedMatch
+        ) else {
+            if allowUnverifiedMatch {
+                verifiedHelper = nil
+            }
+            return nil
+        }
+
+        resolvedHelperPath = candidatePath
+        return (candidatePath, match.modificationDate, match.fileSize)
     }
 
     private var bundledHelperURL: URL? {
@@ -142,49 +193,81 @@ final class FanControlSMCWriter: FanControlSMCWriting {
             return .failure(.helperNotFound)
         }
 
-        guard verifyBundleContainingBundledHelper(bundledHelperURL) else {
+        guard let bundleURL = Self.enclosingBundleURL(for: bundledHelperURL) else {
             return .failure(.helperVerificationFailed)
         }
 
-        if let installedHelperPath = installedHelperPath(matching: bundledHelperURL) {
-            return .success(installedHelperPath)
+        if let installed = installedHelperPath(matching: bundledHelperURL, bundleURL: bundleURL, allowUnverifiedMatch: false) {
+            return .success(installed.path)
+        }
+
+        guard Self.verifyCodeSignature(at: bundleURL) else {
+            verifiedHelper = nil
+            return .failure(.helperVerificationFailed)
+        }
+
+        if let installed = installedHelperPath(matching: bundledHelperURL, bundleURL: bundleURL, allowUnverifiedMatch: true) {
+            verifiedHelper = (bundleURL, installed.modificationDate, installed.fileSize)
+            return .success(installed.path)
         }
 
         if let error = installBundledHelper(from: bundledHelperURL) {
             return .failure(error)
         }
 
-        guard let installedHelperPath = installedHelperPath(matching: bundledHelperURL) else {
+        guard let installed = installedHelperPath(matching: bundledHelperURL, bundleURL: bundleURL, allowUnverifiedMatch: true) else {
             return .failure(.helperInstallFailed(.missingAfterInstall))
         }
 
-        return .success(installedHelperPath)
+        verifiedHelper = (bundleURL, installed.modificationDate, installed.fileSize)
+        return .success(installed.path)
     }
 
     private func isExecutable(at path: String) -> Bool {
         fileManager.isExecutableFile(atPath: path)
     }
 
-    private func installedHelperMatchesBundled(installedPath: String, bundledURL: URL) -> Bool {
+    private func installedHelperMatchesBundled(
+        installedPath: String,
+        bundledURL: URL,
+        bundleURL: URL?,
+        allowUnverifiedMatch: Bool
+    ) -> (modificationDate: Date, fileSize: Int64)? {
         guard let installedAttributes = try? fileManager.attributesOfItem(atPath: installedPath),
               Self.helperHasExpectedPrivileges(attributes: installedAttributes),
               let installedSize = installedAttributes[.size] as? NSNumber,
               let installedModifiedAt = installedAttributes[.modificationDate] as? Date,
               let bundledAttributes = try? fileManager.attributesOfItem(atPath: bundledURL.path),
               let bundledSize = bundledAttributes[.size] as? NSNumber,
-              let bundledModifiedAt = bundledAttributes[.modificationDate] as? Date,
-              let installedData = try? Data(contentsOf: URL(fileURLWithPath: installedPath)),
-              let bundledData = try? Data(contentsOf: bundledURL)
+              let bundledModifiedAt = bundledAttributes[.modificationDate] as? Date
         else {
-            return false
+            return nil
         }
 
-        guard installedSize == bundledSize else {
-            return false
+        guard installedSize == bundledSize,
+              installedModifiedAt.timeIntervalSince(bundledModifiedAt) >= -1
+        else {
+            return nil
         }
 
-        return installedModifiedAt.timeIntervalSince(bundledModifiedAt) >= -1
-            && installedData == bundledData
+        let sizeValue = installedSize.int64Value
+        if let bundleURL,
+           let cached = verifiedHelper,
+           cached.bundleURL == bundleURL,
+           cached.modificationDate == installedModifiedAt,
+           cached.fileSize == sizeValue {
+            return (installedModifiedAt, sizeValue)
+        }
+
+        guard allowUnverifiedMatch,
+              let installedData = try? Data(contentsOf: URL(fileURLWithPath: installedPath)),
+              let bundledData = try? Data(contentsOf: bundledURL),
+              installedData == bundledData
+        else {
+            return nil
+        }
+
+        return (installedModifiedAt, sizeValue)
     }
 
     static func helperHasExpectedPrivileges(attributes: [FileAttributeKey: Any]) -> Bool {
@@ -200,34 +283,40 @@ final class FanControlSMCWriter: FanControlSMCWriting {
             && permissions.intValue & 0o7777 == 0o4755
     }
 
-    private func verifyBundleContainingBundledHelper(_ helperURL: URL) -> Bool {
+    private static func enclosingBundleURL(for helperURL: URL) -> URL? {
         var currentURL = helperURL.deletingLastPathComponent()
 
         while currentURL.path != "/" {
             if currentURL.pathExtension == "bundle" {
-                return verifyCodeSignature(at: currentURL)
+                return currentURL
             }
             currentURL.deleteLastPathComponent()
         }
 
-        return false
+        return nil
     }
 
-    private func verifyCodeSignature(at url: URL) -> Bool {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        task.arguments = ["--verify", "--strict", "--deep", url.path]
-        task.standardOutput = Pipe()
-        task.standardError = Pipe()
-
-        do {
-            try task.run()
-            task.waitUntilExit()
-            return task.terminationStatus == 0
-        } catch {
-            FanControlLog.writer.error("codesign verification failed: \(error.localizedDescription, privacy: .public)")
+    static func verifyCodeSignature(at url: URL) -> Bool {
+        var staticCode: SecStaticCode?
+        let createStatus = SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode)
+        guard createStatus == errSecSuccess, let staticCode else {
+            FanControlLog.writer.error("SecStaticCodeCreateWithPath failed: \(createStatus)")
             return false
         }
+
+        var error: Unmanaged<CFError>?
+        let status = SecStaticCodeCheckValidityWithErrors(
+            staticCode,
+            SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode),
+            nil,
+            &error
+        )
+        if status != errSecSuccess {
+            let message = error?.takeRetainedValue().localizedDescription ?? "\(status)"
+            FanControlLog.writer.error("codesign verification failed: \(message, privacy: .public)")
+            return false
+        }
+        return true
     }
 
     private func installBundledHelper(from sourceURL: URL) -> FanWriteError? {
@@ -257,11 +346,28 @@ final class FanControlSMCWriter: FanControlSMCWriting {
         }
 
         resolvedHelperPath = nil
+        verifiedHelper = nil
         return nil
     }
 
     @discardableResult
     private func runHelper(path: String, args: [String]) -> Bool {
+        let result = Self.helperQueue.sync {
+            Self.runHelperProcess(path: path, args: args)
+        }
+        if result.status == 0 {
+            return true
+        }
+        FanControlLog.writer.error(
+            "smc-helper failed with status \(result.status): \(result.errorMessage ?? "unknown", privacy: .public)"
+        )
+        return false
+    }
+
+    private nonisolated static func runHelperProcess(
+        path: String,
+        args: [String]
+    ) -> (status: Int32, errorMessage: String?) {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: path)
         task.arguments = args
@@ -271,22 +377,18 @@ final class FanControlSMCWriter: FanControlSMCWriting {
 
         do {
             try task.run()
+            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
             task.waitUntilExit()
             if task.terminationStatus == 0 {
-                return true
+                return (0, nil)
             }
 
-            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
             let errorMessage = String(data: errorData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            FanControlLog.writer.error(
-                "smc-helper failed with status \(task.terminationStatus): \(errorMessage ?? "unknown", privacy: .public)"
-            )
+            return (task.terminationStatus, errorMessage)
         } catch {
-            FanControlLog.writer.error("smc-helper launch failed: \(error.localizedDescription, privacy: .public)")
+            return (-1, error.localizedDescription)
         }
-
-        return false
     }
 
     private func shellQuoted(_ value: String) -> String {

@@ -24,7 +24,7 @@ import Darwin
 
 @MainActor
 final class MenuBarHiddenIconCache: ObservableObject {
-    struct CapturedImage {
+    struct CapturedImage: Sendable {
         let cgImage: CGImage
         let scale: CGFloat
 
@@ -39,7 +39,7 @@ final class MenuBarHiddenIconCache: ObservableObject {
             NSImage(cgImage: cgImage, size: scaledSize)
         }
 
-        static func isVisuallyEqual(_ old: CapturedImage?, _ new: CapturedImage?) -> Bool {
+        nonisolated static func isVisuallyEqual(_ old: CapturedImage?, _ new: CapturedImage?) -> Bool {
             guard let old, let new else { return old == nil && new == nil }
             if old.cgImage === new.cgImage { return true }
             guard old.scale == new.scale,
@@ -55,6 +55,20 @@ final class MenuBarHiddenIconCache: ObservableObject {
             }
             return oldData == newData
         }
+    }
+
+    private struct CaptureCandidate: Sendable {
+        let tag: MenuBarItemTag
+        let windowID: CGWindowID
+        let fallbackBounds: CGRect
+    }
+
+    private struct CapturePassResult: Sendable {
+        let changedImages: [MenuBarItemTag: CapturedImage]
+        let succeededTags: [MenuBarItemTag]
+        let failedTags: [MenuBarItemTag]
+        let capturedCount: Int
+        let didChangeLayoutMetrics: Bool
     }
 
     @Published private(set) var images: [MenuBarItemTag: CapturedImage] = [:]
@@ -121,25 +135,66 @@ final class MenuBarHiddenIconCache: ObservableObject {
         }
         let items = groups.flatMap { $0 }
         let scale = Self.backingScaleFactor(for: displayID)
+        let candidateGroups: [[CaptureCandidate]] = groups.map { group in
+            group.compactMap { item in
+                guard !shouldSkipCapture(for: item) else { return nil }
+                return CaptureCandidate(tag: item.tag, windowID: item.windowID, fallbackBounds: item.bounds)
+            }
+        }
+        let previousSnapshot = next
 
-        var capturedImages = [MenuBarItemTag: CapturedImage]()
-        for group in groups {
-            guard !Task.isCancelled else { return }
-            capturedImages.merge(refreshImages(of: group, scale: scale)) { _, new in new }
+        let passResult = await Task.detached(priority: .utility) { () -> CapturePassResult in
+            var capturedImages = [MenuBarItemTag: CapturedImage]()
+            var succeededTags = [MenuBarItemTag]()
+            var failedTags = [MenuBarItemTag]()
+
+            for group in candidateGroups where !group.isEmpty {
+                guard !Task.isCancelled else { break }
+                let groupResult = Self.captureImages(of: group, scale: scale)
+                capturedImages.merge(groupResult.images) { _, new in new }
+                succeededTags.append(contentsOf: groupResult.succeeded)
+                failedTags.append(contentsOf: groupResult.failed)
+            }
+
+            var changedImages = [MenuBarItemTag: CapturedImage]()
+            var didChangeLayoutMetrics = false
+            for (tag, image) in capturedImages {
+                let previousImage = previousSnapshot[tag]
+                    ?? previousSnapshot.first(where: { $0.key.matchesIgnoringWindowID(tag) })?.value
+                if !CapturedImage.isVisuallyEqual(previousImage, image) {
+                    if previousImage?.scaledSize != image.scaledSize {
+                        didChangeLayoutMetrics = true
+                    }
+                    changedImages[tag] = image
+                }
+            }
+
+            return CapturePassResult(
+                changedImages: changedImages,
+                succeededTags: succeededTags,
+                failedTags: failedTags,
+                capturedCount: capturedImages.count,
+                didChangeLayoutMetrics: didChangeLayoutMetrics
+            )
+        }.value
+
+        guard !Task.isCancelled else { return }
+        let now = Date()
+        for tag in passResult.succeededTags {
+            recentlyFailed.removeValue(forKey: tag)
+        }
+        for tag in passResult.failedTags {
+            recentlyFailed[tag] = now
         }
 
-        var didChangeLayoutMetrics = false
-
-        for (tag, image) in capturedImages {
+        next = images.filter { cachedTag, _ in
+            validTags.contains { $0.matchesIgnoringWindowID(cachedTag) }
+        }
+        for (tag, image) in passResult.changedImages {
             for oldTag in next.keys where oldTag != tag && oldTag.matchesIgnoringWindowID(tag) {
                 next.removeValue(forKey: oldTag)
             }
-            if !CapturedImage.isVisuallyEqual(next[tag], image) {
-                if next[tag]?.scaledSize != image.scaledSize {
-                    didChangeLayoutMetrics = true
-                }
-                next[tag] = image
-            }
+            next[tag] = image
         }
 
         if next.count > Self.maxCacheSize {
@@ -153,10 +208,10 @@ final class MenuBarHiddenIconCache: ObservableObject {
         }
 
         MenuBarHiddenLog.plugin.debug(
-            "Menu bar icon cache updated: displayID=\(displayID), scale=\(Double(scale)), items=\(items.count), captured=\(capturedImages.count), icons=\(next.count)"
+            "Menu bar icon cache updated: displayID=\(displayID), scale=\(Double(scale)), items=\(items.count), captured=\(passResult.capturedCount), icons=\(next.count)"
         )
         images = next
-        if didChangeLayoutMetrics {
+        if passResult.didChangeLayoutMetrics {
             onLayoutMetricsChange?()
         }
     }
@@ -168,27 +223,27 @@ final class MenuBarHiddenIconCache: ObservableObject {
         return screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
     }
 
-    private func refreshImages(of items: [MenuBarItem], scale: CGFloat) -> [MenuBarItemTag: CapturedImage] {
-        let capturableItems = items.filter { !shouldSkipCapture(for: $0) }
-        guard !capturableItems.isEmpty else { return [:] }
-
+    nonisolated private static func captureImages(
+        of candidates: [CaptureCandidate],
+        scale: CGFloat
+    ) -> (images: [MenuBarItemTag: CapturedImage], succeeded: [MenuBarItemTag], failed: [MenuBarItemTag]) {
         var windowIDs = [CGWindowID]()
-        var storage = [CGWindowID: (MenuBarItem, CGRect)]()
+        var storage = [CGWindowID: (CaptureCandidate, CGRect)]()
         var boundsUnion = CGRect.null
 
-        for item in capturableItems {
-            guard let bounds = Self.validBounds(MenuBarHiddenCaptureWindowServer.screenRect(for: item.windowID) ?? item.bounds)
+        for candidate in candidates {
+            guard let bounds = validBounds(MenuBarHiddenCaptureWindowServer.screenRect(for: candidate.windowID) ?? candidate.fallbackBounds)
             else {
                 continue
             }
-            windowIDs.append(item.windowID)
-            storage[item.windowID] = (item, bounds)
+            windowIDs.append(candidate.windowID)
+            storage[candidate.windowID] = (candidate, bounds)
             boundsUnion = boundsUnion.union(bounds)
         }
 
         guard !windowIDs.isEmpty, !boundsUnion.isNull, !boundsUnion.isEmpty else {
             MenuBarHiddenLog.plugin.debug("refreshImages: no items with bounds, skipping")
-            return [:]
+            return ([:], [], [])
         }
 
         guard let compositeImage = MenuBarHiddenSkyLight.captureWindowsImage(
@@ -196,7 +251,7 @@ final class MenuBarHiddenIconCache: ObservableObject {
             options: [.boundsIgnoreFraming, .bestResolution]
         ) else {
             MenuBarHiddenLog.plugin.debug("SkyLight menu-bar icon capture failed for \(windowIDs.count) windows")
-            return captureIndividualImages(of: capturableItems, scale: scale)
+            return captureIndividualImages(of: candidates, scale: scale)
         }
 
         let expectedWidth = boundsUnion.width * scale
@@ -204,19 +259,21 @@ final class MenuBarHiddenIconCache: ObservableObject {
             MenuBarHiddenLog.plugin.debug(
                 "refreshImages: width mismatch (expected \(expectedWidth), got \(compositeImage.width)), skipping"
             )
-            return captureIndividualImages(of: capturableItems, scale: scale)
+            return captureIndividualImages(of: candidates, scale: scale)
         }
 
-        guard !Self.isFullyTransparent(compositeImage) else {
+        guard !isFullyTransparent(compositeImage) else {
             MenuBarHiddenLog.plugin.debug("refreshImages: composite is transparent, skipping")
-            return captureIndividualImages(of: capturableItems, scale: scale)
+            return captureIndividualImages(of: candidates, scale: scale)
         }
 
         var newImages = [MenuBarItemTag: CapturedImage]()
+        var succeeded = [MenuBarItemTag]()
+        var failed = [MenuBarItemTag]()
         var cropNilCount = 0
 
         for windowID in windowIDs {
-            guard let (item, bounds) = storage[windowID] else { continue }
+            guard let (candidate, bounds) = storage[windowID] else { continue }
 
             let cropRect = CGRect(
                 x: (bounds.origin.x - boundsUnion.origin.x) * scale,
@@ -227,48 +284,53 @@ final class MenuBarHiddenIconCache: ObservableObject {
 
             guard let image = compositeImage.cropping(to: cropRect) else {
                 cropNilCount += 1
-                recordCaptureFailure(for: item)
+                failed.append(candidate.tag)
                 continue
             }
-            recordCaptureSuccess(for: item)
-            newImages[item.tag] = CapturedImage(cgImage: image, scale: scale)
+            succeeded.append(candidate.tag)
+            newImages[candidate.tag] = CapturedImage(cgImage: image, scale: scale)
         }
 
         MenuBarHiddenLog.plugin.debug(
             "refreshImages: captured \(newImages.count)/\(windowIDs.count) items, cropNil=\(cropNilCount)"
         )
-        return newImages
+        return (newImages, succeeded, failed)
     }
 
-    private func captureIndividualImages(of items: [MenuBarItem], scale: CGFloat) -> [MenuBarItemTag: CapturedImage] {
+    nonisolated private static func captureIndividualImages(
+        of candidates: [CaptureCandidate],
+        scale: CGFloat
+    ) -> (images: [MenuBarItemTag: CapturedImage], succeeded: [MenuBarItemTag], failed: [MenuBarItemTag]) {
         var images = [MenuBarItemTag: CapturedImage]()
+        var succeeded = [MenuBarItemTag]()
+        var failed = [MenuBarItemTag]()
         var nilCount = 0
         var transparentCount = 0
 
-        for item in items where !shouldSkipCapture(for: item) {
+        for candidate in candidates {
             guard let image = MenuBarHiddenSkyLight.captureWindowsImage(
-                windowIDs: [item.windowID],
+                windowIDs: [candidate.windowID],
                 options: [.boundsIgnoreFraming, .bestResolution]
             ) else {
                 nilCount += 1
-                recordCaptureFailure(for: item)
+                failed.append(candidate.tag)
                 continue
             }
 
-            guard !Self.isFullyTransparent(image) else {
+            guard !isFullyTransparent(image) else {
                 transparentCount += 1
-                recordCaptureFailure(for: item)
+                failed.append(candidate.tag)
                 continue
             }
 
-            recordCaptureSuccess(for: item)
-            images[item.tag] = CapturedImage(cgImage: image, scale: scale)
+            succeeded.append(candidate.tag)
+            images[candidate.tag] = CapturedImage(cgImage: image, scale: scale)
         }
 
         MenuBarHiddenLog.plugin.debug(
-            "individual refreshImages: captured \(images.count)/\(items.count), nil=\(nilCount), transparent=\(transparentCount)"
+            "individual refreshImages: captured \(images.count)/\(candidates.count), nil=\(nilCount), transparent=\(transparentCount)"
         )
-        return images
+        return (images, succeeded, failed)
     }
 
     private func shouldSkipCapture(for item: MenuBarItem) -> Bool {
@@ -280,15 +342,7 @@ final class MenuBarHiddenIconCache: ObservableObject {
         return false
     }
 
-    private func recordCaptureFailure(for item: MenuBarItem) {
-        recentlyFailed[item.tag] = Date()
-    }
-
-    private func recordCaptureSuccess(for item: MenuBarItem) {
-        recentlyFailed.removeValue(forKey: item.tag)
-    }
-
-    private static func validBounds(_ bounds: CGRect?) -> CGRect? {
+    nonisolated private static func validBounds(_ bounds: CGRect?) -> CGRect? {
         guard
             let bounds,
             !bounds.isNull,
@@ -303,7 +357,7 @@ final class MenuBarHiddenIconCache: ObservableObject {
         return bounds
     }
 
-    private static func isFullyTransparent(_ image: CGImage) -> Bool {
+    nonisolated private static func isFullyTransparent(_ image: CGImage) -> Bool {
         guard image.width > 0, image.height > 0 else { return true }
         let bytesPerPixel = image.bitsPerPixel / 8
         guard bytesPerPixel == 4 else { return isFullyTransparentSlow(image) }
@@ -366,7 +420,7 @@ final class MenuBarHiddenIconCache: ObservableObject {
         }
     }
 
-    private static func isFullyTransparentSlow(_ image: CGImage) -> Bool {
+    nonisolated private static func isFullyTransparentSlow(_ image: CGImage) -> Bool {
         let width = image.width
         let height = image.height
         guard width > 0, height > 0 else { return true }

@@ -16,6 +16,25 @@ private final class MacSettingsInputDeviceObserver {
     func start() {
         guard manager == nil else { return }
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        let matching: [[String: Int]] = [
+            [
+                kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop,
+                kIOHIDDeviceUsageKey: kHIDUsage_GD_Keyboard,
+            ],
+            [
+                kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop,
+                kIOHIDDeviceUsageKey: kHIDUsage_GD_Keypad,
+            ],
+            [
+                kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop,
+                kIOHIDDeviceUsageKey: kHIDUsage_GD_Mouse,
+            ],
+            [
+                kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop,
+                kIOHIDDeviceUsageKey: kHIDUsage_GD_Pointer,
+            ],
+        ]
+        IOHIDManagerSetDeviceMatchingMultiple(manager, matching as CFArray)
         let context = Unmanaged.passUnretained(self).toOpaque()
         IOHIDManagerRegisterDeviceMatchingCallback(manager, Self.deviceChanged, context)
         IOHIDManagerRegisterDeviceRemovalCallback(manager, Self.deviceChanged, context)
@@ -186,6 +205,8 @@ final class MacSettingsPlugin:
     private let localization: PluginLocalization
     private let openSystemSettings: (URL) -> Void
     private var isExpanded = false
+    private var isWorkspaceVisible = false
+    private var isPluginActive = false
     private var inputDeviceObserver: MacSettingsInputDeviceObserver?
     private nonisolated(unsafe) var externalObservers: [NSObjectProtocol] = []
 
@@ -257,8 +278,23 @@ final class MacSettingsPlugin:
         .workspace(description: metadata.defaultDescription, scrolling: .selfManaged) { _ in
             MacSettingsWorkspaceView(controller: self.controller)
         }
-        .onVisibilityChange { [weak controller] visible in
-            if visible { controller?.refresh() } else { controller?.cancelRefresh() }
+        .onVisibilityChange { [weak self] visible in
+            self?.setWorkspaceVisible(visible)
+        }
+    }
+
+    private func setWorkspaceVisible(_ visible: Bool) {
+        guard isWorkspaceVisible != visible else { return }
+        isWorkspaceVisible = visible
+        controller.setWorkspaceVisible(visible)
+        if visible {
+            if isPluginActive {
+                inputDeviceObserver?.start()
+            }
+            controller.refresh()
+        } else {
+            inputDeviceObserver?.stop()
+            controller.cancelRefresh()
         }
     }
 
@@ -511,9 +547,12 @@ final class MacSettingsPlugin:
     }
 
     func activate(context: PluginRuntimeContext) {
+        isPluginActive = true
         controller.activate()
+        if isWorkspaceVisible {
+            inputDeviceObserver?.start()
+        }
         guard externalObservers.isEmpty else { return }
-        inputDeviceObserver?.start()
         let center = NotificationCenter.default
         externalObservers.append(center.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -525,13 +564,16 @@ final class MacSettingsPlugin:
     }
 
     func deactivate(reason: PluginDeactivationReason) {
+        isPluginActive = false
+        isWorkspaceVisible = false
+        isExpanded = false
+        controller.setWorkspaceVisible(false)
+        controller.setPanelExpanded(false)
         controller.deactivate()
         inputDeviceObserver?.stop()
         let center = NotificationCenter.default
-        let distributed = DistributedNotificationCenter.default()
         for observer in externalObservers {
             center.removeObserver(observer)
-            distributed.removeObserver(observer)
         }
         externalObservers = []
     }
@@ -548,6 +590,7 @@ final class MacSettingsPlugin:
         switch action {
         case let .setDisclosureExpanded(expanded):
             isExpanded = expanded
+            controller.setPanelExpanded(expanded)
             if expanded { controller.refresh() }
             onStateChange?()
         case let .invokeAction(controlID):

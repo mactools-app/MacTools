@@ -17,7 +17,9 @@ struct CoreFoundationFinderPreferencesStore: FinderPreferencesStoring {
 
     func read(keys: [String], domain: String) throws -> [String: SystemSettingStoredPreference] {
         let application = applicationID(domain)
-        guard CFPreferencesSynchronize(application, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else {
+        guard MacSettingsPreferencesSyncScope.synchronizeIfNeeded(application as String, sync: {
+            CFPreferencesSynchronize(application, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        }) else {
             throw SystemSettingAdapterError.unreadable
         }
         let values = CFPreferencesCopyMultiple(
@@ -60,6 +62,7 @@ struct CoreFoundationFinderPreferencesStore: FinderPreferencesStoring {
         guard CFPreferencesSynchronize(application, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else {
             throw SystemSettingAdapterError.writeFailed(MacSettingsStrings.text("Could not save system preferences."))
         }
+        MacSettingsPreferencesSyncScope.invalidate(application as String)
     }
 }
 

@@ -451,19 +451,26 @@ private final class MenuBarHiddenSourcePIDResolver {
         var unresolved = Set(windows.map(\.windowID))
         unresolved.subtract(result.keys)
 
+        var proxyUnresolved = Set(
+            windows
+                .filter { unresolved.contains($0.windowID) && Self.isProxyOwned($0) }
+                .map(\.windowID)
+        )
+
         for app in cachedApps {
-            guard !unresolved.isEmpty else { break }
+            guard !proxyUnresolved.isEmpty else { break }
             guard let menuBar = app.extrasMenuBar() else { continue }
 
             for child in menuBar.children where child.isEnabled {
                 guard let frame = child.frame else { continue }
                 guard let match = windows.first(where: {
-                    unresolved.contains($0.windowID)
+                    proxyUnresolved.contains($0.windowID)
                         && hypot($0.bounds.center.x - frame.center.x, $0.bounds.center.y - frame.center.y) <= 1
                 }) else {
                     continue
                 }
                 result[match.windowID] = app.processIdentifier
+                proxyUnresolved.remove(match.windowID)
                 unresolved.remove(match.windowID)
             }
         }
@@ -481,6 +488,14 @@ private final class MenuBarHiddenSourcePIDResolver {
 
         cachedPIDs = result
         return result
+    }
+
+    private static func isProxyOwned(_ window: WindowInfo) -> Bool {
+        MenuBarHiddenTemporaryInterfacePolicy.isSystemMenuBarBundleIdentifier(
+            window.owningApplication?.bundleIdentifier
+        )
+            || MenuBarHiddenTemporaryInterfacePolicy.isSystemMenuBarOwnerName(window.ownerName)
+            || window.ownerName == "MenuBarAgent"
     }
 
     private func refreshRunningApplications() {
@@ -598,6 +613,7 @@ private final class MenuBarHiddenSourcePIDResolver {
             guard runningApp.isFinishedLaunching, !runningApp.isTerminated else { return nil }
 
             let app = AXUIElementCreateApplication(runningApp.processIdentifier)
+            AXUIElementSetMessagingTimeout(app, AXUIElement.menuBarItemMessagingTimeout)
             guard let bar = app.copyAttribute(named: kAXExtrasMenuBarAttribute as CFString) else {
                 checkedWithNoResult = true
                 return nil
@@ -624,19 +640,27 @@ extension NSScreen {
 }
 
 private extension AXUIElement {
+    static let menuBarItemMessagingTimeout: Float = 0.12
+
     func copyAttribute(named name: CFString) -> AXUIElement? {
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(self, name, &value)
         guard result == .success, let value else { return nil }
         guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
+        let element = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, Self.menuBarItemMessagingTimeout)
+        return element
     }
 
     var children: [AXUIElement] {
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(self, kAXChildrenAttribute as CFString, &value)
         guard result == .success else { return [] }
-        return value as? [AXUIElement] ?? []
+        let elements = value as? [AXUIElement] ?? []
+        for element in elements {
+            AXUIElementSetMessagingTimeout(element, Self.menuBarItemMessagingTimeout)
+        }
+        return elements
     }
 
     var isEnabled: Bool {
