@@ -4042,8 +4042,8 @@ final class PluginHost: ObservableObject {
         // registrations have settled. Consumers above read the live registry.
         if synchronizingShortcuts {
             syncGlobalShortcuts()
-        } else {
-            updateActionShortcutCatalog(descriptors: orderedDescriptors, shortcuts: shortcutSnapshot)
+        } else if updateActionShortcutCatalog(descriptors: orderedDescriptors, shortcuts: shortcutSnapshot) {
+            notifyActionShortcutAssignmentChanges()
         }
 
         if isolatedPluginFailures.count > isolatedPluginCountAtStart {
@@ -6174,8 +6174,8 @@ final class PluginHost: ObservableObject {
         if shortcutBindingRevision != shortcutAssignmentService.revision {
             shortcutBindingRevision = shortcutAssignmentService.revision
         }
-        updateActionShortcutCatalog(descriptors: plugins, shortcuts: snapshot)
-        if shortcutBindingRevision != previousShortcutBindingRevision {
+        let catalogChanged = updateActionShortcutCatalog(descriptors: plugins, shortcuts: snapshot)
+        if shortcutBindingRevision != previousShortcutBindingRevision || catalogChanged {
             notifyActionShortcutAssignmentChanges()
         }
     }
@@ -6191,19 +6191,22 @@ final class PluginHost: ObservableObject {
         }
     }
 
+    @discardableResult
     private func updateActionShortcutCatalog(
         descriptors: [PluginDescriptor],
         shortcuts: ShortcutResolutionSnapshot
-    ) {
+    ) -> Bool {
         // Availability providers can resolve required exit shortcuts. Reuse
         // definitions only during this synchronous projection, never bindings.
         let previousSnapshot = shortcutResolutionSnapshot
         shortcutResolutionSnapshot = shortcuts
         defer { shortcutResolutionSnapshot = previousSnapshot }
         let items = buildActionShortcutCatalogItems(descriptors: descriptors)
-        if actionShortcutCatalogItems != items {
-            actionShortcutCatalogItems = items
+        guard actionShortcutCatalogItems != items else {
+            return false
         }
+        actionShortcutCatalogItems = items
+        return true
     }
 
     private func buildActionShortcutCatalogItems(descriptors: [PluginDescriptor]) -> [ActionShortcutCatalogItem] {
