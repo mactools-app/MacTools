@@ -177,8 +177,9 @@ public final class HomebrewController: ObservableObject {
                 let (infoResult, outdatedResult) = try await (infoResultTask, outdatedResultTask)
                 try Task.checkCancellation()
 
-                applyScanOutputs(infoResult: infoResult, outdatedResult: outdatedResult)
-                appendLog(localization.string("log.scan.completed", defaultValue: "[System] 扫描完成。"))
+                if applyScanOutputs(infoResult: infoResult, outdatedResult: outdatedResult) {
+                    appendLog(localization.string("log.scan.completed", defaultValue: "[System] 扫描完成。"))
+                }
             } catch is CancellationError {
             } catch {
                 appendLog(localization.format(
@@ -201,7 +202,7 @@ public final class HomebrewController: ObservableObject {
         return (chunks.joined(), status)
     }
 
-    private nonisolated static func enumerateTaps(forBrewPath brewPath: String) -> [String]? {
+    nonisolated static func enumerateTaps(forBrewPath brewPath: String) -> [String]? {
         let prefix = URL(fileURLWithPath: brewPath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -262,7 +263,7 @@ public final class HomebrewController: ObservableObject {
     private func applyScanOutputs(
         infoResult: (output: String, status: Int32),
         outdatedResult: (output: String, status: Int32)
-    ) {
+    ) -> Bool {
         struct OutdatedResponse: Codable {
             let formulae: [OutdatedFormulaInfo]
             let casks: [OutdatedCaskInfo]
@@ -367,6 +368,7 @@ public final class HomebrewController: ObservableObject {
 
         var detailsByID: [String: (desc: String, homepage: String, deps: [String])] = [:]
         var tempInstalled: [BrewPackage] = []
+        var didDecodeInfo = false
         if infoResult.status != 0 {
             appendLog(localization.format(
                 "log.command.failedStatus",
@@ -376,6 +378,7 @@ public final class HomebrewController: ObservableObject {
         } else if let infoData = infoResult.output.data(using: .utf8) {
             do {
                 let response = try JSONDecoder().decode(BrewInfoResponse.self, from: infoData)
+                didDecodeInfo = true
                 for item in response.formulae {
                     let id = "formula:\(item.name)"
                     let outdated = outdatedByID[id]
@@ -448,6 +451,8 @@ public final class HomebrewController: ObservableObject {
                 )
             }.sorted { $0.name.lowercased() < $1.name.lowercased() }
         }
+
+        return didDecodeOutdated && didDecodeInfo
     }
     
     // MARK: - Search

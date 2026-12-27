@@ -107,9 +107,13 @@ struct OpenAICompatibleClient: Sendable {
         }
     }
 
+    private static let maxReservedResponseBytes: Int64 = 4 * 1024 * 1024
+
     private static func collectData(from bytes: URLSession.AsyncBytes, expectedLength: Int64) async throws -> Data {
         var data = Data()
-        if expectedLength > 0 { data.reserveCapacity(Int(expectedLength)) }
+        if expectedLength > 0 {
+            data.reserveCapacity(Int(min(expectedLength, Self.maxReservedResponseBytes)))
+        }
         for try await byte in bytes {
             try Task.checkCancellation()
             data.append(byte)

@@ -6,24 +6,9 @@ import MacToolsPluginKit
 protocol TranslationProviding: Sendable {
     func translate(
         text: String,
-        languageSelection: TranslatorLanguageSelection
-    ) async throws -> TranslationResult
-
-    func translate(
-        text: String,
         languageSelection: TranslatorLanguageSelection,
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> TranslationResult
-}
-
-extension TranslationProviding {
-    func translate(
-        text: String,
-        languageSelection: TranslatorLanguageSelection,
-        onPartial: (@Sendable (String) -> Void)?
-    ) async throws -> TranslationResult {
-        try await translate(text: text, languageSelection: languageSelection)
-    }
 }
 
 typealias TranslatorProviderFactory = @MainActor () -> [ResolvedTranslationProvider]
@@ -36,15 +21,8 @@ struct OpenAITranslationProviderAdapter: TranslationProviding {
 
     func translate(
         text: String,
-        languageSelection: TranslatorLanguageSelection
-    ) async throws -> TranslationResult {
-        try await translate(text: text, languageSelection: languageSelection, onPartial: nil)
-    }
-
-    func translate(
-        text: String,
         languageSelection: TranslatorLanguageSelection,
-        onPartial: (@Sendable (String) -> Void)?
+        onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> TranslationResult {
         var result = try await client.translate(
             text: text,

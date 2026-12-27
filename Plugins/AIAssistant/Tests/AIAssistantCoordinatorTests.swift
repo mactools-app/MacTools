@@ -826,7 +826,8 @@ private actor ScriptedProcessingClient: AIProcessing {
         prompt: String,
         systemPrompt: String?,
         configuration: OpenAICompatibleConfiguration,
-        apiKey: String
+        apiKey: String,
+        onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)?
     ) async throws -> AIProcessResult {
         receivedPromptsStorage.append(prompt)
         if !autoResults.isEmpty {
@@ -964,7 +965,8 @@ private final class StubProcessingClient: AIProcessing, @unchecked Sendable {
         prompt: String,
         systemPrompt: String?,
         configuration: OpenAICompatibleConfiguration,
-        apiKey: String
+        apiKey: String,
+        onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)?
     ) async throws -> AIProcessResult {
         lock.withLock {
             _callCount += 1

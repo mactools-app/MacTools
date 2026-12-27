@@ -339,9 +339,43 @@ final class HomebrewPluginTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         
-        // Verify logs contain system error entries
+        // Verify logs contain system error entries and do not falsely log completion
         let hasErrorLog = controller.logs.contains { $0.isError }
         XCTAssertTrue(hasErrorLog)
+        XCTAssertFalse(controller.logs.contains { $0.text.contains("扫描完成") })
+    }
+
+    func testEnumerateTapsReadsTempDirectoryLayoutAndStripsHomebrewPrefix() throws {
+        let fileManager = FileManager.default
+        let prefix = fileManager.temporaryDirectory
+            .appendingPathComponent("HomebrewTapsTests-\(UUID().uuidString)", isDirectory: true)
+        let tapsDir = prefix.appendingPathComponent("Library/Taps", isDirectory: true)
+        defer { try? fileManager.removeItem(at: prefix) }
+
+        let directories = [
+            "homebrew/homebrew-core",
+            "homebrew/homebrew-cask",
+            "acme/tools",
+            "acme/homebrew-custom",
+            ".hidden/homebrew-ignored",
+        ]
+        for relative in directories {
+            try fileManager.createDirectory(
+                at: tapsDir.appendingPathComponent(relative, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        try Data().write(to: tapsDir.appendingPathComponent("stray-file"))
+        try Data().write(to: tapsDir.appendingPathComponent("acme/README.md"))
+
+        let brewPath = prefix.appendingPathComponent("bin/brew").path
+        XCTAssertEqual(
+            HomebrewController.enumerateTaps(forBrewPath: brewPath),
+            ["acme/custom", "acme/tools", "homebrew/cask", "homebrew/core"]
+        )
+
+        let missingBrewPath = prefix.appendingPathComponent("missing/bin/brew").path
+        XCTAssertNil(HomebrewController.enumerateTaps(forBrewPath: missingBrewPath))
     }
 
     func testInvalidCustomPathIsRejected() {

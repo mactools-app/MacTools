@@ -8,33 +8,9 @@ protocol AIProcessing: Sendable {
         prompt: String,
         systemPrompt: String?,
         configuration: OpenAICompatibleConfiguration,
-        apiKey: String
-    ) async throws -> AIProcessResult
-
-    func complete(
-        prompt: String,
-        systemPrompt: String?,
-        configuration: OpenAICompatibleConfiguration,
         apiKey: String,
         onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)?
     ) async throws -> AIProcessResult
-}
-
-extension AIProcessing {
-    func complete(
-        prompt: String,
-        systemPrompt: String?,
-        configuration: OpenAICompatibleConfiguration,
-        apiKey: String,
-        onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)?
-    ) async throws -> AIProcessResult {
-        try await complete(
-            prompt: prompt,
-            systemPrompt: systemPrompt,
-            configuration: configuration,
-            apiKey: apiKey
-        )
-    }
 }
 
 struct OpenAICompatibleClient: AIProcessing, Sendable {
@@ -58,23 +34,8 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
         prompt: String,
         systemPrompt: String?,
         configuration: OpenAICompatibleConfiguration,
-        apiKey: String
-    ) async throws -> AIProcessResult {
-        try await complete(
-            prompt: prompt,
-            systemPrompt: systemPrompt,
-            configuration: configuration,
-            apiKey: apiKey,
-            onPartial: nil
-        )
-    }
-
-    func complete(
-        prompt: String,
-        systemPrompt: String?,
-        configuration: OpenAICompatibleConfiguration,
         apiKey: String,
-        onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)?
+        onPartial: (@Sendable (_ text: String, _ reasoningText: String?) -> Void)? = nil
     ) async throws -> AIProcessResult {
         try Task.checkCancellation()
 
@@ -154,9 +115,13 @@ struct OpenAICompatibleClient: AIProcessing, Sendable {
         }
     }
 
+    private static let maxReservedResponseBytes: Int64 = 4 * 1024 * 1024
+
     private static func collectData(from bytes: URLSession.AsyncBytes, expectedLength: Int64) async throws -> Data {
         var data = Data()
-        if expectedLength > 0 { data.reserveCapacity(Int(expectedLength)) }
+        if expectedLength > 0 {
+            data.reserveCapacity(Int(min(expectedLength, Self.maxReservedResponseBytes)))
+        }
         for try await byte in bytes {
             try Task.checkCancellation()
             data.append(byte)

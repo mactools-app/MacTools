@@ -1072,7 +1072,8 @@ private actor ControllableTranslationProvider: TranslationProviding {
 
     func translate(
         text: String,
-        languageSelection: TranslatorLanguageSelection
+        languageSelection: TranslatorLanguageSelection,
+        onPartial: (@Sendable (String) -> Void)?
     ) async throws -> TranslationResult {
         let index = requests.count
         let request = Request(text: text, languageSelection: languageSelection)

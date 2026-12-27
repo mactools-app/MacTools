@@ -57,6 +57,10 @@ final class CalendarEventService: CalendarEventServicing {
     /// Cached reminders mapped into Sendable inputs per bounded date window, so
     /// switching back to a recently viewed window avoids refetching EventKit.
     private var reminderSnapshotsByWindow: [ReminderWindow: [CalendarEventInput]] = [:]
+    /// Completed reminders are queried without completion-date bounds so items
+    /// finished far from their due date are preserved; cache them separately
+    /// until invalidated so uncached window switches never re-scan them.
+    private var completedReminderSnapshot: [CalendarEventInput]?
     /// Monotonic token so a superseded fetch never overwrites a newer snapshot.
     private var reminderFetchGeneration = 0
     /// The active `fetchReminders` request, cancelled and resumed when a newer
@@ -179,6 +183,7 @@ final class CalendarEventService: CalendarEventServicing {
         guard remindersAuthorization.isFullAccess else {
             cancelActiveReminderFetch()
             reminderSnapshotsByWindow.removeAll()
+            completedReminderSnapshot = nil
             return []
         }
 
@@ -208,24 +213,39 @@ final class CalendarEventService: CalendarEventServicing {
             return []
         }
 
-        // EventKit only filters completed reminders by completion date, so pass nil
-        // bounds to match base semantics (never dropping reminders finished far from
-        // their due date) and filter merged results by due date below.
-        let completedPredicate = eventStore.predicateForCompletedReminders(
-            withCompletionDateStarting: nil,
-            ending: nil,
-            calendars: calendars
-        )
-        let completed = await fetchReminders(matching: completedPredicate, generation: generation)
-        guard !Task.isCancelled, generation == reminderFetchGeneration else {
-            return []
+        let completedInputs: [CalendarEventInput]
+        if let cachedCompleted = completedReminderSnapshot {
+            completedInputs = cachedCompleted
+        } else {
+            // EventKit only filters completed reminders by completion date, so pass nil
+            // bounds to match base semantics (never dropping reminders finished far from
+            // their due date), cache the snapshot until invalidated, and filter by due date below.
+            let completedPredicate = eventStore.predicateForCompletedReminders(
+                withCompletionDateStarting: nil,
+                ending: nil,
+                calendars: calendars
+            )
+            let completed = await fetchReminders(matching: completedPredicate, generation: generation)
+            guard !Task.isCancelled, generation == reminderFetchGeneration else {
+                return []
+            }
+            completedInputs = completed.compactMap { Self.input(from: $0, calendar: calendar) }
+            completedReminderSnapshot = completedInputs
         }
 
         var seenIDs = Set<String>()
         var merged: [CalendarEventInput] = []
-        for reminder in incomplete + completed {
+        for reminder in incomplete {
             guard seenIDs.insert(reminder.calendarItemIdentifier).inserted,
                   let input = Self.input(from: reminder, calendar: calendar),
+                  input.startDate < endDate,
+                  input.endDate > startDate else {
+                continue
+            }
+            merged.append(input)
+        }
+        for input in completedInputs {
+            guard seenIDs.insert(input.id).inserted,
                   input.startDate < endDate,
                   input.endDate > startDate else {
                 continue
@@ -277,6 +297,7 @@ final class CalendarEventService: CalendarEventServicing {
         reminderFetchGeneration += 1
         cancelActiveReminderFetch()
         reminderSnapshotsByWindow.removeAll()
+        completedReminderSnapshot = nil
     }
 
     private func cancelActiveReminderFetch() {
