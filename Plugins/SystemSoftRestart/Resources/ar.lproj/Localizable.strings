@@ -28,12 +28,17 @@
 "settings.behavior.title" = "سلوك الاستعادة";
 "settings.reopenApps.title" = "إعادة فتح التطبيقات";
 "settings.reopenApps.description" = "إعادة فتح التطبيقات التي كانت قيد التشغيل قبل إعادة التشغيل البرمجية.";
+"settings.reopenApps.keywords" = "استعادة التطبيقات, إعادة تشغيل التطبيقات, الاسترداد";
 "settings.preserveDock.title" = "الحفاظ على تخطيط Dock";
 "settings.preserveDock.description" = "نسخ إعدادات Dock احتياطيًا قبل إعادة تشغيل الخدمات، ثم استعادتها بعد ذلك.";
+"settings.preserveDock.keywords" = "نسخ Dock احتياطيًا, استعادة Dock, تخطيط Dock";
+"settings.shortcuts.title" = "الاختصارات";
+"settings.shortcuts.description" = "عيّن اختصارًا عامًا لإعادة تشغيل النظام برمجيًا. سيظل التأكيد مطلوبًا قبل التنفيذ.";
 "settings.safety.title" = "الأمان";
 "settings.safety.footer" = "لا تعيد هذه العملية تحميل النواة ولا تصلح مشكلات الأجهزة. احفظ كل أعمالك قبل التشغيل.";
 "settings.confirmation.title" = "التأكيد دائمًا قبل التشغيل";
 "settings.confirmation.description" = "لا يمكن تعطيل التأكيد، ولن يتم تشغيل الإجراء بصمت ضمن الأتمتة.";
+"settings.confirmation.keywords" = "رسالة التأكيد, الأمان, الأتمتة, launchd";
 "settings.confirmation.status" = "ممكّن";
 "status.running" = "إعادة التشغيل البرمجية للنظام قيد التنفيذ";
 "status.unavailable" = "مكوّن إعادة التشغيل البرمجية غير متوفر";

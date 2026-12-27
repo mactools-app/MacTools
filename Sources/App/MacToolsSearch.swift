@@ -673,6 +673,17 @@ enum MacToolsSearchIndexBuilder {
         let configurationItemsByID = Dictionary(
             uniqueKeysWithValues: pluginHost.pluginSettingsItems.map { ($0.pluginID, $0) }
         )
+        let providedEntryKeys = Set(
+            pluginHost.pluginSettingsSearchItems.compactMap { providedItem in
+                configurationItemsByID[providedItem.pluginID]?.hasPluginContent == true
+                    ? "\(providedItem.pluginID):\(providedItem.entry.id)"
+                    : nil
+            }
+        )
+        let actionShortcutsByPluginID = Dictionary(
+            grouping: pluginHost.actionShortcutCatalogItems,
+            by: \.reference.key.providerID
+        )
 
         var items = pluginHost.pluginSettingsItems.map { item in
             let managementItem = managementItemsByID[item.pluginID]
@@ -701,7 +712,11 @@ enum MacToolsSearchIndexBuilder {
         }
 
         items += pluginHost.pluginSettingsItems.flatMap { item in
-            settingResults(for: item)
+            settingResults(
+                for: item,
+                providedEntryKeys: providedEntryKeys,
+                actionShortcuts: actionShortcutsByPluginID[item.pluginID] ?? []
+            )
         }
 
         items += pluginHost.pluginSettingsSearchItems.compactMap { providedItem in
@@ -1106,7 +1121,9 @@ enum MacToolsSearchIndexBuilder {
     }
 
     private static func settingResults(
-        for item: PluginSettingsPageItem
+        for item: PluginSettingsPageItem,
+        providedEntryKeys: Set<String>,
+        actionShortcuts: [ActionShortcutCatalogItem]
     ) -> [MacToolsSearchResult] {
         let settings = item.sections.flatMap { section -> [MacToolsSearchResult] in
             guard section.isVisible, case let .rows(rows) = section.content else {
@@ -1159,8 +1176,13 @@ enum MacToolsSearchIndexBuilder {
         }
 
         let shortcuts = shortcutSettingResults(for: item)
+        let actionShortcutSections = actionShortcutSettingResults(
+            for: item,
+            providedEntryKeys: providedEntryKeys,
+            actionShortcuts: actionShortcuts
+        )
 
-        return settings + permissions + shortcuts
+        return settings + permissions + shortcuts + actionShortcutSections
     }
 
     private static func shortcutSettingResults(
@@ -1221,6 +1243,47 @@ enum MacToolsSearchIndexBuilder {
                 entryID: groupID
             )
         }
+    }
+
+    private static func actionShortcutSettingResults(
+        for item: PluginSettingsPageItem,
+        providedEntryKeys: Set<String>,
+        actionShortcuts: [ActionShortcutCatalogItem]
+    ) -> [MacToolsSearchResult] {
+        guard
+            item.layout != .workspace,
+            let configuration = item.actionShortcutSettingsConfiguration,
+            !providedEntryKeys.contains(
+                "\(item.pluginID):\(PluginActionShortcutSettingsConfiguration.settingsSearchEntryID)"
+            )
+        else {
+            return []
+        }
+
+        let matchingShortcuts = actionShortcuts.filter {
+            configuration.actionIDs.contains($0.reference.key.actionID)
+        }
+        let shortcutKeywords = [
+            AppL10n.settings(
+                "plugins.configuration.section.shortcuts",
+                defaultValue: "快捷键"
+            )
+        ] + matchingShortcuts.flatMap { shortcut in
+            [shortcut.title, shortcut.bindingText].filter { !$0.isEmpty }
+        }
+        let systemImage = configuration.systemImage.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return [
+            settingResult(
+                id: "action-shortcuts.\(item.pluginID)",
+                item: item,
+                title: configuration.title,
+                detail: configuration.description ?? "",
+                keywords: shortcutKeywords,
+                systemImage: systemImage.isEmpty ? "command" : systemImage,
+                entryID: PluginActionShortcutSettingsConfiguration.settingsSearchEntryID
+            )
+        ]
     }
 
     private static func settingResult(

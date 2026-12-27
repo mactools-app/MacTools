@@ -28,12 +28,17 @@
 "settings.behavior.title" = "Kurtarma Davranışı";
 "settings.reopenApps.title" = "Uygulamaları Yeniden Aç";
 "settings.reopenApps.description" = "Yumuşak yeniden başlatmadan önce çalışan uygulamaları yeniden açın.";
+"settings.reopenApps.keywords" = "uygulamaları geri yükle, uygulamaları yeniden başlat, kurtarma";
 "settings.preserveDock.title" = "Dock Düzenini Koru";
 "settings.preserveDock.description" = "Hizmetleri yeniden başlatmadan önce Dock ayarlarını yedekleyin ve sonrasında geri yükleyin.";
+"settings.preserveDock.keywords" = "Dock yedeklemesi, Dock geri yükle, Dock düzeni";
+"settings.shortcuts.title" = "Kısayollar";
+"settings.shortcuts.description" = "Sistem Yumuşak Yeniden Başlatma için genel bir kısayol atayın. Çalıştırılmadan önce onay yine gereklidir.";
 "settings.safety.title" = "Güvenlik";
 "settings.safety.footer" = "Bu işlem çekirdeği yeniden yüklemez veya donanım sorunlarını gidermez. Çalıştırmadan önce tüm çalışmalarınızı kaydedin.";
 "settings.confirmation.title" = "Çalıştırmadan Önce Her Zaman Onay İste";
 "settings.confirmation.description" = "Onay devre dışı bırakılamaz ve işlem otomasyonda hiçbir zaman sessizce çalıştırılmaz.";
+"settings.confirmation.keywords" = "onay istemi, güvenlik, otomasyon, launchd";
 "settings.confirmation.status" = "Etkin";
 "status.running" = "Sistem yumuşak yeniden başlatması sürüyor";
 "status.unavailable" = "Yumuşak yeniden başlatma bileşeni kullanılamıyor";

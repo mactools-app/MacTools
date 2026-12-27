@@ -28,12 +28,17 @@
 "settings.behavior.title" = "Comportamento da recuperação";
 "settings.reopenApps.title" = "Reabrir os apps";
 "settings.reopenApps.description" = "Reabre os apps que estavam em execução antes da reinicialização suave.";
+"settings.reopenApps.keywords" = "restaurar apps, reabrir aplicativos, recuperação";
 "settings.preserveDock.title" = "Preservar o layout do Dock";
 "settings.preserveDock.description" = "Faz backup dos ajustes do Dock antes de reiniciar os serviços e os restaura depois.";
+"settings.preserveDock.keywords" = "backup do Dock, restaurar Dock, layout do Dock";
+"settings.shortcuts.title" = "Atalhos";
+"settings.shortcuts.description" = "Atribua um atalho global para Reinicialização suave do sistema. A confirmação ainda é obrigatória antes de executar.";
 "settings.safety.title" = "Segurança";
 "settings.safety.footer" = "Esta operação não recarrega o kernel nem corrige problemas de hardware. Salve todo o trabalho antes de executá-la.";
 "settings.confirmation.title" = "Sempre confirmar antes de executar";
 "settings.confirmation.description" = "A confirmação não pode ser desativada, e a ação nunca é executada silenciosamente em uma automação.";
+"settings.confirmation.keywords" = "aviso de confirmação, segurança, automação, launchd";
 "settings.confirmation.status" = "Ativado";
 "status.running" = "Reinicialização suave do sistema em andamento";
 "status.unavailable" = "Componente de reinicialização suave indisponível";

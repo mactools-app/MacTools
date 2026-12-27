@@ -21,7 +21,7 @@ private struct PhysicalCleanModePluginProvider: PluginProvider {
 }
 
 @MainActor
-final class PhysicalCleanModePlugin: MacToolsPlugin, AccessibilityPermissionRefreshing, PluginActionProviding, PluginActionPermissionProviding {
+final class PhysicalCleanModePlugin: MacToolsPlugin, AccessibilityPermissionRefreshing, PluginActionProviding, PluginActionPermissionProviding, PluginActionShortcutSettingsProviding {
     var panelItems: [PluginPanelItem] {
         let state = rowState
         return [
@@ -59,6 +59,14 @@ final class PhysicalCleanModePlugin: MacToolsPlugin, AccessibilityPermissionRefr
 
     private enum ShortcutSettingsGroupID {
         static let exitPhysicalCleanMode = "physical-clean-mode.exit"
+    }
+
+    private enum SettingsSectionID {
+        static let control = "control"
+    }
+
+    private enum SettingsRowID {
+        static let enter = "enter"
     }
 
     var metadata: PluginMetadata {
@@ -191,6 +199,53 @@ final class PhysicalCleanModePlugin: MacToolsPlugin, AccessibilityPermissionRefr
         ]
     }
 
+    var settingsPage: PluginSettingsPage? {
+        let metadata = self.metadata
+        let enterButtonTitle = localization.string("panel.button.enter", defaultValue: "开启")
+        return .form(
+            description: metadata.defaultDescription,
+            sections: [
+                PluginSettingsSection(
+                    id: SettingsSectionID.control,
+                    title: localization.string("settings.section.control", defaultValue: "控制"),
+                    systemImage: metadata.iconName,
+                    rows: [
+                        PluginSettingsRow(
+                            id: SettingsRowID.enter,
+                            title: metadata.title,
+                            description: panelSubtitle,
+                            systemImage: metadata.iconName,
+                            keywords: [
+                                enterButtonTitle,
+                                metadata.defaultDescription,
+                                "clean",
+                                "keyboard",
+                            ],
+                            error: lastErrorMessage,
+                            isEnabled: session == nil,
+                            control: .action(
+                                title: enterButtonTitle,
+                                role: .normal
+                            )
+                        ),
+                    ]
+                ),
+            ]
+        )
+    }
+
+    var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
+        PluginActionShortcutSettingsConfiguration(
+            title: localization.string("settings.shortcuts.title", defaultValue: "开启快捷键"),
+            description: localization.string(
+                "settings.shortcuts.description",
+                defaultValue: "设置全局快捷键以随时开启清洁模式。"
+            ),
+            actionIDs: [ActionID.enter],
+            placementAfterSectionID: SettingsSectionID.control
+        )
+    }
+
     func permissionRequirementIDs(for actionKey: ActionKey) -> [String] {
         actionKey.actionID == ActionID.enter ? [PermissionID.accessibility] : []
     }
@@ -262,7 +317,15 @@ final class PhysicalCleanModePlugin: MacToolsPlugin, AccessibilityPermissionRefr
         }
     }
 
-    func handleSettingsAction(_ action: PluginSettingsAction) {}
+    func handleSettingsAction(_ action: PluginSettingsAction) {
+        guard case let .invoke(controlID) = action, controlID == SettingsRowID.enter else {
+            return
+        }
+        if PhysicalCleanModeLog.isVerboseLoggingEnabled {
+            logger.debug("settings action enter")
+        }
+        enterPhysicalCleanModeIfPossible()
+    }
 
     func handleShortcutAction(id: String) {
         guard id == ActionID.exitPhysicalCleanMode else {

@@ -125,6 +125,44 @@ final class WebMaskConfigurationTests: XCTestCase {
         XCTAssertEqual(persisted.pages.map(\.name), ["context-page"])
         XCTAssertEqual(WebMaskConfigurationStore(context: context).configuration.pages, persisted.pages)
     }
+
+    func testActionShortcutSettingsExposeCanonicalActionsAndPlacement() throws {
+        let context = PluginRuntimeContext(pluginID: "web-mask", storage: storage)
+        let plugin = WebWallpaperPlugin(context: context, store: store)
+
+        let shortcutProvider: any PluginActionShortcutSettingsProviding = plugin
+        let configuration = shortcutProvider.actionShortcutSettingsConfiguration
+        XCTAssertFalse(configuration.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse(configuration.systemImage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertEqual(configuration.actionIDs, ["toggle", "set-enabled"])
+        XCTAssertEqual(configuration.placementAfterSectionID, "global")
+
+        let definedActionIDs = Set(plugin.actionDefinitions.map(\.key.actionID))
+        XCTAssertTrue(configuration.actionIDs.isSubset(of: definedActionIDs))
+
+        let catalogEntries = plugin.actionCatalogEntries
+        XCTAssertEqual(catalogEntries.count, 3)
+        XCTAssertEqual(Set(catalogEntries.map(\.reference.key.actionID)), configuration.actionIDs)
+        XCTAssertEqual(Set(catalogEntries.map(\.title)).count, 3)
+
+        let setEnabledStates = catalogEntries
+            .filter { $0.reference.key.actionID == "set-enabled" }
+            .compactMap { entry -> Bool? in
+                guard case let .boolean(value)? = entry.reference.parameters["enabled"] else { return nil }
+                return value
+            }
+        XCTAssertEqual(Set(setEnabledStates), [true, false])
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        try PluginSettingsValidator.validate(page)
+        guard case let .form(sections) = page.body else {
+            return XCTFail("expected form settings page")
+        }
+        XCTAssertTrue(sections.contains { $0.id == configuration.placementAfterSectionID && $0.isVisible })
+
+        let erasedPlugin: any MacToolsPlugin = plugin
+        XCTAssertFalse(erasedPlugin is any PluginSettingsSearchProviding)
+    }
 }
 
 @MainActor

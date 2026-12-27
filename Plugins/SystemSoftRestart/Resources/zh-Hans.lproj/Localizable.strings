@@ -28,12 +28,17 @@
 "settings.behavior.title" = "恢复行为";
 "settings.reopenApps.title" = "重新打开应用";
 "settings.reopenApps.description" = "软重启完成后，重新打开执行前正在运行的应用。";
+"settings.reopenApps.keywords" = "恢复应用, 自动重开, 重新启动应用, 软重启";
 "settings.preserveDock.title" = "保留 Dock 布局";
 "settings.preserveDock.description" = "重启服务前备份 Dock 设置，并在完成后恢复。";
+"settings.preserveDock.keywords" = "Dock 备份, 恢复 Dock, 程序坞布局, 软重启";
+"settings.shortcuts.title" = "快捷键";
+"settings.shortcuts.description" = "为系统软重启分配全局快捷键，触发前仍会先弹出确认提示。";
 "settings.safety.title" = "安全";
 "settings.safety.footer" = "此操作不会重载内核，也不能修复硬件故障。执行前请保存所有工作。";
 "settings.confirmation.title" = "运行前始终确认";
 "settings.confirmation.description" = "确认提示无法关闭，也不会在自动化中静默运行。";
+"settings.confirmation.keywords" = "确认提示, 安全确认, 自动化, 防止误触, 软重启";
 "settings.confirmation.status" = "已启用";
 "status.running" = "系统软重启正在进行";
 "status.unavailable" = "软重启组件不可用";

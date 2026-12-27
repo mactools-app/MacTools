@@ -28,12 +28,17 @@
 "settings.behavior.title" = "Параметры восстановления";
 "settings.reopenApps.title" = "Повторно открывать приложения";
 "settings.reopenApps.description" = "Повторно открывает приложения, запущенные до мягкого перезапуска.";
+"settings.reopenApps.keywords" = "восстановить приложения, перезапустить приложения, восстановление";
 "settings.preserveDock.title" = "Сохранить расположение Dock";
 "settings.preserveDock.description" = "Создаёт резервную копию настроек Dock перед перезапуском служб и затем восстанавливает их.";
+"settings.preserveDock.keywords" = "резервная копия Dock, восстановить Dock, расположение Dock";
+"settings.shortcuts.title" = "Сочетания клавиш";
+"settings.shortcuts.description" = "Назначьте глобальное сочетание клавиш для мягкого перезапуска системы. Перед выполнением по-прежнему потребуется подтверждение.";
 "settings.safety.title" = "Безопасность";
 "settings.safety.footer" = "Эта операция не перезагружает ядро и не устраняет аппаратные неисправности. Перед запуском сохраните всю работу.";
 "settings.confirmation.title" = "Всегда запрашивать подтверждение";
 "settings.confirmation.description" = "Подтверждение нельзя отключить, и действие никогда не запускается без подтверждения в автоматизации.";
+"settings.confirmation.keywords" = "запрос подтверждения, безопасность, автоматизация, launchd";
 "settings.confirmation.status" = "Включено";
 "status.running" = "Выполняется мягкий перезапуск системы";
 "status.unavailable" = "Компонент мягкого перезапуска недоступен";

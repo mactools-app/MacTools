@@ -124,7 +124,11 @@ private struct DisplayBrightnessShortcutSession {
 
 @MainActor
 final class DisplayBrightnessPlugin:
-    MacToolsPlugin, PluginShortcutEventHandling, DisplayTopologyRefreshing, PluginSettingsSearchProviding, PluginActionProviding {
+    MacToolsPlugin,
+    PluginShortcutEventHandling,
+    DisplayTopologyRefreshing,
+    PluginActionProviding,
+    PluginActionShortcutSettingsProviding {
     var panelItems: [PluginPanelItem] {
         return [
             .row(id: "control", initialPlacement: .featurePanel,
@@ -264,7 +268,7 @@ final class DisplayBrightnessPlugin:
             description: metadata.defaultDescription,
             sections: [
                 PluginSettingsSection(
-                    id: "shortcut-target",
+                    id: DisplayBrightnessSettingsSearchEntryID.shortcutTarget,
                     title: localization.string("settings.shortcutTarget.sectionTitle", defaultValue: "作用范围"),
                     systemImage: "display.2",
                     rows: [
@@ -273,6 +277,16 @@ final class DisplayBrightnessPlugin:
                             title: localization.string("settings.shortcutTarget.title", defaultValue: "快捷键目标"),
                             description: shortcutPreferences.targetMode.description(localization: localization),
                             systemImage: "cursorarrow.motionlines",
+                            keywords: [
+                                localization.string(
+                                    "settings.shortcutTarget.searchKeyword",
+                                    defaultValue: "屏幕"
+                                ),
+                                localization.string(
+                                    "settings.shortcutTarget.searchDescription",
+                                    defaultValue: "选择亮度快捷键控制的显示器范围。"
+                                )
+                            ],
                             control: .picker(
                                 selectionID: shortcutPreferences.targetMode.rawValue,
                                 options: DisplayBrightnessShortcutPreferences.TargetMode.allCases.map {
@@ -287,6 +301,25 @@ final class DisplayBrightnessPlugin:
                     ]
                 )
             ]
+        )
+    }
+
+    var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
+        PluginActionShortcutSettingsConfiguration(
+            title: localization.string(
+                "settings.builtInDisplayShortcuts.title",
+                defaultValue: "内建显示屏快捷键"
+            ),
+            description: localization.string(
+                "settings.builtInDisplayShortcuts.description",
+                defaultValue: "为关闭或恢复内建显示屏分配全局快捷键。"
+            ),
+            systemImage: "display",
+            actionIDs: [
+                Constants.disableBuiltInDisplayActionID,
+                Constants.restoreBuiltInDisplayActionID
+            ],
+            placementAfterSectionID: DisplayBrightnessSettingsSearchEntryID.shortcutTarget
         )
     }
 
@@ -512,33 +545,6 @@ final class DisplayBrightnessPlugin:
                 ? .succeeded()
                 : .failed(message: failures.joined(separator: "；"))
         }
-    }
-
-    var settingsSearchEntries: [PluginSettingsSearchEntry] {
-        [
-            PluginSettingsSearchEntry(
-                id: DisplayBrightnessSettingsSearchEntryID.shortcutTarget,
-                title: localization.string(
-                    "settings.shortcutTarget.title",
-                    defaultValue: "快捷键目标"
-                ),
-                description: localization.string(
-                    "settings.shortcutTarget.searchDescription",
-                    defaultValue: "选择亮度快捷键控制的显示器范围。"
-                ),
-                keywords: [
-                    localization.string(
-                        "settings.shortcutTarget.sectionTitle",
-                        defaultValue: "作用范围"
-                    ),
-                    localization.string(
-                        "settings.shortcutTarget.searchKeyword",
-                        defaultValue: "屏幕"
-                    )
-                ],
-                systemImage: "display.2"
-            )
-        ]
     }
 
     func refresh() {

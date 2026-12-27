@@ -28,12 +28,17 @@
 "settings.behavior.title" = "恢復行為";
 "settings.reopenApps.title" = "重新開啟 App";
 "settings.reopenApps.description" = "軟重啟完成後，重新開啟執行前正在執行的 App。";
+"settings.reopenApps.keywords" = "恢復 App, 自動重開, 重新啟動 App, 軟重啟";
 "settings.preserveDock.title" = "保留 Dock 佈局";
 "settings.preserveDock.description" = "重新啟動服務前備份 Dock 設定，並在完成後恢復。";
+"settings.preserveDock.keywords" = "Dock 備份, 恢復 Dock, Dock 佈局, 軟重啟";
+"settings.shortcuts.title" = "快速鍵";
+"settings.shortcuts.description" = "為系統軟重啟指定全域快速鍵，觸發前仍會先顯示確認提示。";
 "settings.safety.title" = "安全";
 "settings.safety.footer" = "此操作不會重新載入核心，也不能修復硬體故障。執行前請儲存所有工作。";
 "settings.confirmation.title" = "執行前一律確認";
 "settings.confirmation.description" = "確認提示無法關閉，也不會在自動化中靜默執行。";
+"settings.confirmation.keywords" = "確認提示, 安全確認, 自動化, 防止誤觸, 軟重啟";
 "settings.confirmation.status" = "已啟用";
 "status.running" = "系統軟重啟正在進行";
 "status.unavailable" = "軟重啟元件無法使用";

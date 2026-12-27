@@ -35,7 +35,10 @@ private struct SystemSoftRestartPluginProvider: PluginProvider {
 
 @MainActor
 final class SystemSoftRestartPlugin:
-    MacToolsPlugin, DropZoneAnchorProviding, PluginActionProviding {
+    MacToolsPlugin,
+    DropZoneAnchorProviding,
+    PluginActionProviding,
+    PluginActionShortcutSettingsProviding {
     var panelItems: [PluginPanelItem] {
         let state = rowState
         let descriptor = rowDescriptor
@@ -62,10 +65,16 @@ final class SystemSoftRestartPlugin:
         static let preservesDockLayout = "preserves-dock-layout"
     }
 
+    private enum SectionID {
+        static let behavior = "behavior"
+        static let safety = "safety"
+    }
+
     private enum ControlID {
         static let execute = "execute"
         static let reopensApplications = "reopens-applications"
         static let preservesDockLayout = "preserves-dock-layout"
+        static let confirmationPolicy = "confirmation-policy"
     }
 
     private enum ActionID {
@@ -139,6 +148,22 @@ final class SystemSoftRestartPlugin:
     var permissionRequirements: [PluginPermissionRequirement] { [] }
     var shortcutDefinitions: [PluginShortcutDefinition] { [] }
 
+    var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
+        PluginActionShortcutSettingsConfiguration(
+            title: localization.string(
+                "settings.shortcuts.title",
+                defaultValue: "快捷键"
+            ),
+            description: localization.string(
+                "settings.shortcuts.description",
+                defaultValue: "为系统软重启分配全局快捷键，触发前仍会先弹出确认提示。"
+            ),
+            systemImage: "command",
+            actionIDs: [ActionID.restart],
+            placementAfterSectionID: SectionID.behavior
+        )
+    }
+
     var actionDefinitions: [ActionDefinition] {
         [
             ActionDefinition(
@@ -195,7 +220,7 @@ final class SystemSoftRestartPlugin:
             description: metadata.defaultDescription,
             sections: [
                 PluginSettingsSection(
-                    id: "behavior",
+                    id: SectionID.behavior,
                     title: localization.string("settings.behavior.title", defaultValue: "恢复行为"),
                     systemImage: "arrow.clockwise",
                     rows: [
@@ -210,6 +235,19 @@ final class SystemSoftRestartPlugin:
                                 defaultValue: "软重启完成后，重新打开执行前正在运行的应用。"
                             ),
                             systemImage: "square.stack.3d.up",
+                            keywords: Self.searchKeywords(
+                                from: localization.string(
+                                    "settings.reopenApps.keywords",
+                                    defaultValue: "恢复应用, 自动重开, 重新启动应用, 软重启"
+                                ),
+                                extra: [
+                                    metadata.title,
+                                    localization.string("confirm.action", defaultValue: "重启用户服务"),
+                                    "reopen apps",
+                                    "relaunch",
+                                    "soft restart",
+                                ]
+                            ),
                             isEnabled: !isExecuting,
                             control: .toggle(isOn: reopensApplications)
                         ),
@@ -224,13 +262,26 @@ final class SystemSoftRestartPlugin:
                                 defaultValue: "重启服务前备份 Dock 设置，并在完成后恢复。"
                             ),
                             systemImage: "dock.rectangle",
+                            keywords: Self.searchKeywords(
+                                from: localization.string(
+                                    "settings.preserveDock.keywords",
+                                    defaultValue: "Dock 备份, 恢复 Dock, 程序坞布局, 软重启"
+                                ),
+                                extra: [
+                                    metadata.title,
+                                    "Dock",
+                                    "backup",
+                                    "restore",
+                                    "soft restart",
+                                ]
+                            ),
                             isEnabled: !isExecuting,
                             control: .toggle(isOn: preservesDockLayout)
                         ),
                     ]
                 ),
                 PluginSettingsSection(
-                    id: "safety",
+                    id: SectionID.safety,
                     title: localization.string("settings.safety.title", defaultValue: "安全"),
                     systemImage: "exclamationmark.shield",
                     footer: localization.string(
@@ -239,7 +290,7 @@ final class SystemSoftRestartPlugin:
                     ),
                     rows: [
                         PluginSettingsRow(
-                            id: "confirmation-policy",
+                            id: ControlID.confirmationPolicy,
                             title: localization.string(
                                 "settings.confirmation.title",
                                 defaultValue: "运行前始终确认"
@@ -249,6 +300,20 @@ final class SystemSoftRestartPlugin:
                                 defaultValue: "确认提示无法关闭，也不会在自动化中静默运行。"
                             ),
                             systemImage: "hand.raised.fill",
+                            keywords: Self.searchKeywords(
+                                from: localization.string(
+                                    "settings.confirmation.keywords",
+                                    defaultValue: "确认提示, 安全确认, 自动化, 防止误触, 软重启"
+                                ),
+                                extra: [
+                                    metadata.title,
+                                    "confirmation",
+                                    "safety",
+                                    "automation",
+                                    "launchd",
+                                    "soft restart",
+                                ]
+                            ),
                             control: .status(
                                 text: localization.string("settings.confirmation.status", defaultValue: "已启用"),
                                 systemImage: "checkmark.shield.fill",
@@ -406,6 +471,21 @@ final class SystemSoftRestartPlugin:
             presenter.fail(message: message)
             onStateChange?()
             return .failed(message: message)
+        }
+    }
+
+    private static func searchKeywords(
+        from localizedKeywords: String,
+        extra: [String]
+    ) -> [String] {
+        var seen = Set<String>()
+        let raw = localizedKeywords.split(separator: ",").map(String.init) + extra
+        return raw.compactMap { entry in
+            let keyword = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !keyword.isEmpty, seen.insert(keyword.lowercased()).inserted else {
+                return nil
+            }
+            return keyword
         }
     }
 

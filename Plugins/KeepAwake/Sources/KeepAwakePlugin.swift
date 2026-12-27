@@ -42,7 +42,10 @@ private struct KeepAwakePluginProvider: PluginProvider {
 
 @MainActor
 final class KeepAwakePlugin:
-    MacToolsPlugin, PluginSettingsSearchProviding, DisplayTopologyRefreshing, PluginActionProviding {
+    MacToolsPlugin,
+    DisplayTopologyRefreshing,
+    PluginActionProviding,
+    PluginActionShortcutSettingsProviding {
     var panelItems: [PluginPanelItem] {
         var state = rowState
         state.compactIndicator = rowCompactIndicator
@@ -297,6 +300,19 @@ final class KeepAwakePlugin:
 
     var shortcutDefinitions: [PluginShortcutDefinition] { [] }
 
+    var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
+        PluginActionShortcutSettingsConfiguration(
+            title: localization.string("settings.shortcuts.title", defaultValue: "快捷键"),
+            systemImage: "command",
+            actionIDs: [
+                ActionID.toggle,
+                ActionID.setEnabled,
+                ActionID.startForDuration,
+            ],
+            placementAfterSectionID: "behavior"
+        )
+    }
+
     var actionDefinitions: [ActionDefinition] {
         [
             ActionDefinition(
@@ -385,41 +401,6 @@ final class KeepAwakePlugin:
             )
         }
         return entries
-    }
-
-    var settingsSearchEntries: [PluginSettingsSearchEntry] {
-        [
-            PluginSettingsSearchEntry(
-                id: KeepAwakeSettingsSearchEntryID.behavior,
-                title: localization.string(
-                    "settings.mode.section",
-                    defaultValue: "行为"
-                ),
-                description: localization.string(
-                    "settings.mode.search.description",
-                    defaultValue: "选择“阻止休眠”运行期间要保持可用的功能。"
-                ),
-                keywords: [
-                    localization.string(
-                        "settings.mode.keepMacAwake.title",
-                        defaultValue: "允许屏幕关闭"
-                    ),
-                    localization.string(
-                        "settings.display.keepOn",
-                        defaultValue: "保持常亮"
-                    ),
-                    localization.string(
-                        "settings.virtualDisplay.keepDesktopAvailable",
-                        defaultValue: "让屏幕相关工具继续工作"
-                    ),
-                    localization.string(
-                        "settings.lidClose.keepAwake",
-                        defaultValue: "合盖保持唤醒"
-                    ),
-                ],
-                systemImage: "slider.horizontal.3"
-            )
-        ]
     }
 
     var settingsPage: PluginSettingsPage? {

@@ -620,4 +620,31 @@ final class MenuBarMirrorPluginTests: XCTestCase {
         row.action(.invokeAction(controlID: "execute"))
         XCTAssertEqual(requested, ["accessibility", "screen-recording"])
     }
+
+    @MainActor
+    func testSettingsSearchEnrichesDeclarativeRowKeywordsWithoutRedundantSearchProvider() throws {
+        let context = PluginRuntimeContext(pluginID: "menu-bar-mirror.test")
+        let plugin = MenuBarMirrorPlugin(context: context, granted: { _ in true })
+        let page = try XCTUnwrap(plugin.settingsPage)
+        try PluginSettingsValidator.validate(page)
+
+        guard case let .form(sections) = page.body else {
+            return XCTFail("Expected a declarative form settings page")
+        }
+        let declarativeRows = sections.flatMap { section -> [PluginSettingsRow] in
+            guard case let .rows(rows) = section.content else { return [] }
+            return rows
+        }
+        let toggleRow = try XCTUnwrap(declarativeRows.first { $0.id == "toggle-panel" })
+        XCTAssertEqual(toggleRow.systemImage, plugin.metadata.iconName)
+        XCTAssertTrue(toggleRow.keywords.contains(plugin.metadata.title))
+        XCTAssertTrue(toggleRow.keywords.contains(plugin.metadata.defaultDescription))
+        XCTAssertTrue(toggleRow.keywords.contains("menu bar"))
+        XCTAssertTrue(toggleRow.keywords.contains("status icons"))
+        XCTAssertTrue(toggleRow.keywords.contains("floating panel"))
+
+        let erasedPlugin: any MacToolsPlugin = plugin
+        XCTAssertFalse(erasedPlugin is any PluginSettingsSearchProviding)
+        XCTAssertEqual(plugin.actionShortcutSettingsConfiguration.actionIDs, ["toggle-panel"])
+    }
 }

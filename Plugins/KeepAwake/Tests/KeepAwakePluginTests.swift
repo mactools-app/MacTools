@@ -520,3 +520,40 @@ final class KeepAwakeVoiceTests: XCTestCase {
         XCTAssertEqual(stopped["enabled"] as? Bool, false)
     }
 }
+
+@MainActor
+final class KeepAwakeShortcutSettingsTests: XCTestCase {
+    func testActionShortcutSettingsExposeCanonicalKeepAwakeActions() {
+        let factory = KeepAwakeSessionFactory()
+        let plugin = factory.makePlugin(storage: KeepAwakeMemoryStorage())
+
+        let provider: any PluginActionShortcutSettingsProviding = plugin
+        let configuration = provider.actionShortcutSettingsConfiguration
+        let erasedPlugin: any MacToolsPlugin = plugin
+
+        XCTAssertFalse(erasedPlugin is any PluginSettingsSearchProviding)
+
+        XCTAssertFalse(configuration.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertEqual(configuration.systemImage, "command")
+        XCTAssertEqual(configuration.placementAfterSectionID, "behavior")
+        XCTAssertEqual(
+            configuration.actionIDs,
+            Set(plugin.actionDefinitions.map(\.key.actionID))
+        )
+        XCTAssertEqual(
+            configuration.actionIDs,
+            ["toggle", "set-enabled", "start-for-duration"]
+        )
+        XCTAssertTrue(
+            plugin.actionCatalogEntries.allSatisfy {
+                configuration.actionIDs.contains($0.reference.key.actionID)
+            }
+        )
+
+        if case let .form(sections)? = plugin.settingsPage?.body {
+            XCTAssertTrue(sections.contains { $0.id == configuration.placementAfterSectionID })
+        } else {
+            XCTFail("Expected KeepAwake settingsPage to be a declarative form")
+        }
+    }
+}

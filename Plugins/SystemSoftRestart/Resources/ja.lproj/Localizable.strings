@@ -28,12 +28,17 @@
 "settings.behavior.title" = "復旧動作";
 "settings.reopenApps.title" = "アプリを再度開く";
 "settings.reopenApps.description" = "ソフト再起動前に実行していたアプリを再度開きます。";
+"settings.reopenApps.keywords" = "アプリを復元, アプリを再起動, 復旧";
 "settings.preserveDock.title" = "Dockレイアウトを保持";
 "settings.preserveDock.description" = "サービスを再起動する前にDock設定をバックアップし、完了後に復元します。";
+"settings.preserveDock.keywords" = "Dockバックアップ, Dock復元, Dockレイアウト";
+"settings.shortcuts.title" = "ショートカット";
+"settings.shortcuts.description" = "システムソフト再起動にグローバルショートカットを割り当てます。実行前には引き続き確認が必要です。";
 "settings.safety.title" = "安全性";
 "settings.safety.footer" = "この操作ではカーネルは再読み込みされず、ハードウェアの問題も修復されません。実行前にすべての作業内容を保存してください。";
 "settings.confirmation.title" = "実行前に必ず確認";
 "settings.confirmation.description" = "確認は無効にできません。また、自動化でも確認なしで実行されることはありません。";
+"settings.confirmation.keywords" = "確認ダイアログ, 安全性, 自動化, launchd";
 "settings.confirmation.status" = "有効";
 "status.running" = "システムソフト再起動を実行中";
 "status.unavailable" = "ソフト再起動コンポーネントを利用できません";

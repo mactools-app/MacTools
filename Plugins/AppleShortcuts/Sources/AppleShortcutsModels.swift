@@ -47,9 +47,29 @@ struct AppleShortcutFolder: Codable, Equatable, Hashable, Identifiable, Sendable
 struct AppleShortcutsDiscovery: Equatable, Sendable {
     let shortcuts: [AppleShortcutItem]
     let shortcutsByID: [UUID: AppleShortcutItem]
-    var folders: [AppleShortcutFolder]
+    let folders: [AppleShortcutFolder]
+    let foldersByID: [UUID: AppleShortcutFolder]
     var folderMemberships: [UUID: Set<UUID>]
     var failedFolderIDs: Set<UUID>
+
+    init(
+        shortcuts: [AppleShortcutItem],
+        shortcutsByID: [UUID: AppleShortcutItem],
+        folders: [AppleShortcutFolder],
+        folderMemberships: [UUID: Set<UUID>],
+        failedFolderIDs: Set<UUID>
+    ) {
+        self.shortcuts = shortcuts.sorted(by: Self.shortcutOrder)
+        self.shortcutsByID = shortcutsByID
+        let sortedFolders = folders.sorted(by: Self.folderOrder)
+        self.folders = sortedFolders
+        self.foldersByID = Dictionary(
+            sortedFolders.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        self.folderMemberships = folderMemberships
+        self.failedFolderIDs = failedFolderIDs
+    }
 
     static let empty = AppleShortcutsDiscovery(
         shortcuts: [],
@@ -58,6 +78,20 @@ struct AppleShortcutsDiscovery: Equatable, Sendable {
         folderMemberships: [:],
         failedFolderIDs: []
     )
+
+    static func shortcutOrder(_ lhs: AppleShortcutItem, _ rhs: AppleShortcutItem) -> Bool {
+        let comparison = lhs.name.localizedStandardCompare(rhs.name)
+        return comparison == .orderedSame
+            ? lhs.id.uuidString < rhs.id.uuidString
+            : comparison == .orderedAscending
+    }
+
+    static func folderOrder(_ lhs: AppleShortcutFolder, _ rhs: AppleShortcutFolder) -> Bool {
+        let comparison = lhs.name.localizedStandardCompare(rhs.name)
+        return comparison == .orderedSame
+            ? lhs.id.uuidString < rhs.id.uuidString
+            : comparison == .orderedAscending
+    }
 }
 
 struct AppleShortcutPolicy: Codable, Equatable, Sendable {

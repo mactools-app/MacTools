@@ -313,6 +313,39 @@ final class DisplayBrightnessPluginTests: XCTestCase {
         XCTAssertEqual(controller.brightnessWrites[1].value, 0.40, accuracy: 0.0001)
     }
 
+    func testActionShortcutSettingsExposeBuiltInDisplayActionsWithoutDuplicatingDeclarativeSearchRows() throws {
+        let controller = MockDisplayBrightnessController()
+        let plugin = DisplayBrightnessPlugin(controller: controller)
+
+        let configuration = plugin.actionShortcutSettingsConfiguration
+        XCTAssertFalse(configuration.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse((configuration.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertEqual(configuration.systemImage, "display")
+        XCTAssertEqual(
+            configuration.actionIDs,
+            ["disable-built-in-display", "restore-built-in-display"]
+        )
+        XCTAssertEqual(configuration.placementAfterSectionID, "shortcut-target")
+
+        let catalogActionIDs = Set(plugin.actionCatalogEntries.map(\.reference.key.actionID))
+        XCTAssertTrue(configuration.actionIDs.isSubset(of: catalogActionIDs))
+
+        let page = try XCTUnwrap(plugin.settingsPage)
+        try PluginSettingsValidator.validate(page)
+        guard case let .form(sections) = page.body else {
+            return XCTFail("Expected declarative form settings page")
+        }
+        let targetSection = try XCTUnwrap(sections.first { $0.id == "shortcut-target" })
+        guard case let .rows(rows) = targetSection.content else {
+            return XCTFail("Expected declarative rows in shortcut-target section")
+        }
+        let targetRow = try XCTUnwrap(rows.first { $0.id == "shortcut-target" })
+        XCTAssertFalse(targetRow.keywords.isEmpty)
+
+        let erasedPlugin: any MacToolsPlugin = plugin
+        XCTAssertFalse(erasedPlugin is any PluginSettingsSearchProviding)
+    }
+
 }
 
 @MainActor

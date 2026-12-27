@@ -26,7 +26,8 @@ private struct FixDamagedAppPluginProvider: PluginProvider {
 // MARK: - Plugin
 
 @MainActor
-final class FixDamagedAppPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActionProviding {
+final class FixDamagedAppPlugin: MacToolsPlugin, DropZoneAnchorProviding, PluginActionProviding,
+    PluginActionShortcutSettingsProviding {
     var panelItems: [PluginPanelItem] {
         let state = rowState
         let descriptor = rowDescriptor
@@ -48,6 +49,11 @@ final class FixDamagedAppPlugin: MacToolsPlugin, DropZoneAnchorProviding, Plugin
 
     private enum ActionID {
         static let chooseApp = "choose-app"
+    }
+
+    private enum SettingsID {
+        static let behaviorSection = "behavior"
+        static let dragDetectionRow = "drag-detection"
     }
 
     // MARK: Metadata
@@ -122,6 +128,15 @@ final class FixDamagedAppPlugin: MacToolsPlugin, DropZoneAnchorProviding, Plugin
     var permissionRequirements: [PluginPermissionRequirement] { [] }
     var shortcutDefinitions: [PluginShortcutDefinition] { [] }
 
+    var actionShortcutSettingsConfiguration: PluginActionShortcutSettingsConfiguration {
+        PluginActionShortcutSettingsConfiguration(
+            title: localization.string("settings.shortcuts.title", defaultValue: "快捷键"),
+            systemImage: "command",
+            actionIDs: [ActionID.chooseApp],
+            placementAfterSectionID: SettingsID.behaviorSection
+        )
+    }
+
     var actionDefinitions: [ActionDefinition] {
         [
             ActionDefinition(
@@ -180,18 +195,28 @@ final class FixDamagedAppPlugin: MacToolsPlugin, DropZoneAnchorProviding, Plugin
             description: metadata.defaultDescription,
             sections: [
                 PluginSettingsSection(
-                    id: "behavior",
+                    id: SettingsID.behaviorSection,
                     title: localization.string("settings.section.behavior", defaultValue: "行为"),
                     systemImage: "hand.rays",
                     rows: [
                         PluginSettingsRow(
-                            id: "drag-detection",
+                            id: SettingsID.dragDetectionRow,
                             title: localization.string("settings.dragDetection.title", defaultValue: "拖动检测"),
                             description: localization.string(
                                 "settings.dragDetection.description",
                                 defaultValue: "拖入 .app 文件后松手，自动弹出修复窗口并开始修复。"
                             ),
                             systemImage: "hand.draw",
+                            keywords: [
+                                metadata.title,
+                                metadata.defaultDescription,
+                                localization.string("dropZone.waiting", defaultValue: "将 .app 文件拖到此处以修复"),
+                                "drag",
+                                "drop",
+                                "quarantine",
+                                "xattr",
+                                ".app",
+                            ],
                             control: .toggle(isOn: isDragDetectionEnabled)
                         )
                     ]
@@ -202,7 +227,7 @@ final class FixDamagedAppPlugin: MacToolsPlugin, DropZoneAnchorProviding, Plugin
 
     func handleSettingsAction(_ action: PluginSettingsAction) {
         guard case let .setBoolean(controlID, isOn) = action,
-              controlID == "drag-detection"
+              controlID == SettingsID.dragDetectionRow
         else { return }
         setDragDetectionEnabled(isOn)
     }

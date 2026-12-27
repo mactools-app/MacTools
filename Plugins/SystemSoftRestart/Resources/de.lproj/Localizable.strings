@@ -28,12 +28,17 @@
 "settings.behavior.title" = "Wiederherstellung";
 "settings.reopenApps.title" = "Apps erneut öffnen";
 "settings.reopenApps.description" = "Apps erneut öffnen, die vor dem Sanftneustart ausgeführt wurden.";
+"settings.reopenApps.keywords" = "Apps wiederherstellen, Apps neu starten, Wiederherstellung";
 "settings.preserveDock.title" = "Dock-Layout beibehalten";
 "settings.preserveDock.description" = "Dock-Einstellungen vor dem Neustart der Dienste sichern und anschließend wiederherstellen.";
+"settings.preserveDock.keywords" = "Dock sichern, Dock wiederherstellen, Dock-Layout";
+"settings.shortcuts.title" = "Tastenkombinationen";
+"settings.shortcuts.description" = "Weisen Sie dem System-Sanftneustart eine globale Tastenkombination zu. Vor der Ausführung ist weiterhin eine Bestätigung erforderlich.";
 "settings.safety.title" = "Sicherheit";
 "settings.safety.footer" = "Dabei wird weder der Kernel neu geladen noch werden Hardwareprobleme behoben. Sichern Sie vor der Ausführung Ihre gesamte Arbeit.";
 "settings.confirmation.title" = "Vor der Ausführung immer bestätigen";
 "settings.confirmation.description" = "Die Bestätigung kann nicht deaktiviert werden und die Aktion wird in Automationen nie ohne Rückfrage ausgeführt.";
+"settings.confirmation.keywords" = "Bestätigung, Sicherheit, Automation, launchd";
 "settings.confirmation.status" = "Aktiviert";
 "status.running" = "System-Sanftneustart läuft";
 "status.unavailable" = "Komponente für den Sanftneustart nicht verfügbar";

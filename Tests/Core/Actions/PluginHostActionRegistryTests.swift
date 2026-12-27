@@ -205,6 +205,67 @@ final class PluginHostActionRegistryTests: XCTestCase {
         )
     }
 
+    func testPluginStateChangeNotifiesActionShortcutConsumersWhenDynamicActionAppearsWithoutBindingChange() async throws {
+        let suiteName = "PluginHostActionRegistryTests.dynamic-catalog-notify.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let plugin = NativeActionTestPlugin()
+        let dynamicDefinition = ActionDefinition(
+            key: ActionKey(providerID: plugin.metadata.id, actionID: "dynamic-shortcut"),
+            title: "Dynamic Shortcut",
+            description: "Run a dynamically discovered shortcut.",
+            systemImage: "sparkles",
+            capabilities: [.foregroundInteractive]
+        )
+        let refreshedDefinition = ActionDefinition(
+            key: ActionKey(providerID: plugin.metadata.id, actionID: "refreshed-shortcut"),
+            title: "Refreshed Shortcut",
+            description: "Run a shortcut added during presentation refresh.",
+            systemImage: "sparkles",
+            capabilities: [.foregroundInteractive]
+        )
+        let host = makeIsolatedHost(
+            plugin: plugin,
+            defaults: defaults,
+            shortcutManager: GlobalShortcutManager(registrar: FakeCarbonHotKeyRegistrar()),
+            pluginStateChangeRebuildDelay: .milliseconds(10)
+        )
+        let contextProvider = try XCTUnwrap(plugin.inlineShortcutSettingsContextProvider)
+        XCTAssertNil(
+            contextProvider().actionShortcutItems.first { $0.actionID == dynamicDefinition.key.actionID }
+        )
+
+        let baselineCount = plugin.actionShortcutAssignmentChangeCount
+        plugin.additionalDefinitions = [dynamicDefinition]
+        plugin.onStateChange?()
+        await host.waitForScheduledPluginStateRebuildForTests()
+
+        XCTAssertEqual(plugin.actionShortcutAssignmentChangeCount, baselineCount + 1)
+        let dynamicItem = try XCTUnwrap(
+            contextProvider().actionShortcutItems.first { $0.actionID == dynamicDefinition.key.actionID }
+        )
+        XCTAssertEqual(dynamicItem.title, dynamicDefinition.title)
+        XCTAssertTrue(dynamicItem.bindingText.isEmpty)
+        XCTAssertTrue(dynamicItem.canAssign)
+        XCTAssertFalse(dynamicItem.canClear)
+
+        plugin.additionalDefinitions = [dynamicDefinition, refreshedDefinition]
+        host.refreshActionPresentations(providerIDs: [plugin.metadata.id])
+
+        XCTAssertEqual(plugin.actionShortcutAssignmentChangeCount, baselineCount + 2)
+        let refreshedItem = try XCTUnwrap(
+            contextProvider().actionShortcutItems.first { $0.actionID == refreshedDefinition.key.actionID }
+        )
+        XCTAssertEqual(refreshedItem.title, refreshedDefinition.title)
+        XCTAssertTrue(refreshedItem.bindingText.isEmpty)
+        XCTAssertTrue(refreshedItem.canAssign)
+        XCTAssertFalse(refreshedItem.canClear)
+
+        host.refreshActionPresentations(providerIDs: [plugin.metadata.id])
+        XCTAssertEqual(plugin.actionShortcutAssignmentChangeCount, baselineCount + 2)
+    }
+
     func testActionSafetyStateChangeRebuildsRegistrySynchronously() async {
         let plugin = SafetyStateActionTestPlugin()
         let host = makePluginHostForTests(plugins: [plugin])
@@ -560,6 +621,7 @@ private final class NativeActionTestPlugin:
     PluginRetiredActionShortcutProviding,
     PluginActionShortcutPresetApplying,
     PluginActionShortcutReplacementTransactionApplying,
+    PluginInlineShortcutSettingsContextConsuming,
     PluginActionShortcutAssignmentChangeHandling,
     ActionSurfaceAssignmentSummarizing
 {
@@ -574,6 +636,7 @@ private final class NativeActionTestPlugin:
     var onStateChange: (() -> Void)?
     var requestPermissionGuidance: ((String) -> Void)?
     var shortcutBindingResolver: ((String) -> ShortcutBinding?)?
+    var inlineShortcutSettingsContextProvider: (() -> PluginSettingsContext)?
     var availability: ActionAvailability = .available
     var appIntentExposurePolicy: ActionExposurePolicy = .automatic
     var beginCount = 0

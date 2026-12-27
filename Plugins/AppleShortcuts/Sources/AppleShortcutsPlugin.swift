@@ -29,7 +29,10 @@ final class AppleShortcutsPlugin:
     PluginActionReferenceBackupProviding,
     PluginActionSafetyStateChangeProviding,
     PluginActionExposureProviding,
-    PluginSettingsSearchFocusing
+    PluginSettingsSearchFocusing,
+    PluginSettingsSearchProviding,
+    PluginInlineShortcutSettingsContextConsuming,
+    PluginActionShortcutAssignmentChangeHandling
 {
     private enum PermissionID {
         static let automation = "automation"
@@ -51,6 +54,7 @@ final class AppleShortcutsPlugin:
     let store: AppleShortcutsStore
     let controller: AppleShortcutsController
     let settingsSearchFocusController = AppleShortcutsSettingsSearchFocusController()
+    let actionShortcutObserver = AppleShortcutsActionShortcutObserver()
 
     var onStateChange: (() -> Void)?
     var onActionSafetyStateChange: (() -> Void)?
@@ -60,6 +64,7 @@ final class AppleShortcutsPlugin:
     }
     var requestPermissionGuidance: ((String) -> Void)?
     var shortcutBindingResolver: ((String) -> ShortcutBinding?)?
+    var inlineShortcutSettingsContextProvider: (() -> PluginSettingsContext)?
 
     private let localization: PluginLocalization
     private let beforeActionRegistration: (@MainActor () async -> Void)?
@@ -101,9 +106,9 @@ final class AppleShortcutsPlugin:
                 defaultValue: "发现并运行现有的 Apple 快捷指令"
             ),
             scrolling: .selfManaged
-        ) { [weak self] _ in
+        ) { [weak self] context in
             if let self {
-                AppleShortcutsSettingsView(plugin: self)
+                AppleShortcutsSettingsView(plugin: self, settingsContext: context)
             } else {
                 EmptyView()
             }
@@ -151,6 +156,80 @@ final class AppleShortcutsPlugin:
 
     func focusSettingsSearch() {
         settingsSearchFocusController.requestFocus()
+    }
+
+    func actionShortcutAssignmentsDidChange() {
+        actionShortcutObserver.notifyDidChange()
+    }
+
+    var settingsSearchEntries: [PluginSettingsSearchEntry] {
+        var entries = [
+            PluginSettingsSearchEntry(
+                id: AppleShortcutsSettingsSearchEntryID.library,
+                title: localization.string("settings.search", defaultValue: "搜索快捷指令"),
+                description: localization.string(
+                    "metadata.description",
+                    defaultValue: "发现并运行现有的 Apple 快捷指令"
+                ),
+                keywords: [
+                    localization.string("settings.refresh", defaultValue: "刷新"),
+                    localization.string("source.all", defaultValue: "全部快捷指令"),
+                    "Apple",
+                    "Shortcuts",
+                    "快捷指令",
+                ],
+                systemImage: "magnifyingglass"
+            ),
+            PluginSettingsSearchEntry(
+                id: AppleShortcutsSettingsSearchEntryID.folders,
+                title: localization.string("source.folders", defaultValue: "文件夹"),
+                description: localization.string(
+                    "settings.search.folders.description",
+                    defaultValue: "按 Apple 快捷指令文件夹筛选列表。"
+                ),
+                keywords: [
+                    localization.string("source.all", defaultValue: "全部快捷指令"),
+                    "folder",
+                    "文件夹",
+                ] + controller.snapshot.discovery.folders.map(\.name),
+                systemImage: "folder"
+            ),
+        ]
+
+        if !controller.snapshot.discovery.shortcuts.isEmpty {
+            entries.append(contentsOf: [
+                PluginSettingsSearchEntry(
+                    id: AppleShortcutsSettingsSearchEntryID.runSettings,
+                    title: localization.string("policy.confirm.title", defaultValue: "运行前确认"),
+                    description: localization.string(
+                        "policy.confirm.description",
+                        defaultValue: "运行前显示确认提示。"
+                    ),
+                    keywords: [
+                        localization.string("detail.sources", defaultValue: "运行设置"),
+                        localization.string("run.test", defaultValue: "运行"),
+                    ],
+                    systemImage: "slider.horizontal.3"
+                ),
+                PluginSettingsSearchEntry(
+                    id: AppleShortcutsSettingsSearchEntryID.globalShortcut,
+                    title: localization.string("detail.shortcut.section", defaultValue: "全局快捷键"),
+                    description: localization.string(
+                        "detail.shortcut.description",
+                        defaultValue: "按下此全局快捷键即可运行所选快捷指令。"
+                    ),
+                    keywords: [
+                        localization.string("detail.shortcut.title", defaultValue: "运行快捷键"),
+                        "shortcut",
+                        "hotkey",
+                        "快捷键",
+                    ],
+                    systemImage: "command"
+                ),
+            ])
+        }
+
+        return entries
     }
 
     var actionDefinitions: [ActionDefinition] {
@@ -295,7 +374,28 @@ final class AppleShortcutsPlugin:
     }
 
     func folder(id: UUID) -> AppleShortcutFolder? {
-        controller.snapshot.discovery.folders.first { $0.id == id }
+        controller.snapshot.discovery.foldersByID[id]
+    }
+
+    func resolvedActionShortcutContext(
+        fallback: PluginSettingsContext
+    ) -> PluginSettingsContext {
+        inlineShortcutSettingsContextProvider?() ?? fallback
+    }
+
+    func actionShortcutItemsByActionID(
+        fallback: PluginSettingsContext
+    ) -> [String: PluginSettingsActionShortcutItem] {
+        Self.indexActionShortcutItems(from: resolvedActionShortcutContext(fallback: fallback))
+    }
+
+    static func indexActionShortcutItems(
+        from context: PluginSettingsContext
+    ) -> [String: PluginSettingsActionShortcutItem] {
+        Dictionary(
+            context.actionShortcutItems.map { ($0.actionID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
     }
 
     func localized(_ key: String, defaultValue: String) -> String {

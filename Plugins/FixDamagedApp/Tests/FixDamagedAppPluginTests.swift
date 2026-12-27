@@ -41,6 +41,57 @@ final class FixDamagedAppPluginTests: XCTestCase {
         XCTAssertEqual(manifest.capabilities.panelItems, plugin.panelItems.map { $0.kind.rawValue })
     }
 
+    func testActionShortcutSettingsExposesChooseAppActionAfterBehaviorSection() throws {
+        let plugin = FixDamagedAppPlugin()
+        let configuration = plugin.actionShortcutSettingsConfiguration
+        let definedActionIDs = Set(plugin.actionDefinitions.map(\.key.actionID))
+        let page = try XCTUnwrap(plugin.settingsPage)
+        try PluginSettingsValidator.validate(page)
+
+        XCTAssertFalse(configuration.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertEqual(configuration.systemImage, "command")
+        XCTAssertEqual(configuration.actionIDs, ["choose-app"])
+        XCTAssertTrue(configuration.actionIDs.isSubset(of: definedActionIDs))
+
+        guard case let .form(sections) = page.body else {
+            return XCTFail("Expected FixDamagedAppPlugin settingsPage to use .form")
+        }
+        XCTAssertEqual(configuration.placementAfterSectionID, "behavior")
+        XCTAssertTrue(sections.contains { $0.id == configuration.placementAfterSectionID })
+    }
+
+    func testDeclarativeSettingsRowIncludesLocalizedSearchKeywords() throws {
+        let suiteName = "FixDamagedAppPluginTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let storage = UserDefaultsPluginStorage(pluginID: "fix-damaged-app", userDefaults: defaults)
+        let plugin = FixDamagedAppPlugin(
+            context: PluginRuntimeContext(pluginID: "fix-damaged-app", storage: storage)
+        )
+        let page = try XCTUnwrap(plugin.settingsPage)
+        try PluginSettingsValidator.validate(page)
+
+        guard case let .form(sections) = page.body,
+              let behaviorSection = sections.first(where: { $0.id == "behavior" }),
+              case let .rows(rows) = behaviorSection.content,
+              let dragRow = rows.first(where: { $0.id == "drag-detection" })
+        else {
+            return XCTFail("Expected behavior section with declarative drag-detection row")
+        }
+
+        XCTAssertEqual(dragRow.systemImage, "hand.draw")
+        XCTAssertTrue(dragRow.keywords.contains(plugin.metadata.title))
+        XCTAssertTrue(dragRow.keywords.contains(plugin.metadata.defaultDescription))
+        XCTAssertTrue(dragRow.keywords.contains("quarantine"))
+        XCTAssertTrue(dragRow.keywords.contains("xattr"))
+        XCTAssertTrue(dragRow.keywords.contains(".app"))
+        XCTAssertFalse(plugin is any PluginSettingsSearchProviding)
+
+        plugin.handleSettingsAction(.setBoolean(controlID: "drag-detection", value: true))
+        XCTAssertTrue(plugin.isDragDetectionEnabled)
+    }
+
     func testCanonicalActionWaitsForRepairCompletion() async throws {
         let repair = FixDamagedAppRepairMock()
         let appURL = URL(fileURLWithPath: "/Applications/Test.app")

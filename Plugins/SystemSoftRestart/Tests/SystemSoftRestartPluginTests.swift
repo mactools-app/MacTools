@@ -159,6 +159,25 @@ final class SystemSoftRestartPluginTests: XCTestCase {
         XCTAssertFalse(plugin.actionAvailability(for: ActionReference(key: definition.key)).isAvailable)
     }
 
+    func testActionShortcutSettingsExposeCanonicalRestartActionAfterBehaviorSection() throws {
+        let plugin = makePlugin()
+        let configuration = plugin.actionShortcutSettingsConfiguration
+        let canonicalActionIDs = Set(plugin.actionDefinitions.map(\.key.actionID))
+        let sections = try settingsSections(for: plugin)
+
+        XCTAssertEqual(configuration.actionIDs, canonicalActionIDs)
+        XCTAssertEqual(configuration.actionIDs, ["restart-user-services"])
+        XCTAssertEqual(configuration.systemImage, "command")
+        XCTAssertFalse(configuration.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse(
+            (configuration.description ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
+        )
+        XCTAssertEqual(configuration.placementAfterSectionID, "behavior")
+        XCTAssertTrue(sections.contains { $0.id == configuration.placementAfterSectionID })
+    }
+
     func testApplicationScannerReopensRegularAndStandaloneMenuBarApps() throws {
         let temporaryDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -261,6 +280,15 @@ final class SystemSoftRestartPluginTests: XCTestCase {
             presenter: presenter ?? FakeSystemSoftRestartPresenter(),
             applicationURLProvider: { applicationURLs }
         )
+    }
+
+    private func settingsSections(for plugin: SystemSoftRestartPlugin) throws -> [PluginSettingsSection] {
+        let page = try XCTUnwrap(plugin.settingsPage)
+        guard case let .form(sections) = page.body else {
+            XCTFail("Expected declarative form settings page")
+            return []
+        }
+        return sections
     }
 
     private func makeApplicationBundle(

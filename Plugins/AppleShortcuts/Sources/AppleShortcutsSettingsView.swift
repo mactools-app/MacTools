@@ -2,35 +2,158 @@ import AppKit
 import MacToolsPluginKit
 import SwiftUI
 
+enum AppleShortcutsSettingsSearchEntryID {
+    static let library = "library"
+    static let folders = "folders"
+    static let runSettings = "run-settings"
+    static let globalShortcut = "global-shortcut"
+}
+
 enum AppleShortcutsSource: Hashable {
     case all
     case folder(UUID)
 }
 
-struct AppleShortcutsDisplayRow: Identifiable {
+struct AppleShortcutsDisplayRow: Identifiable, Equatable {
     let item: AppleShortcutItem
+    let folderNames: [String]
+    let formattedFolderNames: String?
+    fileprivate let foldedNameUTF8: [UInt8]
+    fileprivate let foldedIDUTF8: [UInt8]
+    fileprivate let foldedFolderNamesUTF8: [[UInt8]]
 
     var id: UUID { item.id }
     var name: String { item.name }
+
+    init(
+        item: AppleShortcutItem,
+        folderNames: [String] = [],
+        locale: Locale = PluginRuntimeLocalization.locale
+    ) {
+        self.item = item
+        self.folderNames = folderNames
+        self.formattedFolderNames = folderNames.isEmpty
+            ? nil
+            : AppleShortcutsSettingsFormatting.joinedFolderNames(folderNames, locale: locale)
+        self.foldedNameUTF8 = Array(
+            AppleShortcutsSettingsFiltering.searchKey(for: item.name, locale: locale).utf8
+        )
+        self.foldedIDUTF8 = Array(item.id.uuidString.lowercased().utf8)
+        self.foldedFolderNamesUTF8 = folderNames.map {
+            Array(AppleShortcutsSettingsFiltering.searchKey(for: $0, locale: locale).utf8)
+        }
+    }
 }
 
 enum AppleShortcutsSettingsFiltering {
+    static func searchKey(
+        for text: String,
+        locale: Locale = PluginRuntimeLocalization.locale
+    ) -> String {
+        text
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
+            .precomposedStringWithCanonicalMapping
+    }
+
     static func visibleRows(
         from rows: [AppleShortcutsDisplayRow],
         source: AppleShortcutsSource,
         searchText: String,
-        folderIDsByShortcut: [UUID: Set<UUID>]
+        folderIDsByShortcut: [UUID: Set<UUID>]? = nil,
+        locale: Locale = PluginRuntimeLocalization.locale
     ) -> [AppleShortcutsDisplayRow] {
-        rows.filter { row in
-            let matchesSource = switch source {
-            case .all: true
-            case let .folder(id): folderIDsByShortcut[row.id, default: []].contains(id)
+        let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedQuery.isEmpty else {
+            return switch source {
+            case .all:
+                rows
+            case let .folder(id):
+                rows.filter { row in
+                    let folderIDs = folderIDsByShortcut.map { $0[row.id, default: []] } ?? row.item.folderIDs
+                    return folderIDs.contains(id)
+                }
             }
-            let matchesSearch = searchText.isEmpty
-                || row.name.localizedCaseInsensitiveContains(searchText)
-                || row.id.uuidString.localizedCaseInsensitiveContains(searchText)
-            return matchesSource && matchesSearch
         }
+
+        let foldedQueryUTF8 = Array(searchKey(for: trimmedQuery, locale: locale).utf8)
+        let foldedIDQueryUTF8 = Array(trimmedQuery.lowercased().utf8)
+
+        return rows.filter { row in
+            if case let .folder(id) = source {
+                let folderIDs = folderIDsByShortcut.map { $0[row.id, default: []] } ?? row.item.folderIDs
+                guard folderIDs.contains(id) else { return false }
+            }
+            return containsUTF8(row.foldedNameUTF8, needle: foldedQueryUTF8)
+                || containsUTF8(row.foldedIDUTF8, needle: foldedIDQueryUTF8)
+                || row.foldedFolderNamesUTF8.contains(where: {
+                    containsUTF8($0, needle: foldedQueryUTF8)
+                })
+        }
+    }
+
+    private static func containsUTF8(_ haystack: [UInt8], needle: [UInt8]) -> Bool {
+        let needleCount = needle.count
+        guard needleCount > 0, haystack.count >= needleCount else { return false }
+        let firstByte = needle[0]
+        let lastStartIndex = haystack.count - needleCount
+        var index = 0
+        while index <= lastStartIndex {
+            if haystack[index] == firstByte {
+                var offset = 1
+                while offset < needleCount && haystack[index + offset] == needle[offset] {
+                    offset += 1
+                }
+                if offset == needleCount {
+                    return true
+                }
+            }
+            index += 1
+        }
+        return false
+    }
+}
+
+struct AppleShortcutsSettingsIndex: Equatable {
+    let rows: [AppleShortcutsDisplayRow]
+    let rowsByID: [UUID: AppleShortcutsDisplayRow]
+    let locale: Locale
+
+    init(
+        discovery: AppleShortcutsDiscovery,
+        locale: Locale = PluginRuntimeLocalization.locale
+    ) {
+        self.locale = locale
+        let rows = discovery.shortcuts.map { item in
+            let folderNames = item.folderIDs
+                .compactMap { discovery.foldersByID[$0]?.name }
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            return AppleShortcutsDisplayRow(
+                item: item,
+                folderNames: folderNames,
+                locale: locale
+            )
+        }
+        self.rows = rows
+        self.rowsByID = Dictionary(
+            rows.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    func row(for id: UUID) -> AppleShortcutsDisplayRow? {
+        rowsByID[id]
+    }
+
+    func visibleRows(
+        source: AppleShortcutsSource,
+        searchText: String
+    ) -> [AppleShortcutsDisplayRow] {
+        AppleShortcutsSettingsFiltering.visibleRows(
+            from: rows,
+            source: source,
+            searchText: searchText,
+            locale: locale
+        )
     }
 }
 
@@ -74,37 +197,65 @@ final class AppleShortcutsSettingsSearchFocusController: ObservableObject {
     }
 }
 
+@MainActor
+final class AppleShortcutsActionShortcutObserver: ObservableObject {
+    @Published private(set) var revision: UInt = 0
+
+    func notifyDidChange() {
+        revision &+= 1
+    }
+}
+
 struct AppleShortcutsSettingsView: View {
     let plugin: AppleShortcutsPlugin
+    private let settingsContext: PluginSettingsContext
+    @Environment(\.pluginSettingsSearchTarget) private var searchTarget
     @ObservedObject private var controller: AppleShortcutsController
     @ObservedObject private var store: AppleShortcutsStore
     @ObservedObject private var executionStore: AppleShortcutsExecutionStore
     @ObservedObject private var searchFocusController: AppleShortcutsSettingsSearchFocusController
+    @ObservedObject private var actionShortcutObserver: AppleShortcutsActionShortcutObserver
 
     @FocusState private var isSearchFocused: Bool
     @State private var searchText = ""
     @State private var source: AppleShortcutsSource = .all
     @State private var selectedID: UUID?
     @State private var pendingRun: AppleShortcutsDisplayRow?
+    @State private var indexedDiscovery: AppleShortcutsDiscovery
+    @State private var catalog: AppleShortcutsSettingsIndex
+    @State private var visibleRows: [AppleShortcutsDisplayRow]
+    @State private var shortcutErrorMessage: String?
 
-    init(plugin: AppleShortcutsPlugin) {
+    init(
+        plugin: AppleShortcutsPlugin,
+        settingsContext: PluginSettingsContext = PluginSettingsContext(pluginID: "apple-shortcuts")
+    ) {
         self.plugin = plugin
+        self.settingsContext = settingsContext
         controller = plugin.controller
         store = plugin.store
         executionStore = plugin.controller.executionStore
         searchFocusController = plugin.settingsSearchFocusController
+        actionShortcutObserver = plugin.actionShortcutObserver
+        let initialDiscovery = plugin.controller.snapshot.discovery
+        let initialCatalog = AppleShortcutsSettingsIndex(discovery: initialDiscovery)
+        _indexedDiscovery = State(initialValue: initialDiscovery)
+        _catalog = State(initialValue: initialCatalog)
+        _visibleRows = State(initialValue: initialCatalog.rows)
     }
 
     var body: some View {
+        let actionShortcutsByActionID = currentActionShortcutsByActionID
+
         VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.section) {
             toolbar
             statusContent
             HSplitView {
                 sourceSidebar
                     .frame(minWidth: 155, idealWidth: 190, maxWidth: 230)
-                shortcutList
+                shortcutList(actionShortcutsByActionID: actionShortcutsByActionID)
                     .frame(minWidth: 280, idealWidth: 360)
-                detailPane
+                detailPane(actionShortcutsByActionID: actionShortcutsByActionID)
                     .frame(minWidth: 300, maxWidth: .infinity)
             }
             .pluginSettingsCardBackground(.standard)
@@ -134,7 +285,12 @@ struct AppleShortcutsSettingsView: View {
             )
         }
         .onAppear {
-            selectFirstVisibleIfNeeded()
+            if indexedDiscovery != controller.snapshot.discovery {
+                rebuildCatalog(from: controller.snapshot.discovery)
+            } else {
+                selectFirstVisibleIfNeeded()
+            }
+            handleSearchTarget(searchTarget)
             if searchFocusController.requestID > 0 {
                 isSearchFocused = true
             }
@@ -142,8 +298,20 @@ struct AppleShortcutsSettingsView: View {
         .onChange(of: searchFocusController.requestID) { _, _ in
             isSearchFocused = true
         }
-        .onChange(of: visibleRows.map(\.id)) { _, _ in
-            selectFirstVisibleIfNeeded()
+        .onChange(of: controller.snapshot.discovery) { _, newDiscovery in
+            rebuildCatalog(from: newDiscovery)
+        }
+        .onChange(of: source) { _, _ in
+            refreshVisibleRows()
+        }
+        .onChange(of: searchText) { _, _ in
+            refreshVisibleRows()
+        }
+        .onChange(of: selectedID) { _, _ in
+            shortcutErrorMessage = nil
+        }
+        .onChange(of: searchTarget) { _, newTarget in
+            handleSearchTarget(newTarget)
         }
     }
 
@@ -182,6 +350,10 @@ struct AppleShortcutsSettingsView: View {
             .disabled(controller.snapshot.isRefreshing)
             .accessibilityIdentifier("apple-shortcuts-refresh")
         }
+        .pluginSettingsSearchAnchor(
+            pluginID: plugin.metadata.id,
+            entryID: AppleShortcutsSettingsSearchEntryID.library
+        )
     }
 
     @ViewBuilder
@@ -218,9 +390,15 @@ struct AppleShortcutsSettingsView: View {
             }
         }
         .listStyle(.sidebar)
+        .pluginSettingsSearchAnchor(
+            pluginID: plugin.metadata.id,
+            entryID: AppleShortcutsSettingsSearchEntryID.folders
+        )
     }
 
-    private var shortcutList: some View {
+    private func shortcutList(
+        actionShortcutsByActionID: [String: PluginSettingsActionShortcutItem]
+    ) -> some View {
         Group {
             if controller.snapshot.isRefreshing && controller.snapshot.lastSuccessfulRefresh == nil {
                 ContentUnavailableView {
@@ -231,12 +409,12 @@ struct AppleShortcutsSettingsView: View {
             } else if visibleRows.isEmpty {
                 ContentUnavailableView(
                     emptyTitle,
-                    systemImage: searchText.isEmpty ? "square.stack.3d.up" : "magnifyingglass",
+                    systemImage: hasActiveSearchQuery ? "magnifyingglass" : "square.stack.3d.up",
                     description: Text(emptyDescription)
                 )
             } else {
                 List(visibleRows, selection: $selectedID) { row in
-                    shortcutRow(row)
+                    shortcutRow(row, actionShortcut: actionShortcutsByActionID[row.item.actionID])
                         .tag(row.id)
                 }
                 .listStyle(.inset)
@@ -244,7 +422,10 @@ struct AppleShortcutsSettingsView: View {
         }
     }
 
-    private func shortcutRow(_ row: AppleShortcutsDisplayRow) -> some View {
+    private func shortcutRow(
+        _ row: AppleShortcutsDisplayRow,
+        actionShortcut: PluginSettingsActionShortcutItem?
+    ) -> some View {
         HStack(spacing: 10) {
             AppleShortcutIcon(
                 shortcutID: row.id,
@@ -257,15 +438,42 @@ struct AppleShortcutsSettingsView: View {
                 Text(row.name)
                     .font(PluginSettingsTheme.Typography.rowTitle)
                     .lineLimit(1)
-                let folderNames = folderNames(for: row)
-                if !folderNames.isEmpty {
-                    Text(AppleShortcutsSettingsFormatting.joinedFolderNames(folderNames))
+                if let formattedFolderNames = row.formattedFolderNames {
+                    Text(formattedFolderNames)
                         .font(PluginSettingsTheme.Typography.rowDescription)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
             Spacer()
+            if let actionShortcut,
+               actionShortcut.canClear,
+               !actionShortcut.bindingText.isEmpty {
+                Text(actionShortcut.bindingText)
+                    .font(PluginSettingsTheme.Typography.monospacedValue)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        PluginSettingsTheme.Palette.keycapBackground,
+                        in: RoundedRectangle(
+                            cornerRadius: PluginSettingsTheme.Radius.field,
+                            style: .continuous
+                        )
+                    )
+                    .overlay {
+                        RoundedRectangle(
+                            cornerRadius: PluginSettingsTheme.Radius.field,
+                            style: .continuous
+                        )
+                        .strokeBorder(
+                            PluginSettingsTheme.Palette.cardBorder,
+                            lineWidth: PluginSettingsTheme.Stroke.hairline
+                        )
+                    }
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             if controller.isRunning(row.id) {
                 ProgressView()
                     .controlSize(.small)
@@ -276,66 +484,79 @@ struct AppleShortcutsSettingsView: View {
     }
 
     @ViewBuilder
-    private var detailPane: some View {
+    private func detailPane(
+        actionShortcutsByActionID: [String: PluginSettingsActionShortcutItem]
+    ) -> some View {
         if let selectedID,
-           let row = allRows.first(where: { $0.id == selectedID }) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.section) {
-                    HStack(alignment: .top, spacing: 14) {
-                        AppleShortcutIcon(
-                            shortcutID: row.id,
-                            color: row.item.visualMetadata?.color,
-                            iconData: controller.cachedIconData(for: row.id),
-                            size: 56,
-                            requestIcon: controller.requestIcon
-                        )
-                        VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
-                            Text(row.name)
-                                .font(PluginSettingsTheme.Typography.pageTitle)
-                                .textSelection(.enabled)
-                            Text(row.id.uuidString.lowercased())
-                                .font(PluginSettingsTheme.Typography.monospacedValue)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                            let folderNames = folderNames(for: row)
-                            if !folderNames.isEmpty {
-                                Text(plugin.localizedFormat(
-                                    "source.folders.format",
-                                    defaultValue: "文件夹：%@",
-                                    AppleShortcutsSettingsFormatting.joinedFolderNames(folderNames)
-                                ))
-                                .font(PluginSettingsTheme.Typography.rowDescription)
-                                .foregroundStyle(.secondary)
+           let row = catalog.row(for: selectedID) {
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.section) {
+                        HStack(alignment: .top, spacing: 14) {
+                            AppleShortcutIcon(
+                                shortcutID: row.id,
+                                color: row.item.visualMetadata?.color,
+                                iconData: controller.cachedIconData(for: row.id),
+                                size: 56,
+                                requestIcon: controller.requestIcon
+                            )
+                            VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.rowTitleDescription) {
+                                Text(row.name)
+                                    .font(PluginSettingsTheme.Typography.pageTitle)
+                                    .textSelection(.enabled)
+                                Text(row.id.uuidString.lowercased())
+                                    .font(PluginSettingsTheme.Typography.monospacedValue)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                if let formattedFolderNames = row.formattedFolderNames {
+                                    Text(plugin.localizedFormat(
+                                        "source.folders.format",
+                                        defaultValue: "文件夹：%@",
+                                        formattedFolderNames
+                                    ))
+                                    .font(PluginSettingsTheme.Typography.rowDescription)
+                                    .foregroundStyle(.secondary)
+                                }
                             }
                         }
-                    }
 
-                    HStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
-                        Button {
-                            requestRun(row)
-                        } label: {
-                            Label(plugin.localized("run.test", defaultValue: "运行"), systemImage: "play.fill")
+                        HStack(spacing: PluginSettingsTheme.Spacing.rowContentControl) {
+                            Button {
+                                requestRun(row)
+                            } label: {
+                                Label(plugin.localized("run.test", defaultValue: "运行"), systemImage: "play.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(controller.isRunning(row.id))
+
+                            Button {
+                                controller.openInShortcuts(row.id)
+                            } label: {
+                                Label(plugin.localized("view.open", defaultValue: "在“快捷指令”中打开"), systemImage: "arrow.up.forward.app")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(controller.isRunning(row.id))
 
-                        Button {
-                            controller.openInShortcuts(row.id)
-                        } label: {
-                            Label(plugin.localized("view.open", defaultValue: "在“快捷指令”中打开"), systemImage: "arrow.up.forward.app")
+                        policySection(for: row)
+                        shortcutSection(
+                            for: row,
+                            shortcutItem: actionShortcutsByActionID[row.item.actionID]
+                        )
+
+                        if let record = executionStore.record(for: row.id) {
+                            executionResult(record)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
-
-                    policySection(for: row)
-
-                    if let record = executionStore.record(for: row.id) {
-                        executionResult(record)
-                    }
+                    .padding(PluginSettingsTheme.Spacing.section)
                 }
-                .padding(PluginSettingsTheme.Spacing.section)
+                .onAppear {
+                    scrollDetailIfNeeded(searchTarget, using: scrollProxy)
+                }
+                .onChange(of: searchTarget) { _, newTarget in
+                    scrollDetailIfNeeded(newTarget, using: scrollProxy)
+                }
             }
         } else {
             ContentUnavailableView(
@@ -368,6 +589,74 @@ struct AppleShortcutsSettingsView: View {
         .padding(PluginSettingsTheme.Spacing.rowHorizontal)
         .padding(.vertical, PluginSettingsTheme.Spacing.rowVertical)
         .pluginSettingsCardBackground(.recessed)
+        .pluginSettingsSearchAnchor(
+            pluginID: plugin.metadata.id,
+            entryID: AppleShortcutsSettingsSearchEntryID.runSettings
+        )
+    }
+
+    private func shortcutSection(
+        for row: AppleShortcutsDisplayRow,
+        shortcutItem: PluginSettingsActionShortcutItem?
+    ) -> some View {
+        let actionID = row.item.actionID
+
+        return VStack(alignment: .leading, spacing: PluginSettingsTheme.Spacing.sectionHeaderContent) {
+            Label(
+                plugin.localized("detail.shortcut.section", defaultValue: "全局快捷键"),
+                systemImage: "command"
+            )
+            .font(PluginSettingsTheme.Typography.sectionTitle)
+            .foregroundStyle(.secondary)
+
+            if let shortcutItem {
+                PluginSettingsItem(
+                    title: plugin.localized("detail.shortcut.title", defaultValue: "运行快捷键"),
+                    description: plugin.localized(
+                        "detail.shortcut.description",
+                        defaultValue: "按下此全局快捷键即可运行所选快捷指令。"
+                    ),
+                    systemImage: "keyboard"
+                ) {
+                    PluginSettingsShortcutRecorderControl(
+                        title: shortcutItem.title,
+                        displayText: shortcutItem.bindingText,
+                        canAssign: shortcutItem.canAssign,
+                        canClear: shortcutItem.canClear,
+                        clearTitle: plugin.localized("detail.shortcut.clear", defaultValue: "清除快捷键"),
+                        onRecord: { binding in
+                            recordActionShortcut(binding, for: actionID)
+                        },
+                        onBeginRecording: {
+                            shortcutErrorMessage = nil
+                        },
+                        onClear: {
+                            clearActionShortcut(for: actionID)
+                        }
+                    )
+                }
+
+                if let shortcutErrorMessage {
+                    Text(shortcutErrorMessage)
+                        .font(PluginSettingsTheme.Typography.rowDescription)
+                        .foregroundStyle(.red)
+                }
+            } else {
+                Text(plugin.localized(
+                    "detail.shortcut.unavailable",
+                    defaultValue: "此快捷指令当前无法分配快捷键。"
+                ))
+                .font(PluginSettingsTheme.Typography.rowDescription)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(PluginSettingsTheme.Spacing.rowHorizontal)
+        .padding(.vertical, PluginSettingsTheme.Spacing.rowVertical)
+        .pluginSettingsCardBackground(.recessed)
+        .pluginSettingsSearchAnchor(
+            pluginID: plugin.metadata.id,
+            entryID: AppleShortcutsSettingsSearchEntryID.globalShortcut
+        )
     }
 
     private func executionResult(_ record: AppleShortcutRunRecord) -> some View {
@@ -390,42 +679,85 @@ struct AppleShortcutsSettingsView: View {
         }
     }
 
-    private var allRows: [AppleShortcutsDisplayRow] {
-        controller.snapshot.discovery.shortcuts.map(AppleShortcutsDisplayRow.init).sorted {
-            let comparison = $0.name.localizedStandardCompare($1.name)
-            return comparison == .orderedSame
-                ? $0.id.uuidString < $1.id.uuidString
-                : comparison == .orderedAscending
-        }
-    }
-
-    private var visibleRows: [AppleShortcutsDisplayRow] {
-        AppleShortcutsSettingsFiltering.visibleRows(
-            from: allRows,
-            source: source,
-            searchText: searchText,
-            folderIDsByShortcut: Dictionary(uniqueKeysWithValues: allRows.map {
-                ($0.id, $0.item.folderIDs)
-            })
-        )
+    private var hasActiveSearchQuery: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var emptyTitle: String {
-        searchText.isEmpty
-            ? plugin.localized("empty.library", defaultValue: "没有快捷指令")
-            : plugin.localized("empty.search", defaultValue: "没有匹配项")
+        hasActiveSearchQuery
+            ? plugin.localized("empty.search", defaultValue: "没有匹配项")
+            : plugin.localized("empty.library", defaultValue: "没有快捷指令")
     }
 
     private var emptyDescription: String {
-        searchText.isEmpty
-            ? plugin.localized("empty.library.description", defaultValue: "请先在 Apple“快捷指令”中创建快捷指令，然后刷新。")
-            : plugin.localized("empty.search.description", defaultValue: "请尝试其他搜索内容。")
+        hasActiveSearchQuery
+            ? plugin.localized("empty.search.description", defaultValue: "请尝试其他搜索内容。")
+            : plugin.localized("empty.library.description", defaultValue: "请先在 Apple“快捷指令”中创建快捷指令，然后刷新。")
     }
 
-    private func folderNames(for row: AppleShortcutsDisplayRow) -> [String] {
-        row.item.folderIDs.compactMap { plugin.folder(id: $0)?.name }.sorted {
-            $0.localizedStandardCompare($1) == .orderedAscending
+    private var currentActionShortcutsByActionID: [String: PluginSettingsActionShortcutItem] {
+        _ = actionShortcutObserver.revision
+        return plugin.actionShortcutItemsByActionID(fallback: settingsContext)
+    }
+
+    private func rebuildCatalog(from discovery: AppleShortcutsDiscovery) {
+        indexedDiscovery = discovery
+        catalog = AppleShortcutsSettingsIndex(discovery: discovery)
+        refreshVisibleRows()
+    }
+
+    private func refreshVisibleRows() {
+        visibleRows = catalog.visibleRows(source: source, searchText: searchText)
+        selectFirstVisibleIfNeeded()
+    }
+
+    private func recordActionShortcut(
+        _ binding: ShortcutBinding,
+        for actionID: String
+    ) -> PluginShortcutRecordingResult {
+        let context = plugin.resolvedActionShortcutContext(fallback: settingsContext)
+        let result = context.recordActionShortcut(binding, for: actionID)
+        switch result {
+        case .accepted:
+            shortcutErrorMessage = nil
+        case let .rejected(message):
+            shortcutErrorMessage = message
         }
+        return result
+    }
+
+    private func clearActionShortcut(for actionID: String) {
+        let context = plugin.resolvedActionShortcutContext(fallback: settingsContext)
+        context.clearActionShortcut(for: actionID)
+        shortcutErrorMessage = nil
+    }
+
+    private func handleSearchTarget(_ target: PluginSettingsSearchTarget?) {
+        guard let target, target.pluginID == plugin.metadata.id else { return }
+        if target.entryID == AppleShortcutsSettingsSearchEntryID.library {
+            isSearchFocused = true
+        } else if target.entryID == AppleShortcutsSettingsSearchEntryID.runSettings
+            || target.entryID == AppleShortcutsSettingsSearchEntryID.globalShortcut
+        {
+            if visibleRows.isEmpty && !catalog.rows.isEmpty {
+                searchText = ""
+                source = .all
+                visibleRows = catalog.rows
+            }
+            selectFirstVisibleIfNeeded()
+        }
+    }
+
+    private func scrollDetailIfNeeded(
+        _ target: PluginSettingsSearchTarget?,
+        using proxy: ScrollViewProxy
+    ) {
+        guard let target,
+              target.pluginID == plugin.metadata.id,
+              target.entryID == AppleShortcutsSettingsSearchEntryID.runSettings
+                || target.entryID == AppleShortcutsSettingsSearchEntryID.globalShortcut
+        else { return }
+        proxy.scrollTo(target.scrollID, anchor: .center)
     }
 
     private func requestRun(_ row: AppleShortcutsDisplayRow) {
