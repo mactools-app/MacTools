@@ -46,7 +46,9 @@ Keep your original authenticator and recovery codes until you have checked the i
 
 ## Build and verification
 
-In a configured MacTools checkout:
+The first build downloads and verifies the [pinned libsodium source](../../Plugins/Authenticator/Vendor/Libsodium/README.md) for encrypted Ente imports. Later builds reuse the local cache. The installed plugin needs no additional library.
+
+Run these commands in a configured MacTools checkout.
 
 ```sh
 make build-plugin PLUGIN=Authenticator

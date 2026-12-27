@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Security
 
@@ -8,11 +9,27 @@ struct AuthVault {
 
     struct Snapshot { let library: AuthLibrary; let revision: Data? }
 
+    // The host pre-creates the directory, and older vaults can have more permissive modes.
+    private static func secureIfPresent(_ url: URL, isDirectory: Bool) throws -> Bool {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        if fd < 0, errno == ENOENT { return false }
+        guard fd >= 0 else { throw AuthFailure.storage }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              (info.st_mode & S_IFMT) == (isDirectory ? S_IFDIR : S_IFREG),
+              isDirectory || info.st_nlink == 1 else { throw AuthFailure.storage }
+        let mode: mode_t = isDirectory ? 0o700 : 0o600
+        if info.st_mode & 0o7777 != mode, fchmod(fd, mode) != 0 { throw AuthFailure.storage }
+        return true
+    }
+
     private func contents() throws -> Data? {
-        guard let directory else { throw AuthFailure.storage }
+        guard let directory, directory.isFileURL else { throw AuthFailure.storage }
         let file = directory.appendingPathComponent("accounts.v1")
-        do { return try AuthTransfer.read(file) }
-        catch let e as NSError where e.domain == NSCocoaErrorDomain && [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(e.code) { return nil }
+        guard try Self.secureIfPresent(directory, isDirectory: true),
+              try Self.secureIfPresent(file, isDirectory: false) else { return nil }
+        return try AuthTransfer.read(file)
     }
 
     func load() throws -> Snapshot {
@@ -22,15 +39,32 @@ struct AuthVault {
     }
 
     func save(_ library: AuthLibrary, replacing revision: Data?) throws -> Data {
-        guard let directory else { throw AuthFailure.storage }
+        guard let directory, directory.isFileURL else { throw AuthFailure.storage }
         try library.validate()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard try contents().map({ Data(SHA256.hash(data: $0)) }) == revision else { throw AuthFailure.changed }
         let clear = try JSONEncoder().encode(library)
         guard clear.count + 28 <= AuthTransfer.limit else { throw AuthFailure.tooLarge }
         guard let sealed = try AES.GCM.seal(clear, using: fetchKey(revision == nil)).combined else { throw AuthFailure.storage }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try sealed.write(to: directory.appendingPathComponent("accounts.v1"), options: .atomic)
+        try Self.writePrivateFile(sealed, to: directory.appendingPathComponent("accounts.v1"))
         return Data(SHA256.hash(data: sealed))
+    }
+
+    // Stage encrypted data privately from the first byte, even in a shared export directory.
+    static func writePrivateFile(_ data: Data, to url: URL) throws {
+        guard url.isFileURL else { throw AuthFailure.storage }
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).tmp")
+        let fd = open(temporary.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw AuthFailure.storage }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.close()
+            guard rename(temporary.path, url.path) == 0 else { throw AuthFailure.storage }
+        } catch {
+            unlink(temporary.path)
+            throw error
+        }
     }
 
     struct KeychainBackend {

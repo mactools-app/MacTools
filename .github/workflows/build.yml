@@ -70,6 +70,17 @@ jobs:
           xcodebuild -version
           echo "cache-key=$(xcodebuild -version | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
+      - name: Cache Authenticator libsodium
+        uses: actions/cache@v5
+        with:
+          path: |
+            build/Dependencies/Libsodium/1.0.23/libsodium.a
+            build/Dependencies/Libsodium/1.0.23/native-build.json
+          key: ${{ runner.os }}-${{ runner.arch }}-libsodium-${{ steps.xcode.outputs.cache-key }}-${{ hashFiles('scripts/plugins/prepare-libsodium.py') }}
+
+      - name: Prepare Authenticator libsodium from source
+        run: /usr/bin/python3 scripts/plugins/prepare-libsodium.py --destination build/Dependencies/Libsodium/1.0.23
+
       - name: Restore native Voice Assistant SDK
         id: cua-sdk-cache
         uses: actions/cache/restore@v5

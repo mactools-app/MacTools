@@ -1,7 +1,18 @@
 settings:
   base:
-    SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Plugins/Authenticator/Vendor/Libsodium/include"
-    OTHER_LDFLAGS: "$(SRCROOT)/Plugins/Authenticator/Vendor/Libsodium/libsodium.a -lxml2"
+    SWIFT_INCLUDE_PATHS: '"$(SRCROOT)/Plugins/Authenticator/Vendor/Libsodium/include"'
+    LIBRARY_SEARCH_PATHS: '"$(SRCROOT)/build/Dependencies/Libsodium/1.0.23"'
+    OTHER_LDFLAGS: -lsodium -lxml2
+core:
+  preBuildScripts:
+    - name: Prepare Authenticator libsodium
+      basedOnDependencyAnalysis: false
+      outputFiles:
+        - "$(SRCROOT)/build/Dependencies/Libsodium/1.0.23/libsodium.a"
+      script: |
+        set -eu
+        /usr/bin/python3 "$SRCROOT/scripts/plugins/prepare-libsodium.py" \
+          --destination "$SRCROOT/build/Dependencies/Libsodium/1.0.23"
 bundle:
   postBuildScripts:
     - name: Stage private Authenticator icons for Debug

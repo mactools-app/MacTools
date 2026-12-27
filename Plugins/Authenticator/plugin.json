@@ -169,6 +169,7 @@
   "preferencesBackup": {
     "status": "localOnly",
     "exclusions": [
+      "credentials",
       "private-content"
     ]
   }

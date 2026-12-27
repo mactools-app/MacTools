@@ -179,7 +179,7 @@ plugin_schemes = {}
 plugin_bundle_targets = []
 plugin_core_targets = []
 plugin_scheme_records = []
-test_include_paths = []
+test_search_paths = { "SWIFT_INCLUDE_PATHS" => [], "LIBRARY_SEARCH_PATHS" => [] }
 test_ldflags = []
 
 plugin_roots.each do |plugin_root|
@@ -235,7 +235,7 @@ plugin_roots.each do |plugin_root|
 
   [core_settings, bundle_settings, fragment.dig("tests", "settings") || {}].each do |settings|
     base = settings["base"] || {}
-    collect_words(test_include_paths, base["SWIFT_INCLUDE_PATHS"])
+    test_search_paths.each { |key, paths| collect_words(paths, base[key]) }
     collect_ldflags(test_ldflags, base["OTHER_LDFLAGS"])
   end
 
@@ -267,7 +267,7 @@ plugin_roots.each do |plugin_root|
 
     normalized_settings = normalized_spec["settings"] || {}
     base_settings = normalized_settings["base"] || {}
-    collect_words(test_include_paths, base_settings["SWIFT_INCLUDE_PATHS"])
+    test_search_paths.each { |key, paths| collect_words(paths, base_settings[key]) }
     collect_ldflags(test_ldflags, base_settings["OTHER_LDFLAGS"])
 
     target_hash = normalized_spec.reject { |key, _| key == "bundleResourcePath" }
@@ -311,6 +311,9 @@ plugin_roots.each do |plugin_root|
     "dependencies" => [{ "target" => "MacToolsPluginKit" }] + Array(fragment.dig("core", "dependencies")),
     "settings" => core_settings
   }
+
+  core_scripts = Array(fragment.dig("core", "preBuildScripts"))
+  targets[core_target]["preBuildScripts"] = core_scripts unless core_scripts.empty?
 
   bundle_post_build_scripts = Array(fragment.dig("bundle", "postBuildScripts")) + generated_post_build_scripts
 
@@ -391,7 +394,10 @@ test_settings = {
     }
   }
 }
-test_settings["base"]["SWIFT_INCLUDE_PATHS"] = test_include_paths.join(" ") unless test_include_paths.empty?
+test_search_paths.each do |key, paths|
+  # Quote each path separately before Xcode expands variables such as $(SRCROOT).
+  test_settings["base"][key] = paths.map(&:dump).join(" ") unless paths.empty?
+end
 test_settings["base"]["OTHER_LDFLAGS"] = test_ldflags.join(" ") unless test_ldflags.empty?
 
 targets["MacToolsTests"] = {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -63,6 +64,25 @@ class GeneratorPrintSchemesTests(unittest.TestCase):
             text=True,
             check=False,
         )
+
+    def test_native_dependency_paths_survive_project_generation_and_test_linkage(self):
+        output = self.plugins_dir.parent / "Generated.yml"
+        subprocess.run(["ruby", str(GENERATOR), "--source-dir", str(REPO_ROOT / "Plugins"),
+                        "--output", str(output)], check=True)
+        targets = json.loads(subprocess.check_output([
+            "ruby", "-ryaml", "-rjson", "-e", 'puts JSON.generate(YAML.load_file(ARGV[0])["targets"])', str(output)
+        ]))
+        root = "/tmp/checkout with spaces"
+        for name in ("AuthenticatorPlugin", "MacToolsTests"):
+            settings = targets[name]["settings"]["base"]
+            with self.subTest(target=name):
+                def words(key):
+                    return shlex.split(settings[key].replace("$(SRCROOT)", root))
+
+                self.assertIn(root + "/Plugins/Authenticator/Vendor/Libsodium/include", words("SWIFT_INCLUDE_PATHS"))
+                self.assertTrue(any(path.startswith(root + "/build/Dependencies/Libsodium/")
+                                    for path in words("LIBRARY_SEARCH_PATHS")))
+                self.assertIn("-lsodium", words("OTHER_LDFLAGS"))
 
     def test_resolves_scheme_by_directory_name(self) -> None:
         result = self.print_schemes("FanControl")

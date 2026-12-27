@@ -397,7 +397,7 @@ final class AuthModel: ObservableObject {
         let library = library
         return beginFileTransfer(
             prepare: { [fileIO] in try await fileIO.encodeBackup(library, password) },
-            commit: { _, bytes in try bytes.write(to: url, options: .atomic) },
+            commit: { _, bytes in try AuthVault.writePrivateFile(bytes, to: url) },
             completion: completion
         )
     }

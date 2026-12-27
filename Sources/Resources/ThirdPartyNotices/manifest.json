@@ -327,6 +327,7 @@
       ],
       "paths": [
         "Plugins/Authenticator/Vendor/Libsodium",
+        "scripts/plugins/prepare-libsodium.py",
         "Plugins/Authenticator/Sources/AuthEnteEncrypted.swift",
         "Plugins/Authenticator/project.yml"
       ],

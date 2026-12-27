@@ -20,6 +20,10 @@ private enum Checks {
         throw Failed.check(line)
     }
 
+    private static func permissions(_ url: URL) throws -> Int? {
+        try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+    }
+
     static func vectors() throws {
         var a = OTPAccount(issuer: "RFC", account: "sample", secret: Data("12345678901234567890".utf8), kind: .hotp)
         for (i, expected) in ["755224","287082","359152","969429","338314","254676","287922","162583","399871","520489"].enumerated() {
@@ -56,7 +60,8 @@ private enum Checks {
         try expect(warning.countdown?.remainingFraction == 1.0 / 3)
         try expect(first.countdown?.seconds == 1 && first.countdown?.isExpiring == true)
         try expect(second.countdown?.seconds == 15 && second.countdown?.isExpiring == false && second.countdown?.remainingFraction == 1)
-        try expect(warning.accessibilityValue.contains("即将过期") && !beforeWarning.accessibilityValue.contains("即将过期"))
+        let expiring = authLocalization.string("a11y.expiring", defaultValue: "即将过期")
+        try expect(warning.accessibilityValue.contains(expiring) && !beforeWarning.accessibilityValue.contains(expiring))
         let ticks = Array(AuthCodeRow.Countdown.schedule(from: warningBoundary.addingTimeInterval(-0.8))
             .entries(from: warningBoundary.addingTimeInterval(-0.4), mode: .normal).prefix(3))
         try expect(ticks == [-1.0, 0, 1].map { warningBoundary.addingTimeInterval($0) })
@@ -630,8 +635,9 @@ private enum Checks {
         try expect(AuthCodeRow.subtitleDetail(group: work, tags: account.tags) == "Work · #workshop · #Travel · #Work Abroad")
         try expect(AuthCodeRow.subtitleDetail(group: distinct, tags: account.tags) == "Work Abroad · #Work · #ＷＯＲＫ · #workshop · #Travel")
         try expect(AuthCodeRow.subtitleDetail(group: nil, tags: ["Work"]) == "#Work")
-        try expect(AuthCodeRow.subtitleDetail(group: .frequent, tags: ["常用", "其他"]) == "常用 · #其他")
-        try expect(AuthCodeRow.subtitleDetail(group: .infrequent, tags: []) == "不常用")
+        let favorites = AuthGroup.frequent.displayName
+        try expect(AuthCodeRow.subtitleDetail(group: .frequent, tags: [favorites, "Travel"]) == "\(favorites) · #Travel")
+        try expect(AuthCodeRow.subtitleDetail(group: .infrequent, tags: []) == AuthGroup.infrequent.displayName)
         try expect(AuthCodeRow.subtitleDetail(group: sign, tags: ["#Important"]) == "#Important")
         try expect(library.accounts.first?.tags == sample.tags)
     }
@@ -1197,7 +1203,10 @@ private enum Checks {
         let originalLibrary = try AuthLibrary.migrated([original])
         let revision = try vault.save(originalLibrary, replacing: nil)
         let importURL = directory.appendingPathComponent("synthetic.2fas")
-        let destination = directory.appendingPathComponent("test-output.mtauth")
+        let exports = directory.appendingPathComponent("Exports")
+        try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exports.path)
+        let destination = exports.appendingPathComponent("test-output.mtauth")
         let group = AuthGroup.infrequent.id
 
         for kind in 0..<6 {
@@ -1262,12 +1271,15 @@ private enum Checks {
         }
         await importJob.value
         try expect(counts?.read == 1 && counts?.added == 1 && model.accounts.count == 2 && model.fileTransferID == nil)
+        try Data("previous backup".utf8).write(to: destination)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: destination.path)
         var didExport = false
         guard let exportJob = model.exportBackup(to: destination, password: "synthetic-only-pass", completion: {
             if case .success = $0 { didExport = true }
         }) else { throw Failed.check(#line) }
         await exportJob.value
         try expect(didExport)
+        try expect(try permissions(destination) == 0o600 && permissions(exports) == 0o755)
         let restored = try backupLibrary(AuthTransfer.decode(AuthTransfer.read(destination), as: .macTools, password: "synthetic-only-pass"))
         try expect(restored.accounts.map(\.id) == model.accounts.map(\.id))
     }
@@ -1430,17 +1442,29 @@ private enum Checks {
             try reject { try library.createGroup(named: name) }
             try reject { try library.renameGroup(group.id, to: name) }
         }
-        // Check every translated label actually packaged with the plugin.
-        let locales = Set(authLocalization.bundle.localizations)
+        // XCTest links the core into MacToolsTests, but translations live in the plugin bundle.
+        #if AUTH_CHECK_RUNNER
+        let bundle = authLocalization.bundle
+        #else
+        let products = Bundle.main.bundleURL.deletingLastPathComponent()
+        let bundle = try XCTUnwrap(Bundle(url: products.appendingPathComponent("Authenticator.bundle")))
+        #endif
+        let reserved = AuthGroup.reservedNameKeys(in: bundle)
         let languages = ["ar", "de", "en", "es", "fr", "ja", "ko", "pt", "ru", "tr", "zh-Hans", "zh-Hant"]
-        for language in languages where locales.contains(language) {
-            guard let url = authLocalization.bundle.url(forResource: language, withExtension: "lproj"),
-                  let resources = Bundle(url: url) else { throw Failed.check(#line) }
+        for language in languages {
+            let url = bundle.url(forResource: language, withExtension: "lproj")
+            #if AUTH_CHECK_RUNNER
+            // A standalone executable may run without any packaged resources.
+            if url == nil { continue }
+            #endif
+            guard let url, let resources = Bundle(url: url) else { throw Failed.check(#line) }
             for key in ["group.all", "group.favorites", "group.other", "workspace.all"] {
                 let label = resources.localizedString(forKey: key, value: "", table: nil)
-                try expect(!label.isEmpty)
-                try reject { try library.createGroup(named: " " + label + " ") }
-                try reject { try library.renameGroup(group.id, to: label.uppercased()) }
+                try expect(!label.isEmpty && reserved.contains(AuthGroup.nameKey(label)))
+                if bundle == authLocalization.bundle {
+                    try reject { try library.createGroup(named: " " + label + " ") }
+                    try reject { try library.renameGroup(group.id, to: label.uppercased()) }
+                }
             }
         }
         let entry = try OTPAccount.uri("otpauth://totp/Fixture:legacy?secret=JBSWY3DPEHPK3PXP")
@@ -1454,10 +1478,9 @@ private enum Checks {
         let previousLanguage = PluginRuntimeLocalization.preferredLanguages.first
         PluginRuntimeLocalization.source.setPreference("en")
         defer { PluginRuntimeLocalization.source.setPreference(previousLanguage) }
-        if locales.contains("en") {
-            try expect(legacy.group(group.id)?.displayName != AuthGroup.frequent.displayName)
-            try expect(legacy.group(group.id)?.displayName.contains("Favorites") == true)
-        }
+        // The test host may only have fallback strings. Exercise a collision in its active language.
+        let conflict = AuthGroup(id: group.id, name: AuthGroup.frequent.displayName)
+        try expect(conflict.displayName != conflict.name && conflict.displayName.contains(conflict.name))
         let backup = try AuthTransfer.backup(legacy, password: "synthetic-only-pass")
         let portable = try backupLibrary(AuthTransfer.decode(backup, as: .macTools, password: "synthetic-only-pass"))
         try expect(portable == legacy)
@@ -1483,7 +1506,9 @@ private enum Checks {
 
     static func persistence() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
         let a = try OTPAccount.uri("otpauth://totp/Test:synthetic-account?secret=JBSWY3DPEHPK3PXP")
         let k = SymmetricKey(size: .bits256)
         let vault = AuthVault(directory: dir) { _ in k }
@@ -1492,9 +1517,14 @@ private enum Checks {
         let library = try AuthLibrary.migrated([a])
         let revision = try vault.save(library, replacing: nil)
         let file = dir.appendingPathComponent("accounts.v1")
+        try expect(try permissions(dir) == 0o700 && permissions(file) == 0o600)
         let sealed = try Data(contentsOf: file)
         try expect(sealed.range(of: Data("synthetic-account".utf8)) == nil)
+        // Opening a legacy vault should repair its permissions without re-encrypting it.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
         try expect(try vault.load().library == library)
+        try expect(try permissions(dir) == 0o700 && permissions(file) == 0o600)
         try reject { _ = try vault.save(AuthLibrary(), replacing: nil) }
         let missingKey = AuthVault(directory: dir) { _ in throw AuthFailure.storage }
         try reject { _ = try missingKey.load() }
