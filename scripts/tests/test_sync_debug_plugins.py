@@ -348,5 +348,44 @@ class SymlinkEscapeTests(unittest.TestCase):
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "precious")
             self.assert_rejected_with_untouched_tree(root, result, before)
 
+    def test_unchanged_resync_skips_and_tampered_install_reinstalls(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = pathlib.Path(temporary_directory)
+            self.setup_valid_sync(root)
+
+            first = self.run_valid_sync(root)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn("Synced 1 changed", first.stdout)
+            self.assertIn("Installed 1 debug plugin package(s).", first.stdout)
+
+            second = self.run_valid_sync(root)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertIn("Synced 0 changed debug plugin package(s); skipped 1 unchanged.", second.stdout)
+            self.assertIn("Installed 0 debug plugin package(s).", second.stdout)
+
+            installed_payload = (
+                root
+                / "Install/Installed/example-debug-plugin.mactoolsplugin/Example.bundle/payload"
+            )
+            installed_payload.write_text("TAMPERED1234", encoding="utf-8")
+
+            third = self.run_valid_sync(root)
+            self.assertEqual(third.returncode, 0, third.stderr)
+            self.assertIn("Synced 0 changed debug plugin package(s); skipped 1 unchanged.", third.stdout)
+            self.assertIn("Installed 1 debug plugin package(s).", third.stdout)
+            self.assertEqual(installed_payload.read_text(encoding="utf-8"), "debug bundle")
+
+            installed_payload.chmod(0o755)
+            fourth = self.run_valid_sync(root)
+            self.assertEqual(fourth.returncode, 0, fourth.stderr)
+            self.assertIn("Installed 1 debug plugin package(s).", fourth.stdout)
+
+            state_file = root / "Output/.sync-state/example-debug-plugin.sha256"
+            state_file.write_bytes(b"\xff\xfe\x00corrupt")
+            fifth = self.run_valid_sync(root)
+            self.assertEqual(fifth.returncode, 0, fifth.stderr)
+            self.assertIn("Synced 1 changed debug plugin package(s); skipped 0 unchanged.", fifth.stdout)
+            self.assertIn("Installed 1 debug plugin package(s).", fifth.stdout)
+
 if __name__ == "__main__":
     unittest.main()

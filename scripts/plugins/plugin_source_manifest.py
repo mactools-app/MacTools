@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import struct
 from dataclasses import dataclass
@@ -522,6 +523,31 @@ def validate_runtime_envelope(
     return plugin_id
 
 
+_LOCALIZABLE_CATALOG_CACHE: dict[tuple[int, int], tuple[tuple[int, int, int], dict]] = {}
+
+
+def _load_localizable_catalog(
+    catalog_path: Path,
+    plugin_id: str,
+    field: str,
+) -> dict:
+    try:
+        with catalog_path.open("rb") as handle:
+            stat = os.fstat(handle.fileno())
+            cache_key = (stat.st_dev, stat.st_ino)
+            signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+            cached = _LOCALIZABLE_CATALOG_CACHE.get(cache_key)
+            if cached is not None and cached[0] == signature:
+                return cached[1]
+            catalog = json.loads(handle.read().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        _fail(plugin_id, field, f"cannot read {catalog_path}: {error}")
+    if not isinstance(catalog, dict):
+        _fail(plugin_id, field, f"cannot read {catalog_path}: expected JSON object")
+    _LOCALIZABLE_CATALOG_CACHE[cache_key] = (signature, catalog)
+    return catalog
+
+
 def _localizable_string(
     reference: str,
     manifest_path: Path | None,
@@ -531,12 +557,10 @@ def _localizable_string(
     if manifest_path is None:
         _fail(plugin_id, field, f"{reference} requires a source manifest path")
     catalog_path = manifest_path.parent / "Resources" / "Localizable.xcstrings"
-    try:
-        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        _fail(plugin_id, field, f"cannot read {catalog_path}: {error}")
+    catalog = _load_localizable_catalog(catalog_path, plugin_id, field)
     key = reference.removeprefix(LOCALIZABLE_STRING_REFERENCE_PREFIX)
-    entry = catalog.get("strings", {}).get(key)
+    strings = catalog.get("strings")
+    entry = strings.get(key) if isinstance(strings, dict) else None
     if not isinstance(entry, dict):
         _fail(plugin_id, field, f"references missing Localizable.xcstrings key {key}")
     localizations = entry.get("localizations")
@@ -850,8 +874,7 @@ def validate_https_url(value: object, owner: str, field: str) -> None:
     _https_url(value, owner, field)
 
 
-def _image_dimensions(path: Path, media_type: str) -> tuple[int | None, int | None]:
-    data = path.read_bytes()
+def _image_dimensions(data: bytes, media_type: str) -> tuple[int | None, int | None]:
     if media_type == "image/png" and len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n":
         return struct.unpack(">II", data[16:24])
     if media_type == "image/jpeg":
@@ -904,8 +927,8 @@ def _image_dimensions(path: Path, media_type: str) -> tuple[int | None, int | No
     return None, None
 
 
-def _image_media_type(path: Path) -> str | None:
-    header = path.read_bytes()[:16]
+def _image_media_type(data: bytes) -> str | None:
+    header = data[:16]
     if header.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
     if header.startswith(b"\xff\xd8\xff"):
@@ -941,15 +964,19 @@ def _validate_asset(asset: dict, plugin_root: Path, plugin_id: str, field: str) 
     size = source.stat().st_size
     if size <= 0 or size > MAX_ASSET_BYTES:
         _fail(plugin_id, f"{field}.path", f"asset size must be 1...{MAX_ASSET_BYTES} bytes")
-    media_type = _image_media_type(source)
+    data = source.read_bytes()
+    size = len(data)
+    if size <= 0 or size > MAX_ASSET_BYTES:
+        _fail(plugin_id, f"{field}.path", f"asset size must be 1...{MAX_ASSET_BYTES} bytes")
+    media_type = _image_media_type(data)
     if media_type is None:
         _fail(plugin_id, f"{field}.path", "must be PNG, JPEG, or WebP")
-    width, height = _image_dimensions(source, media_type)
+    width, height = _image_dimensions(data, media_type)
     if width is None or height is None:
         _fail(plugin_id, f"{field}.path", "image dimensions could not be parsed")
     if width <= 0 or height <= 0 or width > MAX_ASSET_DIMENSION or height > MAX_ASSET_DIMENSION:
         _fail(plugin_id, f"{field}.path", f"dimensions must not exceed {MAX_ASSET_DIMENSION}px")
-    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    digest = hashlib.sha256(data).hexdigest()
     projected = dict(asset)
     projected.update({"mediaType": media_type, "sha256": digest, "size": size})
     projected.update({"width": width, "height": height})
@@ -1143,8 +1170,10 @@ def _validate_manifest(
     allow_sparse_legacy: bool = False,
     projected_assets: bool = False,
     validate_plugin_references: bool = True,
+    copy_input: bool = True,
 ) -> tuple[dict, list[AssetProjection]]:
-    manifest = json.loads(json.dumps(manifest))
+    if copy_input:
+        manifest = json.loads(json.dumps(manifest))
     plugin_id = validate_runtime_envelope(
         manifest,
         manifest_path,
@@ -1154,6 +1183,7 @@ def _validate_manifest(
         if section in manifest and not isinstance(manifest[section], dict):
             _fail(plugin_id, section, "must be an object")
     assets: list[AssetProjection] = []
+    validated_projected_assets: list[dict] = []
     presentation = manifest.get("presentation")
     if presentation is not None:
         _require_keys(presentation, {
@@ -1176,6 +1206,7 @@ def _validate_manifest(
             asset_field = f"presentation.screenshots[{index}]"
             if projected_assets:
                 projected_asset = _validate_projected_asset(asset, plugin_id, asset_field)
+                validated_projected_assets.append(projected_asset)
             else:
                 source_asset = _validate_asset(asset, manifest_path.parent, plugin_id, asset_field)
                 assets.append(source_asset)
@@ -1378,17 +1409,10 @@ def _validate_manifest(
             if missing:
                 _fail(plugin_id, "discovery", "references unknown plugins: " + ", ".join(missing))
 
-    projected = json.loads(json.dumps(manifest))
+    projected = manifest
     if presentation is not None:
         if projected_assets:
-            projected["presentation"]["screenshots"] = [
-                _validate_projected_asset(
-                    asset,
-                    plugin_id,
-                    f"presentation.screenshots[{index}]",
-                )
-                for index, asset in enumerate(presentation["screenshots"])
-            ]
+            projected["presentation"]["screenshots"] = validated_projected_assets
         else:
             projected["presentation"]["screenshots"] = [asset.catalog for asset in assets]
     projected.pop("build", None)
@@ -1408,6 +1432,7 @@ def validate_and_project_manifest(
         manifest_path,
         known_plugin_ids,
         allow_sparse_legacy=allow_sparse_legacy,
+        copy_input=False,
     )
 
 

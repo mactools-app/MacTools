@@ -15,7 +15,6 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from plugin_source_manifest import (  # noqa: E402
     ManifestValidationError,
     SUPPORTED_LOCALE_ORDER,
-    load_known_plugin_ids,
     validate_and_project_manifest,
 )
 
@@ -36,7 +35,30 @@ def mac_tools_url(plugin_id: str, provider_id: str | None = None, action_id: str
 
 
 def project_manifests(plugins_root: Path) -> dict[str, object]:
-    known_ids = load_known_plugin_ids(plugins_root)
+    root_manifest_path = plugins_root / "plugin.json"
+    manifest_paths = sorted(plugins_root.glob("*/plugin.json"))
+    if root_manifest_path.is_file():
+        known_ids = {
+            json.loads(root_manifest_path.read_text(encoding="utf-8"))["id"]
+        }
+        manifest_sources = (
+            (path, json.loads(path.read_text(encoding="utf-8")))
+            for path in manifest_paths
+        )
+    else:
+        known_ids = set()
+        loaded_manifests: list[tuple[Path, dict]] = []
+        for manifest_path in manifest_paths:
+            source = json.loads(manifest_path.read_text(encoding="utf-8"))
+            plugin_id = source["id"]
+            if plugin_id in known_ids:
+                raise ManifestValidationError(
+                    f"{plugin_id}: id: duplicates another plugin manifest under {plugins_root}"
+                )
+            known_ids.add(plugin_id)
+            loaded_manifests.append((manifest_path, source))
+        manifest_sources = loaded_manifests
+
     plugins: list[dict] = []
     actions: list[dict] = []
     search: list[dict] = []
@@ -44,8 +66,7 @@ def project_manifests(plugins_root: Path) -> dict[str, object]:
     routes: list[dict] = []
     action_paths: set[str] = set()
 
-    for manifest_path in sorted(plugins_root.glob("*/plugin.json")):
-        source = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for manifest_path, source in manifest_sources:
         manifest, source_assets = validate_and_project_manifest(source, manifest_path, known_ids)
         plugin_id = manifest["id"]
         product = {key: manifest.get(key) for key in (

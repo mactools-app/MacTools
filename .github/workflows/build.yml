@@ -99,7 +99,7 @@ jobs:
         run: make generate
 
       - name: Run script tests
-        run: /usr/bin/python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+        run: /usr/bin/python3 scripts/testing/run-script-tests.py --start-dir scripts/tests --pattern 'test_*.py'
 
       - name: Validate pending changelog fragments
         run: make validate-changelog

@@ -140,6 +140,26 @@ class LocalizationAuditTests(unittest.TestCase):
                 ("format_mismatch", "en")
             ])
 
+    def test_comment_stripping_preserves_line_numbers_and_token_boundaries(self):
+        source = (
+            'let url = "https://example.com//not-a-comment"\n'
+            '/* line 2\n'
+            '   line 3 */\n'
+            'AppL10n.plugins("line4", defaultValue: "v")\n'
+            'let adjacent = foo/*inline*/bar\n'
+            '// AppL10n.plugins("ignored", defaultValue: "v")\n'
+            'AppL10n.plugins("line7", defaultValue: "v")\n'
+        )
+        stripped = audit_module.source_without_comments(source)
+        self.assertIn("foo bar", stripped)
+        self.assertIn('"https://example.com//not-a-comment"', stripped)
+        refs = list(audit_module.references("Sources/App/Sample.swift", source))
+        self.assertEqual([(ref["key"], ref["line"]) for ref in refs], [("line4", 4), ("line7", 7)])
+
+    def test_unescaped_control_characters_still_fail_literal_decoding(self):
+        with self.assertRaises(json.JSONDecodeError):
+            list(audit_module.references("Sources/App/Sample.swift", 'AppL10n.plugins("raw\ttab")'))
+
 
 if __name__ == "__main__":
     unittest.main()

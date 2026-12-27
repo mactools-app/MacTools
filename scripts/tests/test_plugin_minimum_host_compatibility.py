@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 import re
 import unittest
@@ -231,8 +232,38 @@ NEW_API_MINIMUM_HOSTS = {
 }
 
 
+_WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+_SIMPLE_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_COMPILED_SYMBOL_PATTERNS: dict[str, re.Pattern[str]] = {}
+
+
+def _symbol_pattern(symbol: str) -> re.Pattern[str]:
+    pattern = _COMPILED_SYMBOL_PATTERNS.get(symbol)
+    if pattern is None:
+        pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])")
+        _COMPILED_SYMBOL_PATTERNS[symbol] = pattern
+    return pattern
+
+
 def source_uses_symbol(source: str, symbol: str) -> bool:
-    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])", source) is not None
+    return _symbol_pattern(symbol).search(source) is not None
+
+
+def _source_uses_symbol_with_tokens(
+    source: str,
+    word_tokens: frozenset[str],
+    symbol: str,
+    is_simple_word: bool | None = None,
+    bare_word: str | None = None,
+) -> bool:
+    if is_simple_word is None:
+        is_simple_word = bool(_SIMPLE_IDENTIFIER_RE.fullmatch(symbol))
+    if is_simple_word:
+        return symbol in word_tokens
+    bare = symbol.lstrip(".") if bare_word is None else bare_word
+    if bare and bare not in word_tokens:
+        return False
+    return source_uses_symbol(source, symbol)
 
 
 def public_top_level_type_names(source: str) -> set[str]:
@@ -267,18 +298,77 @@ def public_extension_function_names(source: str, extended_type: str) -> set[str]
     return names
 
 
-def minimum_host_violations(plugin_id: str, declared: str, source: str) -> list[str]:
+def version_tuple(value: str) -> tuple[int, ...]:
+    return tuple(int(component) for component in value.split("."))
+
+
+_PARSED_MINIMUM_HOSTS: tuple[tuple[str, str, tuple[int, ...], bool, str], ...] = tuple(
+    (
+        symbol,
+        required,
+        version_tuple(required),
+        bool(_SIMPLE_IDENTIFIER_RE.fullmatch(symbol)),
+        symbol.lstrip("."),
+    )
+    for symbol, required in NEW_API_MINIMUM_HOSTS.items()
+)
+
+
+def _minimum_host_violations_with_tokens(
+    plugin_id: str,
+    declared: str,
+    source: str,
+    word_tokens: frozenset[str] | None = None,
+) -> list[str]:
+    declared_version = version_tuple(declared)
+    applicable = [
+        entry for entry in _PARSED_MINIMUM_HOSTS if declared_version < entry[2]
+    ]
+    if not applicable:
+        return []
+    tokens = (
+        frozenset(_WORD_TOKEN_RE.findall(source))
+        if word_tokens is None
+        else word_tokens
+    )
     return [
         f"{plugin_id} uses {symbol} but declares "
         f"minHostVersion {declared} (< {required})"
-        for symbol, required in NEW_API_MINIMUM_HOSTS.items()
-        if source_uses_symbol(source, symbol)
-        and version_tuple(declared) < version_tuple(required)
+        for symbol, required, _, is_simple_word, bare_word in applicable
+        if _source_uses_symbol_with_tokens(
+            source,
+            tokens,
+            symbol,
+            is_simple_word=is_simple_word,
+            bare_word=bare_word,
+        )
     ]
 
 
-def version_tuple(value: str) -> tuple[int, ...]:
-    return tuple(int(component) for component in value.split("."))
+def minimum_host_violations(plugin_id: str, declared: str, source: str) -> list[str]:
+    return _minimum_host_violations_with_tokens(plugin_id, declared, source)
+
+
+@lru_cache(maxsize=1)
+def _load_repository_plugin_sources() -> tuple[
+    tuple[tuple[dict, str, frozenset[str]], ...],
+    str,
+    frozenset[str],
+]:
+    entries: list[tuple[dict, str, frozenset[str]]] = []
+    all_sources: list[str] = []
+    all_tokens: set[str] = set()
+    for manifest_path in sorted(PLUGINS_ROOT.glob("*/plugin.json")):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        source = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted((manifest_path.parent / "Sources").rglob("*.swift"))
+        )
+        tokens = frozenset(_WORD_TOKEN_RE.findall(source))
+        entries.append((manifest, source, tokens))
+        all_sources.append(source)
+        all_tokens.update(tokens)
+    return tuple(entries), "\n".join(all_sources), frozenset(all_tokens)
 
 
 def declared_app_version() -> str:
@@ -335,13 +425,14 @@ class PluginMinimumHostCompatibilityTests(unittest.TestCase):
         compatibility = (REPO_ROOT / "Sources/MacToolsPluginKit/PluginKitCompatibility.swift").read_text()
         self.assertIn("currentVersion = 7", compatibility)
         incompatible = []
-        for manifest_path in sorted(PLUGINS_ROOT.glob("*/plugin.json")):
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        plugin_entries, _, _ = _load_repository_plugin_sources()
+        app_version = version_tuple(declared_app_version())
+        min_supported = version_tuple("1.3.1")
+        for manifest, _, _ in plugin_entries:
             if (
                 manifest["pluginKitVersion"] != 7
-                or version_tuple(manifest["minHostVersion"]) < version_tuple("1.3.1")
-                or version_tuple(manifest["minHostVersion"])
-                > version_tuple(declared_app_version())
+                or version_tuple(manifest["minHostVersion"]) < min_supported
+                or version_tuple(manifest["minHostVersion"]) > app_version
             ):
                 incompatible.append(manifest["id"])
         self.assertEqual(incompatible, [])
@@ -357,14 +448,12 @@ class PluginMinimumHostCompatibilityTests(unittest.TestCase):
 
     def test_new_plugin_kit_api_consumers_require_compatible_host(self) -> None:
         violations: list[str] = []
-        for manifest_path in sorted(PLUGINS_ROOT.glob("*/plugin.json")):
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            source = "\n".join(
-                path.read_text(encoding="utf-8")
-                for path in sorted((manifest_path.parent / "Sources").rglob("*.swift"))
-            )
+        plugin_entries, _, _ = _load_repository_plugin_sources()
+        for manifest, source, word_tokens in plugin_entries:
             declared = manifest.get("minHostVersion", "0")
-            violations += minimum_host_violations(manifest["id"], declared, source)
+            violations += _minimum_host_violations_with_tokens(
+                manifest["id"], declared, source, word_tokens
+            )
 
         self.assertEqual(violations, [], "\n".join(violations))
 
@@ -422,14 +511,11 @@ class PluginMinimumHostCompatibilityTests(unittest.TestCase):
             ACTION_MODELS.read_text(encoding="utf-8")
             + "\n" + ACTION_MODELS.with_name("ActionInputModels.swift").read_text(encoding="utf-8")
         )
-        plugin_source = "\n".join(
-            path.read_text(encoding="utf-8")
-            for path in sorted(PLUGINS_ROOT.glob("*/Sources/**/*.swift"))
-        )
+        _, plugin_source, plugin_tokens = _load_repository_plugin_sources()
         used_symbols = {
             symbol
             for symbol in action_model_symbols
-            if source_uses_symbol(plugin_source, symbol)
+            if _source_uses_symbol_with_tokens(plugin_source, plugin_tokens, symbol)
         }
         self.assertEqual(
             used_symbols - NEW_API_MINIMUM_HOSTS.keys(),
@@ -525,14 +611,11 @@ class PluginMinimumHostCompatibilityTests(unittest.TestCase):
             + "\n" + COMPONENT_THEME_MODELS.with_name("PluginTypography.swift").read_text(encoding="utf-8")
             + "\n" + COMPONENT_THEME_MODELS.with_name("PluginMetricValue.swift").read_text(encoding="utf-8")
         )
-        plugin_source = "\n".join(
-            path.read_text(encoding="utf-8")
-            for path in sorted(PLUGINS_ROOT.glob("*/Sources/**/*.swift"))
-        )
+        _, plugin_source, plugin_tokens = _load_repository_plugin_sources()
         used_symbols = {
             symbol
             for symbol in component_theme_symbols
-            if source_uses_symbol(plugin_source, symbol)
+            if _source_uses_symbol_with_tokens(plugin_source, plugin_tokens, symbol)
         }
         self.assertEqual(
             used_symbols - NEW_API_MINIMUM_HOSTS.keys(),
@@ -544,14 +627,11 @@ class PluginMinimumHostCompatibilityTests(unittest.TestCase):
         source = PLUGIN_PALETTE_COMPONENTS.read_text(encoding="utf-8")
         palette_symbols = public_top_level_type_names(source)
         palette_symbols |= public_extension_function_names(source, "View")
-        plugin_source = "\n".join(
-            path.read_text(encoding="utf-8")
-            for path in sorted(PLUGINS_ROOT.glob("*/Sources/**/*.swift"))
-        )
+        _, plugin_source, plugin_tokens = _load_repository_plugin_sources()
         used_symbols = {
             symbol
             for symbol in palette_symbols
-            if source_uses_symbol(plugin_source, symbol)
+            if _source_uses_symbol_with_tokens(plugin_source, plugin_tokens, symbol)
         }
         self.assertEqual(
             used_symbols - NEW_API_MINIMUM_HOSTS.keys(),
@@ -577,6 +657,21 @@ class PluginMinimumHostCompatibilityTests(unittest.TestCase):
     def test_symbol_matching_rejects_legacy_consumer_without_substring_false_positive(self) -> None:
         self.assertTrue(source_uses_symbol("let risk: ActionRisk = .safe", "ActionRisk"))
         self.assertFalse(source_uses_symbol("struct MyActionRiskWrapper {}", "ActionRisk"))
+        self.assertEqual(
+            minimum_host_violations("synthetic-legacy-plugin", "1.1.6", "let x = 123ActionRisk"),
+            [],
+        )
+        self.assertEqual(
+            minimum_host_violations("synthetic-legacy-plugin", "2.1.0", "let x = foo.microphone"),
+            [],
+        )
+        self.assertEqual(
+            minimum_host_violations("synthetic-legacy-plugin", "2.1.0", "case .microphone:"),
+            [
+                "synthetic-legacy-plugin uses .microphone but declares "
+                "minHostVersion 2.1.0 (< 2.2.0)"
+            ],
+        )
         self.assertEqual(
             minimum_host_violations(
                 "synthetic-legacy-plugin",

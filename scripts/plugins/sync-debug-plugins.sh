@@ -180,7 +180,15 @@ discover_plugin_records() {
         plugin_filters_serialized+=$'\n'"$plugin_filter"
     done
 
-    "$PYTHON3" - "$SOURCE_DIR" "$PRODUCTS_DIR" "$plugin_filters_serialized" "$DEVELOPMENT_HOST_VERSION" <<'PY'
+    "$PYTHON3" - \
+        "$SOURCE_DIR" \
+        "$PRODUCTS_DIR" \
+        "$plugin_filters_serialized" \
+        "$DEVELOPMENT_HOST_VERSION" \
+        "$OUTPUT_DIR" \
+        "$INSTALL_DIR" \
+        "$SKIP_INSTALL" \
+        "$$" <<'PY'
 import hashlib
 import json
 import os
@@ -192,6 +200,10 @@ source_dir = pathlib.Path(sys.argv[1])
 products_dir = pathlib.Path(sys.argv[2])
 serialized_filters = sys.argv[3] if len(sys.argv) > 3 else ""
 development_host_version = sys.argv[4]
+raw_output_dir = sys.argv[5]
+raw_install_dir = sys.argv[6]
+skip_install = sys.argv[7] == "1"
+shell_pid = sys.argv[8]
 filters = {item for item in serialized_filters.splitlines() if item}
 
 def emit_error(message: str) -> None:
@@ -206,6 +218,92 @@ def validate_field(value: str) -> str:
 PLUGIN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{1,126}[A-Za-z0-9]\Z")
 RESERVED_PLUGIN_ID = "marketplace"
 INVALID_PATH_COMPONENTS = frozenset({"", ".", ".."})
+SAFE_STATE_CHAR_PATTERN = re.compile(r"[^A-Za-z0-9._-]")
+
+def resolve_path_canonical(path: str) -> str:
+    if not path:
+        return ""
+    current = path if path.startswith("/") else os.path.join(os.getcwd(), path)
+    while len(current) > 1 and current.endswith("/"):
+        current = current[:-1]
+    suffix = ""
+    while current and current != "/" and not os.path.isdir(current) and not os.path.islink(current):
+        head, tail = os.path.split(current)
+        suffix = f"/{tail}{suffix}"
+        if head == current:
+            current = "/"
+            break
+        current = head or "/"
+    if not current:
+        current = "/"
+    if os.path.islink(current) and not os.path.isdir(current):
+        return ""
+    if not os.path.isdir(current):
+        return ""
+    resolved = os.path.realpath(current)
+    if suffix:
+        return f"{resolved.rstrip('/')}{suffix}"
+    return resolved
+
+def assert_within_root(path: str, root: str) -> str:
+    resolved_root = resolve_path_canonical(root)
+    resolved_path = resolve_path_canonical(path)
+    if not resolved_root or not resolved_path:
+        emit_error(f"Refusing to operate on unresolvable path outside {root}: {path}")
+    root_clean = resolved_root.rstrip("/") or "/"
+    root_with_slash = "/" if root_clean == "/" else f"{root_clean}/"
+    if resolved_path != root_clean and not resolved_path.startswith(root_with_slash):
+        emit_error(f"Refusing to operate outside {resolved_root}: {path} (resolves to {resolved_path})")
+    return resolved_path
+
+def state_file_for_plugin(state_dir: str, plugin_id: str) -> str:
+    safe_name = SAFE_STATE_CHAR_PATTERN.sub("_", plugin_id)
+    return f"{state_dir}/{safe_name}.sha256"
+
+def trees_match(package_path: pathlib.Path, install_path: pathlib.Path) -> bool:
+    if not install_path.is_dir() or install_path.is_symlink():
+        return False
+
+    def collect(root: pathlib.Path) -> dict[str, tuple[object, ...]]:
+        entries: dict[str, tuple[object, ...]] = {}
+        for current, dirs, files in os.walk(root, followlinks=False):
+            current_path = pathlib.Path(current)
+            rel_dir = current_path.relative_to(root).as_posix()
+            for name in list(dirs):
+                entry = current_path / name
+                rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+                if entry.is_symlink():
+                    entries[rel] = ("symlink", os.readlink(entry))
+                    dirs.remove(name)
+                else:
+                    entries[rel] = ("dir", None)
+            for name in files:
+                entry = current_path / name
+                rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+                if entry.is_symlink():
+                    entries[rel] = ("symlink", os.readlink(entry))
+                else:
+                    st = entry.lstat()
+                    entries[rel] = ("file", st.st_size, st.st_mode & 0o7777)
+        return entries
+
+    pkg_entries = collect(package_path)
+    inst_entries = collect(install_path)
+    if pkg_entries != inst_entries:
+        return False
+
+    for rel, metadata in pkg_entries.items():
+        if metadata[0] != "file":
+            continue
+        with (package_path / rel).open("rb") as left, (install_path / rel).open("rb") as right:
+            while True:
+                left_chunk = left.read(65536)
+                right_chunk = right.read(65536)
+                if left_chunk != right_chunk:
+                    return False
+                if not left_chunk:
+                    break
+    return True
 
 def validate_plugin_identity(
     plugin_id: str,
@@ -295,6 +393,20 @@ def input_fingerprint(manifest: pathlib.Path, bundle: pathlib.Path) -> str:
 
     return digest.hexdigest()
 
+resolved_output_dir = resolve_path_canonical(raw_output_dir)
+if not resolved_output_dir:
+    emit_error(f"Refusing to operate on unresolvable output directory: {raw_output_dir}")
+
+resolved_install_dir = ""
+if not skip_install:
+    resolved_install_dir = resolve_path_canonical(raw_install_dir)
+    if not resolved_install_dir:
+        emit_error(f"Refusing to operate on unresolvable install directory: {raw_install_dir}")
+
+packages_dir = f"{resolved_output_dir}/Packages"
+state_dir = f"{resolved_output_dir}/.sync-state"
+catalog_path = f"{resolved_output_dir}/catalog.dev.json"
+
 records = []
 for plugin_root in discover_candidates():
     manifest = plugin_root / "plugin.json"
@@ -319,13 +431,54 @@ for plugin_root in discover_candidates():
             "Run 'make build' and ensure the plugin target is included in the MacTools scheme."
         )
 
+    package_path_str = f"{packages_dir}/{plugin_id}.mactoolsplugin"
+    assert_within_root(package_path_str, resolved_output_dir)
+    assert_within_root(str(bundle_path), str(products_dir))
+    assert_within_root(f"{package_path_str}/{bundle_relative_path}", resolved_output_dir)
+    state_path_str = state_file_for_plugin(state_dir, plugin_id)
+    assert_within_root(state_path_str, resolved_output_dir)
+    if not skip_install:
+        install_path_str = f"{resolved_install_dir}/{plugin_id}.mactoolsplugin"
+        assert_within_root(install_path_str, resolved_install_dir)
+        staging_path_str = f"{resolved_install_dir}/.{plugin_id}.syncing.{shell_pid}.mactoolsplugin"
+        assert_within_root(staging_path_str, resolved_install_dir)
+
+    fingerprint = input_fingerprint(manifest, bundle_path)
+    package_path = pathlib.Path(package_path_str)
+    state_path = pathlib.Path(state_path_str)
+    previous_fingerprint = ""
+    if state_path.is_file():
+        try:
+            previous_fingerprint = (
+                state_path.read_bytes().decode("utf-8", errors="replace").strip()
+            )
+        except OSError:
+            previous_fingerprint = ""
+    package_complete = (
+        (package_path / "plugin.json").is_file()
+        and (package_path / bundle_relative_path).is_dir()
+    )
+    needs_package_sync = fingerprint != previous_fingerprint or not package_complete
+    if skip_install:
+        needs_install_sync = False
+    elif needs_package_sync:
+        needs_install_sync = True
+    else:
+        needs_install_sync = not trees_match(
+            package_path, pathlib.Path(f"{resolved_install_dir}/{plugin_id}.mactoolsplugin")
+        )
+
     records.append((
+        "RECORD",
         str(plugin_root),
         str(manifest),
         plugin_id,
         bundle_relative_path,
         str(bundle_path),
-        input_fingerprint(manifest, bundle_path),
+        fingerprint,
+        "1" if needs_package_sync else "0",
+        "1" if needs_install_sync else "0",
+        state_path_str,
     ))
 
 if not records:
@@ -333,31 +486,12 @@ if not records:
         emit_error(f"No plugin matched requested filters in {source_dir}: {' '.join(sorted(filters))}")
     emit_error(f"No plugins found in {source_dir}.")
 
+assert_within_root(catalog_path, resolved_output_dir)
+
+print("\t".join(validate_field(field) for field in ("ROOTS", resolved_output_dir, resolved_install_dir)))
 for record in records:
     print("\t".join(validate_field(field) for field in record))
 PY
-}
-
-state_file_for_plugin() {
-    local plugin_id="$1"
-    local safe_name
-    safe_name="$(printf '%s' "$plugin_id" | tr -c 'A-Za-z0-9._-' '_')"
-    printf '%s/%s.sha256\n' "$STATE_DIR" "$safe_name"
-}
-
-package_is_complete() {
-    local package_path="$1"
-    local bundle_relative_path="$2"
-
-    [[ -f "$package_path/plugin.json" && -d "$package_path/$bundle_relative_path" ]]
-}
-
-installed_package_matches() {
-    local package_path="$1"
-    local install_path="$2"
-
-    [[ -d "$install_path" ]] || return 1
-    /usr/bin/diff -rq "$package_path" "$install_path" >/dev/null 2>&1
 }
 
 quarantine_stale_installed_packages() {
@@ -406,81 +540,37 @@ else
     exit "$discovery_status"
 fi
 
-# Preflight: canonicalize the roots without creating anything, then validate
-# every destination the sync could touch for all records. Nothing on disk is
-# created or changed until every check passes, so a rejected destination (e.g.
-# a symlink redirecting Output/Packages or the install path outside its root)
-# aborts with a pristine filesystem: no output/state/install directories, no
-# rebuilt package, no fingerprint.
-if OUTPUT_DIR="$(resolve_path "$OUTPUT_DIR")"; then
-    :
-else
-    echo "Refusing to operate on unresolvable output directory: $OUTPUT_DIR" >&2
-    exit 1
-fi
+# Preflight ran inside discover_plugin_records before creating any directories.
+while IFS=$'\t' read -r record_kind field1 field2 _rest; do
+    if [[ "$record_kind" == "ROOTS" ]]; then
+        OUTPUT_DIR="$field1"
+        if [[ "$SKIP_INSTALL" != "1" ]]; then
+            INSTALL_DIR="$field2"
+        fi
+        break
+    fi
+done <<< "$plugin_records"
+
 PACKAGES_DIR="$OUTPUT_DIR/Packages"
 CATALOG_PATH="$OUTPUT_DIR/catalog.dev.json"
 STATE_DIR="$OUTPUT_DIR/.sync-state"
 
-if [[ "$SKIP_INSTALL" != "1" ]]; then
-    if INSTALL_DIR="$(resolve_path "$INSTALL_DIR")"; then
-        :
-    else
-        echo "Refusing to operate on unresolvable install directory: $INSTALL_DIR" >&2
-        exit 1
-    fi
-fi
-
-while IFS=$'\t' read -r plugin_root manifest plugin_id bundle_relative_path bundle_path fingerprint; do
-    [[ -n "$plugin_root" ]] || continue
-
-    package_path="$PACKAGES_DIR/$plugin_id.mactoolsplugin"
-    # The package and state checks use OUTPUT_DIR as the root (not PACKAGES_DIR
-    # or STATE_DIR) so a pre-existing symlink at Output/Packages or
-    # Output/.sync-state cannot redirect writes outside the output root.
-    assert_path_within_root "$package_path" "$OUTPUT_DIR"
-    assert_path_within_root "$bundle_path" "$PRODUCTS_DIR"
-    bundle_destination="$package_path/$bundle_relative_path"
-    assert_path_within_root "$bundle_destination" "$OUTPUT_DIR"
-    state_path="$(state_file_for_plugin "$plugin_id")"
-    assert_path_within_root "$state_path" "$OUTPUT_DIR"
-    if [[ "$SKIP_INSTALL" != "1" ]]; then
-        install_path="$INSTALL_DIR/$plugin_id.mactoolsplugin"
-        assert_path_within_root "$install_path" "$INSTALL_DIR"
-        staging_path="$INSTALL_DIR/.$plugin_id.syncing.$$.mactoolsplugin"
-        assert_path_within_root "$staging_path" "$INSTALL_DIR"
-    fi
-done <<< "$plugin_records"
-assert_path_within_root "$CATALOG_PATH" "$OUTPUT_DIR"
-
-# Preflight passed: create the sync directories and run.
 mkdir -p "$OUTPUT_DIR" "$PACKAGES_DIR" "$STATE_DIR"
 if [[ "$SKIP_INSTALL" != "1" ]]; then
     mkdir -p "$INSTALL_DIR"
 fi
 
 echo "Synchronizing Debug plugin packages..."
-while IFS=$'\t' read -r plugin_root manifest plugin_id bundle_relative_path bundle_path fingerprint; do
-    [[ -n "$plugin_root" ]] || continue
+while IFS=$'\t' read -r record_kind plugin_root manifest plugin_id bundle_relative_path bundle_path fingerprint needs_package_sync needs_install_sync state_path; do
+    [[ "$record_kind" == "RECORD" && -n "$plugin_root" ]] || continue
 
     package_path="$PACKAGES_DIR/$plugin_id.mactoolsplugin"
-    # Validate every mutation destination before any rm/mkdir/ditto/mv. The
-    # package and state checks use OUTPUT_DIR as the root (not PACKAGES_DIR or
-    # STATE_DIR) so a pre-existing symlink at Output/Packages or
-    # Output/.sync-state cannot redirect writes outside the output root.
-    assert_path_within_root "$package_path" "$OUTPUT_DIR"
-    assert_path_within_root "$bundle_path" "$PRODUCTS_DIR"
-    bundle_destination="$package_path/$bundle_relative_path"
-    assert_path_within_root "$bundle_destination" "$OUTPUT_DIR"
-    state_path="$(state_file_for_plugin "$plugin_id")"
-    assert_path_within_root "$state_path" "$OUTPUT_DIR"
-    previous_fingerprint=""
-    package_synced=0
-    if [[ -f "$state_path" ]]; then
-        previous_fingerprint="$(<"$state_path")"
-    fi
-
-    if [[ "$fingerprint" != "$previous_fingerprint" ]] || ! package_is_complete "$package_path" "$bundle_relative_path"; then
+    if [[ "$needs_package_sync" == "1" ]]; then
+        assert_path_within_root "$package_path" "$OUTPUT_DIR"
+        assert_path_within_root "$bundle_path" "$PRODUCTS_DIR"
+        bundle_destination="$package_path/$bundle_relative_path"
+        assert_path_within_root "$bundle_destination" "$OUTPUT_DIR"
+        assert_path_within_root "$state_path" "$OUTPUT_DIR"
         rm -rf "$package_path"
         mkdir -p "$package_path/$(dirname "$bundle_relative_path")"
         "$PYTHON3" "$MANIFEST_COPY_SCRIPT" copy \
@@ -492,19 +582,13 @@ while IFS=$'\t' read -r plugin_root manifest plugin_id bundle_relative_path bund
         ditto "$bundle_path" "$package_path/$bundle_relative_path"
         printf '%s\n' "$fingerprint" > "$state_path"
         synced_count=$((synced_count + 1))
-        package_synced=1
     else
         skipped_count=$((skipped_count + 1))
     fi
 
-    if [[ "$SKIP_INSTALL" != "1" ]]; then
-        install_path="$INSTALL_DIR/$plugin_id.mactoolsplugin"
-        assert_path_within_root "$install_path" "$INSTALL_DIR"
-        if [[ "$package_synced" == "1" ]] \
-            || ! installed_package_matches "$package_path" "$install_path"; then
-            copy_package_to_installed_store "$package_path" "$plugin_id"
-            installed_count=$((installed_count + 1))
-        fi
+    if [[ "$SKIP_INSTALL" != "1" && "$needs_install_sync" == "1" ]]; then
+        copy_package_to_installed_store "$package_path" "$plugin_id"
+        installed_count=$((installed_count + 1))
     fi
 
     packages+=("$package_path")
