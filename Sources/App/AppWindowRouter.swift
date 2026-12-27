@@ -1080,6 +1080,8 @@ final class AppWindowRouter: NSObject, NSWindowDelegate {
         window.contentView = nil
         settingsWindow = nil
         settingsNavigationCoordinator = nil
+        pluginHost.clearSettingsViewCache()
+        menuBarIconGallery.discardCachedPreviews()
         AppDockVisibilityController.update(hasVisibleSettingsWindow: onboardingWindow?.isVisible == true)
     }
 }

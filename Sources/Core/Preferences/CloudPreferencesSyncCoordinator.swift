@@ -13,6 +13,7 @@ final class CloudPreferencesSyncCoordinator {
 
     private let userDefaults: UserDefaults
     private let fileManager: FileManager
+    private let stateFileURL: URL
     private let debounceDelay: Duration
     private let readSnapshot: @Sendable (URL) async throws -> Data
     private let writeQueue: DispatchQueue
@@ -39,15 +40,29 @@ final class CloudPreferencesSyncCoordinator {
     private var isApplyingExternalSnapshot = false
     private var isTerminating = false
     private var localRevision: UInt64 = 0
+    private var capturedRevision: UInt64 = 0
     private var syncSession = CloudPreferencesSyncSession()
     private var consumedManualDocumentIDs: Set<String>
     private var incomingSnapshotError: Error?
     private var directorySource: DispatchSourceFileSystemObject?
     private var filePresenter: SyncFolderPresenter?
 
+    static func defaultStateFileURL(
+        fileManager: FileManager = .default,
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary
+    ) -> URL {
+        AppStorageScope.applicationSupportRoot(
+            fileManager: fileManager,
+            infoDictionary: infoDictionary
+        )
+        .appendingPathComponent("CloudPreferencesSync", isDirectory: true)
+        .appendingPathComponent("folder-states.json")
+    }
+
     init(
         userDefaults: UserDefaults = .standard,
         fileManager: FileManager = .default,
+        stateFileURL: URL? = nil,
         debounceDelay: Duration = .seconds(2),
         writeQueue: DispatchQueue = DispatchQueue(
             label: "app.ggbond.MacTools.CloudPreferencesSyncCoordinator.writer", qos: .utility
@@ -60,6 +75,7 @@ final class CloudPreferencesSyncCoordinator {
     ) {
         self.userDefaults = userDefaults
         self.fileManager = fileManager
+        self.stateFileURL = stateFileURL ?? Self.defaultStateFileURL(fileManager: fileManager)
         self.debounceDelay = debounceDelay
         self.writeQueue = writeQueue
         self.readSnapshot = readSnapshot
@@ -113,6 +129,7 @@ final class CloudPreferencesSyncCoordinator {
         lastSyncedAt = nil
         userDefaults.set(url?.path, forKey: Self.directoryPathUserDefaultsKey)
         loadState()
+        capturedRevision = localRevision
         directoryURLHandler?(url)
         start()
         updateStatus()
@@ -122,19 +139,24 @@ final class CloudPreferencesSyncCoordinator {
         guard isReadyToSync(), !isApplyingExternalSnapshot, !isTerminating,
               syncDirectoryURL != nil else { return }
         localRevision &+= 1
-        do {
-            try captureLocalChanges(isCommit: true)
-            if isEnabled { scheduleExport() }
-            updateStatus()
-        } catch { handleError(error) }
+        if isEnabled {
+            if stateLoadError == nil, incomingSnapshotError == nil, state.conflict == nil, status != .pending {
+                status = .pending
+                statusHandler?(status)
+            }
+            scheduleExport()
+        }
     }
 
     /// Quitting never writes to the shared folder. The next launch reconciles the
     /// durable pending edit against its shared base before attempting publication.
     func flushPendingExportBeforeTermination() {
         guard isReadyToSync() else { return }
-        if !isApplyingExternalSnapshot {
-            do { try captureLocalChanges() } catch { handleError(error) }
+        if !isApplyingExternalSnapshot, localRevision != capturedRevision {
+            do {
+                let revision = localRevision
+                try capturePendingLocalChanges(current: try currentBackup(), revision: revision)
+            } catch { handleError(error) }
         }
         isTerminating = true
         invalidateSession()
@@ -167,13 +189,15 @@ final class CloudPreferencesSyncCoordinator {
         let session = syncSession
         let observation = try await readSharedFolder(directory)
         try session.checkCancellation()
-        try captureLocalChanges()
+        let resolutionRevision = localRevision
+        let localSnapshot = try currentBackup()
+        try capturePendingLocalChanges(current: localSnapshot, revision: resolutionRevision)
         guard let shared = observation.snapshot else { throw CloudPreferencesSyncError.snapshotMissing }
         guard sameDocument(shared, conflict.shared) else {
             // The offered version changed while the choice was open. Retain the
             // previous pair and ask again instead of choosing an unseen revision.
             state.lastResolvedConflict = state.conflict
-            try recordConflict(shared)
+            try recordConflict(shared, current: localSnapshot)
             return
         }
         state.lastResolvedConflict = state.conflict
@@ -181,7 +205,7 @@ final class CloudPreferencesSyncCoordinator {
         case .shared:
             try applyShared(shared)
         case .local:
-            guard let local = try currentBackup() else { throw CocoaError(.fileReadUnknown) }
+            guard let local = localSnapshot else { throw CocoaError(.fileReadUnknown) }
             state.shared = shared
             state.conflict = nil
             state.pending = local
@@ -253,14 +277,20 @@ final class CloudPreferencesSyncCoordinator {
         if let stateLoadError { throw stateLoadError }
         guard let directory = syncDirectoryURL else { return }
         let session = syncSession
-        try captureLocalChanges()
+        var snapshotRevision = localRevision
+        var snapshotBackup = try currentBackup()
+        try capturePendingLocalChanges(current: snapshotBackup, revision: snapshotRevision)
         // A fresh observation replaces previous parsing and availability errors.
         incomingSnapshotError = nil
         let observation = try await readSharedFolder(directory)
         try session.checkCancellation()
-        try captureLocalChanges()
+        if localRevision != snapshotRevision {
+            snapshotRevision = localRevision
+            snapshotBackup = try currentBackup()
+            try capturePendingLocalChanges(current: snapshotBackup, revision: snapshotRevision)
+        }
         if let snapshot = observation.snapshot {
-            try reconcile(snapshot)
+            try reconcile(snapshot, current: snapshotBackup)
             // A legacy persisted generation may be newer than the only visible
             // shared file. Seeing that stale file does not authorize an initial export.
             if state.shared == nil, state.conflict == nil {
@@ -284,8 +314,12 @@ final class CloudPreferencesSyncCoordinator {
         }
         updateStatus(to: .syncing)
         try session.checkCancellation()
-        guard let backup = try currentBackup() else { throw CocoaError(.fileReadUnknown) }
-        let revision = localRevision
+        if localRevision != snapshotRevision {
+            snapshotRevision = localRevision
+            snapshotBackup = try currentBackup()
+        }
+        guard let backup = snapshotBackup else { throw CocoaError(.fileReadUnknown) }
+        let revision = snapshotRevision
         guard currentGeneration < UInt64.max else { throw CocoaError(.fileWriteUnknown) }
         let snapshot = CloudPreferencesSnapshot(
             generation: currentGeneration + 1,
@@ -313,14 +347,16 @@ final class CloudPreferencesSyncCoordinator {
         state.needsPublication = false
         currentGeneration = snapshot.generation
         lastSyncedAt = snapshot.timestamp
-        try captureLocalChanges()
         try persistState()
-        // Edits committed while the disk write was suspended need a new read first.
-        if localRevision != revision, state.pending != nil { wantsExport = true }
+        if localRevision != revision {
+            try capturePendingLocalChanges(current: try currentBackup(), revision: localRevision)
+            // Edits committed while the disk write was suspended need a new read first.
+            if state.pending != nil { wantsExport = true }
+        }
         updateStatus()
     }
 
-    private func reconcile(_ snapshot: CloudPreferencesSnapshot) throws {
+    private func reconcile(_ snapshot: CloudPreferencesSnapshot, current: PreferencesBackup?) throws {
         let incoming = Self.filterMachineSpecificPreferences(snapshot.backup)
         if state.conflict != nil {
             // Leave the saved pair intact until an explicit choice; resolution
@@ -340,26 +376,26 @@ final class CloudPreferencesSyncCoordinator {
                 try persistState()
                 return
             }
-            if let current = try currentBackup(), current.hasSameMeaningfulContent(as: incoming) {
-                try accept(snapshot)
+            if let current, current.hasSameMeaningfulContent(as: incoming) {
+                try accept(snapshot, current: current)
             } else if state.pending != nil || state.needsPublication || isSibling
                 || (snapshot.isCloudSnapshot && snapshot.generation < base.generation) {
                 // An offline Mac can publish from an older base. A smaller
                 // generation does not prove that its different content is stale.
-                try recordConflict(snapshot)
+                try recordConflict(snapshot, current: current)
             } else {
                 try applyShared(snapshot)
             }
         } else if snapshot.isCloudSnapshot, snapshot.generation < currentGeneration {
             // Legacy clients persisted only a counter, so ancestry is unknown.
-            try recordConflict(snapshot)
+            try recordConflict(snapshot, current: current)
         } else if state.pending != nil {
-            if try currentBackup()?.hasSameMeaningfulContent(as: incoming) == true {
-                try accept(snapshot)
-            } else { try recordConflict(snapshot) }
+            if current?.hasSameMeaningfulContent(as: incoming) == true {
+                try accept(snapshot, current: current)
+            } else { try recordConflict(snapshot, current: current) }
         } else if snapshot.deviceID == localDeviceID {
             // An echo after relaunch establishes the baseline without restoring it.
-            try accept(snapshot)
+            try accept(snapshot, current: current)
         } else {
             try applyShared(snapshot)
         }
@@ -369,11 +405,11 @@ final class CloudPreferencesSyncCoordinator {
         isApplyingExternalSnapshot = true
         defer { isApplyingExternalSnapshot = false }
         try importHandler?(Self.filterMachineSpecificPreferences(snapshot.backup))
-        try accept(snapshot)
+        try accept(snapshot, current: try currentBackup())
     }
 
-    private func accept(_ snapshot: CloudPreferencesSnapshot) throws {
-        let baseline = try currentBackup() ?? Self.filterMachineSpecificPreferences(snapshot.backup)
+    private func accept(_ snapshot: CloudPreferencesSnapshot, current: PreferencesBackup?) throws {
+        let baseline = current ?? Self.filterMachineSpecificPreferences(snapshot.backup)
         state.shared = snapshot
         state.localBaseline = baseline
         state.pending = nil
@@ -389,8 +425,8 @@ final class CloudPreferencesSyncCoordinator {
         try persistState()
     }
 
-    private func recordConflict(_ snapshot: CloudPreferencesSnapshot) throws {
-        guard let local = try currentBackup() else { throw CocoaError(.fileReadUnknown) }
+    private func recordConflict(_ snapshot: CloudPreferencesSnapshot, current: PreferencesBackup?) throws {
+        guard let local = current else { throw CocoaError(.fileReadUnknown) }
         state.conflict = CloudPreferencesConflict(local: local, shared: snapshot)
         state.pending = local
         try persistState()
@@ -405,36 +441,95 @@ final class CloudPreferencesSyncCoordinator {
         try snapshotProvider?().map(Self.filterMachineSpecificPreferences)
     }
 
-    private func captureLocalChanges(isCommit: Bool = false) throws {
+    private func capturePendingLocalChanges(current: PreferencesBackup?, revision: UInt64) throws {
+        try captureLocalChanges(current: current, isCommit: revision != capturedRevision)
+        capturedRevision = revision
+    }
+
+    private func captureLocalChanges(current: PreferencesBackup?, isCommit: Bool = false) throws {
         if let stateLoadError { throw stateLoadError }
-        guard let current = try currentBackup(), syncDirectoryURL != nil else { return }
+        guard let current, syncDirectoryURL != nil else { return }
+        let previousPending = state.pending
+        let previousBaseline = state.localBaseline
+        let previousConflictLocal = state.conflict?.local
         if let baseline = state.localBaseline {
             state.pending = baseline.hasSameMeaningfulContent(as: current) ? nil : current
         } else if isCommit || state.pending != nil {
             state.pending = current
         } else { state.localBaseline = current }
         if state.conflict != nil { state.conflict?.local = current }
-        try persistState()
+        if state.pending != previousPending
+            || state.localBaseline != previousBaseline
+            || state.conflict?.local != previousConflictLocal {
+            try persistState()
+        }
+    }
+
+    private func loadStateFile() throws -> [String: CloudPreferencesSyncState] {
+        guard fileManager.fileExists(atPath: stateFileURL.path) else {
+            return [:]
+        }
+        let data = try Data(contentsOf: stateFileURL)
+        return try JSONDecoder().decode([String: CloudPreferencesSyncState].self, from: data)
+    }
+
+    private func saveStateFile(_ states: [String: CloudPreferencesSyncState]) throws {
+        let directory = stateFileURL.deletingLastPathComponent()
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(states)
+        try data.write(to: stateFileURL, options: .atomic)
     }
 
     private func loadState() {
         state = CloudPreferencesSyncState()
         stateLoadError = nil
-        guard let path = syncDirectoryURL?.path,
-              let states = userDefaults.dictionary(forKey: Self.stateUserDefaultsKey),
-              let data = states[path] as? Data else { return }
         do {
-            state = try JSONDecoder().decode(CloudPreferencesSyncState.self, from: data)
+            var states = try loadStateFile()
+            if let legacyStates = userDefaults.dictionary(forKey: Self.stateUserDefaultsKey) {
+                let decoder = JSONDecoder()
+                var didMigrateAny = false
+                var remaining: [String: Any] = [:]
+                for (legacyPath, raw) in legacyStates {
+                    guard let data = raw as? Data else {
+                        remaining[legacyPath] = raw
+                        continue
+                    }
+                    do {
+                        let decoded = try decoder.decode(CloudPreferencesSyncState.self, from: data)
+                        if states[legacyPath] == nil {
+                            states[legacyPath] = decoded
+                            didMigrateAny = true
+                        }
+                    } catch {
+                        remaining[legacyPath] = raw
+                        if legacyPath == syncDirectoryURL?.path {
+                            throw error
+                        }
+                    }
+                }
+                if didMigrateAny {
+                    try saveStateFile(states)
+                }
+                if remaining.isEmpty {
+                    userDefaults.removeObject(forKey: Self.stateUserDefaultsKey)
+                } else {
+                    userDefaults.set(remaining, forKey: Self.stateUserDefaultsKey)
+                }
+            }
+            guard let path = syncDirectoryURL?.path, let savedState = states[path] else { return }
+            state = savedState
             currentGeneration = state.shared?.generation ?? 0
             lastSyncedAt = state.shared?.timestamp
-        } catch { stateLoadError = error }
+        } catch {
+            stateLoadError = error
+        }
     }
 
     private func persistState() throws {
         guard let path = syncDirectoryURL?.path else { return }
-        var states = userDefaults.dictionary(forKey: Self.stateUserDefaultsKey) ?? [:]
-        states[path] = try JSONEncoder().encode(state)
-        userDefaults.set(states, forKey: Self.stateUserDefaultsKey)
+        var states = try loadStateFile()
+        states[path] = state
+        try saveStateFile(states)
         userDefaults.set(String(currentGeneration), forKey: Self.generationUserDefaultsKey)
         userDefaults.set(lastSyncedAt?.timeIntervalSince1970, forKey: Self.lastSyncedAtUserDefaultsKey)
     }

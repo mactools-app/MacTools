@@ -475,6 +475,10 @@ final class PluginHost: ObservableObject {
     private var appShortcutErrors: [AppShortcutAction: String] = [:]
     let panelCoordinator = PluginPanelCoordinator()
     private var settingsViewCache: [SettingsViewCacheKey: PluginSettingsContentViewItem] = [:]
+    private var lastInputGestureClaimsState: (claims: [PluginInputGestureConflict], consumerIdentities: [ObjectIdentifier])?
+    private var lastActionCatalogRevision: UInt64?
+    private var lastActionAvailabilityRevision: UInt64?
+    private var handlingActionDirtyPluginIDs: Set<String> = []
     private var isolatedPluginFailures: [String: String] = [:] {
         didSet {
             if oldValue != isolatedPluginFailures { needsPhysicalInputCompatibilityUpdate = true }
@@ -1688,7 +1692,7 @@ final class PluginHost: ObservableObject {
             rebuildAfterAction = true
         }
 
-        handlePluginAction(rebuildAfterAction: rebuildAfterAction) {
+        handlePluginAction(rebuildAfterAction: rebuildAfterAction, dirtyPluginIDs: [pluginID]) {
             guardPluginCall(plugin, operation: "settings action") {
                 plugin.handleSettingsAction(action)
             }
@@ -2244,7 +2248,7 @@ final class PluginHost: ObservableObject {
     }
 
     func presentPluginSettings(pluginID: String) {
-        rebuildDerivedState()
+        flushPendingPluginStateRebuild()
 
         guard pluginSettingsItems.contains(where: { $0.id == pluginID }) else {
             return
@@ -2289,7 +2293,7 @@ final class PluginHost: ObservableObject {
     }
 
     func presentPermissionCenter() {
-        rebuildDerivedState()
+        flushPendingPluginStateRebuild()
         appPresentationHandler?(.settings(.permissions))
     }
 
@@ -2382,8 +2386,7 @@ final class PluginHost: ObservableObject {
     func hasPluginSettingsSearchTarget(
         _ target: PluginSettingsSearchTarget
     ) -> Bool {
-        cancelScheduledPluginStateRebuild()
-        rebuildDerivedState()
+        flushPendingPluginStateRebuild()
 
         guard let item = pluginSettingsItems.first(where: {
             $0.pluginID == target.pluginID
@@ -2574,6 +2577,9 @@ final class PluginHost: ObservableObject {
     }
 
     func setPluginSettingsPage(_ pluginID: String, visible: Bool) {
+        if !visible {
+            settingsViewCache = settingsViewCache.filter { $0.key.pluginID != pluginID }
+        }
         guard
             let plugin = corePlugin(for: pluginID),
             let page = pluginSettingsItems.first(where: { $0.pluginID == pluginID })?.page,
@@ -2588,6 +2594,10 @@ final class PluginHost: ObservableObject {
         ) {
             visibilityHandler(visible)
         }
+    }
+
+    func clearSettingsViewCache() {
+        settingsViewCache.removeAll()
     }
 
     func discardComponentViews() {
@@ -3912,6 +3922,30 @@ final class PluginHost: ObservableObject {
         }
     }
 
+    private static func shortcutItemsEqual(
+        _ lhs: [ShortcutSettingsItem],
+        _ rhs: [ShortcutSettingsItem]
+    ) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { left, right in
+            left.id == right.id
+                && left.pluginID == right.pluginID
+                && left.pluginTitle == right.pluginTitle
+                && left.title == right.title
+                && left.description == right.description
+                && left.bindingText == right.bindingText
+                && left.isRequired == right.isRequired
+                && left.canClear == right.canClear
+                && left.usesDefaultValue == right.usesDefaultValue
+                && left.errorMessage == right.errorMessage
+                && left.settingsGroupID == right.settingsGroupID
+                && left.settingsGroupTitle == right.settingsGroupTitle
+                && left.settingsGroupDescription == right.settingsGroupDescription
+                && left.settingsControlTitle == right.settingsControlTitle
+                && left.settingsControlSystemImage == right.settingsControlSystemImage
+        }
+    }
+
     private func rebuildDerivedState(
         dirtyPluginIDs: Set<String>? = nil,
         synchronizingShortcuts: Bool = false
@@ -3921,9 +3955,11 @@ final class PluginHost: ObservableObject {
             cancelScheduledPluginStateRebuild()
         }
 
-        synchronizeInputGestureClaims()
+        let gestureConflictChanges = synchronizeInputGestureClaims()
         let compatibilityChanges = synchronizePhysicalInputCompatibility()
-        let dirtyPluginIDs = dirtyPluginIDs.map { $0.union(compatibilityChanges) }
+        var dirtyPluginIDs = dirtyPluginIDs.map {
+            $0.union(gestureConflictChanges).union(compatibilityChanges)
+        }
 
         let descriptors = pluginDescriptorSnapshot()
         let isolatedPluginCountAtStart = isolatedPluginFailures.count
@@ -3955,7 +3991,10 @@ final class PluginHost: ObservableObject {
         synchronizePanelLayout(pluginOrder: orderedDescriptors.map(\.metadata.id))
         let missingPermissionCardIDs = rebuildPermissionProjections(descriptors: orderedDescriptors)
 
-        synchronizeActionRegistry(descriptors: orderedDescriptors)
+        let actionCatalogConsumerChanges = synchronizeActionRegistry(descriptors: orderedDescriptors)
+        if !actionCatalogConsumerChanges.isEmpty {
+            dirtyPluginIDs = dirtyPluginIDs?.union(actionCatalogConsumerChanges)
+        }
 
         let shortcutSnapshot = makeShortcutResolutionSnapshot(from: orderedDescriptors)
         let shortcutDescriptors = shortcutSnapshot.descriptors
@@ -3963,7 +4002,7 @@ final class PluginHost: ObservableObject {
             for: shortcutDescriptors
         ).conflictOwners
         var shortcutMutationMetadataByRowID: [String: ShortcutMutationMetadata] = [:]
-        shortcutItems = shortcutDescriptors.flatMap { descriptor -> [ShortcutSettingsItem] in
+        let nextShortcutItems = shortcutDescriptors.flatMap { descriptor -> [ShortcutSettingsItem] in
             // Ordinary global shortcuts backed by canonical Actions are managed only in
             // Actions & Shortcuts. Active-only, required, and key-phase shortcuts remain
             // plugin-specific settings because their behavior cannot be represented by a
@@ -4007,9 +4046,12 @@ final class PluginHost: ObservableObject {
                 )
             ]
         }
+        if !Self.shortcutItemsEqual(shortcutItems, nextShortcutItems) {
+            shortcutItems = nextShortcutItems
+        }
         self.shortcutMutationMetadataByRowID = shortcutMutationMetadataByRowID
 
-        appShortcutItems = AppShortcutAction.allCases.flatMap { action -> [AppShortcutSettingsItem] in
+        let nextAppShortcutItems = AppShortcutAction.allCases.flatMap { action -> [AppShortcutSettingsItem] in
             let reference = actionReference(for: action)
             let records = shortcutAssignmentService.assignments.filter {
                 $0.reference == reference
@@ -4046,8 +4088,11 @@ final class PluginHost: ObservableObject {
                 )
             }
         }
+        if appShortcutItems != nextAppShortcutItems {
+            appShortcutItems = nextAppShortcutItems
+        }
 
-        pluginSettingsSearchItems = orderedDescriptors.flatMap { descriptor -> [PluginProvidedSettingsSearchItem] in
+        let nextPluginSettingsSearchItems = orderedDescriptors.flatMap { descriptor -> [PluginProvidedSettingsSearchItem] in
             let plugin = descriptor.plugin
             guard let provider = plugin as? any PluginSettingsSearchProviding else {
                 return []
@@ -4060,8 +4105,11 @@ final class PluginHost: ObservableObject {
                 PluginProvidedSettingsSearchItem(pluginID: plugin.metadata.id, entry: $0)
             }
         }
+        if pluginSettingsSearchItems != nextPluginSettingsSearchItems {
+            pluginSettingsSearchItems = nextPluginSettingsSearchItems
+        }
 
-        pluginCommandItems = orderedDescriptors.flatMap { descriptor -> [PluginCommandItem] in
+        let nextPluginCommandItems = orderedDescriptors.flatMap { descriptor -> [PluginCommandItem] in
             let plugin = descriptor.plugin
             guard let provider = plugin as? any PluginCommandProviding else {
                 return []
@@ -4078,13 +4126,21 @@ final class PluginHost: ObservableObject {
                 )
             }
         }
+        if pluginCommandItems != nextPluginCommandItems {
+            pluginCommandItems = nextPluginCommandItems
+        }
 
-        pluginSettingsItems = buildPluginSettingsItems(
+        let settingsUpdate = buildPluginSettingsItems(
             descriptors: orderedDescriptors,
             permissionCards: permissionCards,
             missingPermissionCardIDs: missingPermissionCardIDs,
-            shortcutItems: shortcutItems
+            shortcutItems: shortcutItems,
+            previousItems: pluginSettingsItems,
+            dirtyPluginIDs: dirtyPluginIDs
         )
+        if settingsUpdate.didChange {
+            pluginSettingsItems = settingsUpdate.items
+        }
         if let dirtyPluginIDs {
             for pluginID in dirtyPluginIDs {
                 settingsViewCache = settingsViewCache.filter { $0.key.pluginID != pluginID }
@@ -4107,7 +4163,7 @@ final class PluginHost: ObservableObject {
         // Publish the presentation once, after registry consumers and shortcut
         // registrations have settled. Consumers above read the live registry.
         if synchronizingShortcuts {
-            syncGlobalShortcuts()
+            syncGlobalShortcuts(descriptors: orderedDescriptors, snapshot: shortcutSnapshot)
         } else if updateActionShortcutCatalog(descriptors: orderedDescriptors, shortcuts: shortcutSnapshot) {
             notifyActionShortcutAssignmentChanges()
         }
@@ -4139,7 +4195,7 @@ final class PluginHost: ObservableObject {
         return changed
     }
 
-    private func synchronizeInputGestureClaims() {
+    private func synchronizeInputGestureClaims() -> Set<String> {
         let claims = activePlugins.flatMap { plugin -> [PluginInputGestureConflict] in
             guard let provider = plugin as? any PluginInputGestureClaimProviding else {
                 return []
@@ -4158,6 +4214,17 @@ final class PluginHost: ObservableObject {
             }
         }
 
+        let consumerIdentities = activePlugins
+            .filter { $0 is any PluginInputGestureConflictConsuming }
+            .map(ObjectIdentifier.init)
+        if let last = lastInputGestureClaimsState,
+           last.claims == claims,
+           last.consumerIdentities == consumerIdentities {
+            return []
+        }
+        lastInputGestureClaimsState = (claims: claims, consumerIdentities: consumerIdentities)
+
+        var changed: Set<String> = []
         for plugin in activePlugins {
             guard let consumer = plugin as? any PluginInputGestureConflictConsuming else {
                 continue
@@ -4165,32 +4232,50 @@ final class PluginHost: ObservableObject {
             let externalClaims = claims.filter { $0.ownerPluginID != plugin.metadata.id }
             // Host-delivered conflicts may update declarations without a plugin state callback.
             derivedStateReadCache.invalidate(pluginID: plugin.metadata.id)
+            changed.insert(plugin.metadata.id)
             guardPluginCall(plugin, operation: "update input gesture conflicts") {
                 consumer.inputGestureConflictsDidChange(externalClaims)
             }
         }
+        return changed
     }
 
-    private func handlePluginAction(rebuildAfterAction: Bool = true, _ action: () -> Void) {
+    private func handlePluginAction(
+        rebuildAfterAction: Bool = true,
+        dirtyPluginIDs: Set<String>? = nil,
+        _ action: () -> Void
+    ) {
         guard !isHandlingPluginAction else {
             action()
             return
         }
 
         isHandlingPluginAction = true
+        handlingActionDirtyPluginIDs.removeAll()
 
         action()
 
+        let triggeredPluginIDs = handlingActionDirtyPluginIDs
+        handlingActionDirtyPluginIDs.removeAll()
         isHandlingPluginAction = false
         if rebuildAfterAction {
-            rebuildDerivedState()
+            rebuildDerivedState(dirtyPluginIDs: dirtyPluginIDs.map { $0.union(triggeredPluginIDs) })
         }
+    }
+
+    private func flushPendingPluginStateRebuild() {
+        guard !dirtyPluginIDs.isEmpty else { return }
+        let pendingIDs = dirtyPluginIDs
+        cancelScheduledPluginStateRebuild()
+        actionRegistry.invalidateAvailability()
+        rebuildDerivedState(dirtyPluginIDs: pendingIDs, synchronizingShortcuts: true)
     }
 
     private func rebuildDerivedStateAfterPluginChange(pluginID: String) {
         derivedStateReadCache.invalidate(pluginID: pluginID)
         shortcutDefinitionRevision &+= 1
         guard !isHandlingPluginAction else {
+            handlingActionDirtyPluginIDs.insert(pluginID)
             return
         }
 
@@ -4254,7 +4339,7 @@ final class PluginHost: ObservableObject {
         dirtyPluginIDs.removeAll()
     }
 
-    private func synchronizeActionRegistry(descriptors: [PluginDescriptor]) {
+    private func synchronizeActionRegistry(descriptors: [PluginDescriptor]) -> Set<String> {
         var registrations = [hostActionRegistration()]
 
         for descriptor in descriptors where !isPluginIsolated(descriptor.plugin) {
@@ -4304,18 +4389,23 @@ final class PluginHost: ObservableObject {
             return self.guardedValue(for: plugin, operation: "read action input descriptors",
                                      provider.actionInputDescriptors) ?? []
         }, definitionLookup: { self.actionRegistry.definition(for: $0) })
-        if actionRegistryIssues != issues {
+        let catalogChanged = lastActionCatalogRevision != actionRegistry.catalogRevision
+        let availabilityChanged = lastActionAvailabilityRevision != actionRegistry.availabilityRevision
+        let issuesChanged = actionRegistryIssues != issues
+        if issuesChanged {
             actionRegistryIssues = issues
         }
-        if issues.isEmpty {
-            AppLog.pluginHost.info(
-                "Action registry synchronized providers=\(registrations.count, privacy: .public) catalog=\(self.actionRegistry.catalogEntries.count, privacy: .public) issues=0"
-            )
-        } else {
-            let summary = actionRegistryIssueSummary(issues)
-            AppLog.pluginHost.error(
-                "Action registry rejected \(issues.count, privacy: .public) item(s): \(summary, privacy: .public)"
-            )
+        if catalogChanged || issuesChanged {
+            if issues.isEmpty {
+                AppLog.pluginHost.info(
+                    "Action registry synchronized providers=\(registrations.count, privacy: .public) catalog=\(self.actionRegistry.catalogEntries.count, privacy: .public) issues=0"
+                )
+            } else {
+                let summary = actionRegistryIssueSummary(issues)
+                AppLog.pluginHost.error(
+                    "Action registry rejected \(issues.count, privacy: .public) item(s): \(summary, privacy: .public)"
+                )
+            }
         }
         automationController.migrateReferencesIfNeeded()
         migrateLegacyAppActionShortcutsIfNeeded()
@@ -4324,16 +4414,30 @@ final class PluginHost: ObservableObject {
         if actionCatalogEntries != actionRegistry.catalogEntries {
             actionCatalogEntries = actionRegistry.catalogEntries
         }
-        for plugin in activePlugins {
-            if plugin is any ActionGridHostContextConsuming
-                || plugin is any TrackpadActionHostContextConsuming
-                || plugin is any PluginActionExecutionHostContextConsuming {
-                derivedStateReadCache.invalidate(pluginID: plugin.metadata.id)
+        var changedConsumers: Set<String> = []
+        if catalogChanged || availabilityChanged {
+            lastActionCatalogRevision = actionRegistry.catalogRevision
+            lastActionAvailabilityRevision = actionRegistry.availabilityRevision
+            for plugin in activePlugins {
+                let notifiesCatalog = catalogChanged && (
+                    plugin is any ActionGridHostContextConsuming
+                        || plugin is any TrackpadActionHostContextConsuming
+                )
+                let notifiesExecution = plugin is any PluginActionExecutionHostContextConsuming
+                if notifiesCatalog || notifiesExecution {
+                    derivedStateReadCache.invalidate(pluginID: plugin.metadata.id)
+                    changedConsumers.insert(plugin.metadata.id)
+                }
+                if catalogChanged {
+                    (plugin as? any ActionGridHostContextConsuming)?.actionSurfaceCatalogDidChange()
+                    (plugin as? any TrackpadActionHostContextConsuming)?.trackpadActionCatalogDidChange()
+                }
+                if notifiesExecution {
+                    (plugin as? any PluginActionExecutionHostContextConsuming)?.actionExecutionCatalogDidChange()
+                }
             }
-            (plugin as? any ActionGridHostContextConsuming)?.actionSurfaceCatalogDidChange()
-            (plugin as? any TrackpadActionHostContextConsuming)?.trackpadActionCatalogDidChange()
-            (plugin as? any PluginActionExecutionHostContextConsuming)?.actionExecutionCatalogDidChange()
         }
+        return changedConsumers
     }
 
     private func actionRegistryIssueSummary(_ issues: [ActionRegistryIssue]) -> String {
@@ -4556,7 +4660,7 @@ final class PluginHost: ObservableObject {
                 appPresentationHandler(.settings(.feature(.automation)))
             }
         case let pluginID:
-            rebuildDerivedState()
+            flushPendingPluginStateRebuild()
             guard pluginSettingsItems.contains(where: { $0.id == pluginID }) else {
                 return false
             }
@@ -5156,17 +5260,34 @@ final class PluginHost: ObservableObject {
         descriptors: [PluginDescriptor],
         permissionCards: [PluginPermissionCard],
         missingPermissionCardIDs: Set<String>,
-        shortcutItems: [ShortcutSettingsItem]
-    ) -> [PluginSettingsPageItem] {
+        shortcutItems: [ShortcutSettingsItem],
+        previousItems: [PluginSettingsPageItem],
+        dirtyPluginIDs: Set<String>?
+    ) -> (items: [PluginSettingsPageItem], didChange: Bool) {
         let permissionCardsByPluginID = Dictionary(grouping: permissionCards, by: \.pluginID)
         let shortcutItemsByPluginID = Dictionary(grouping: shortcutItems, by: \.pluginID)
-        return descriptors.filter { !isPluginIsolated($0.plugin) }.compactMap { descriptor in
+        let previousByID = Dictionary(uniqueKeysWithValues: previousItems.map { ($0.id, $0) })
+        var didChange = dirtyPluginIDs == nil
+        let items = descriptors.filter { !isPluginIsolated($0.plugin) }.compactMap { descriptor -> PluginSettingsPageItem? in
             let pluginID = descriptor.metadata.id
             let matchingPermissionCards = permissionCardsByPluginID[pluginID] ?? []
             let matchingMissingPermissionCardIDs = missingPermissionCardIDs.intersection(
                 matchingPermissionCards.map(\.id)
             )
             let matchingShortcutItems = shortcutItemsByPluginID[pluginID] ?? []
+            if let dirtyPluginIDs,
+               !dirtyPluginIDs.contains(pluginID),
+               let previous = previousByID[pluginID],
+               previous.title == descriptor.metadata.title,
+               previous.iconName == descriptor.metadata.iconName,
+               previous.iconTint == descriptor.metadata.iconTint,
+               previous.installedAt == dynamicPluginInstalledAtByID[pluginID],
+               previous.missingPermissionCardIDs == matchingMissingPermissionCardIDs,
+               Self.permissionCardsEqual(previous.permissionCards, matchingPermissionCards),
+               Self.shortcutItemsEqual(previous.shortcutItems, matchingShortcutItems) {
+                return previous
+            }
+            didChange = true
             let shortcutSettingsGroups: [PluginShortcutSettingsGroupConfiguration]
             if descriptor.hasSettings,
                let provider = descriptor.plugin as? any PluginGroupedShortcutSettingsProviding,
@@ -5292,6 +5413,9 @@ final class PluginHost: ObservableObject {
                     shortcutGroupPresentation?.collapsibleActionSettingsGroupIDs ?? []
             )
         }
+        let orderChanged = items.count != previousItems.count
+            || zip(items, previousItems).contains { $0.id != $1.id }
+        return (items: items, didChange: didChange || orderChanged)
     }
 
 
@@ -6204,10 +6328,13 @@ final class PluginHost: ObservableObject {
         return (registrations, conflictOwners)
     }
 
-    private func syncGlobalShortcuts() {
+    private func syncGlobalShortcuts(
+        descriptors suppliedDescriptors: [PluginDescriptor]? = nil,
+        snapshot suppliedSnapshot: ShortcutResolutionSnapshot? = nil
+    ) {
         let previousShortcutBindingRevision = shortcutBindingRevision
-        let plugins = orderedPluginDescriptors()
-        let snapshot = makeShortcutResolutionSnapshot(from: plugins)
+        let plugins = suppliedDescriptors ?? orderedPluginDescriptors()
+        let snapshot = suppliedSnapshot ?? makeShortcutResolutionSnapshot(from: plugins)
         let descriptors = snapshot.descriptors
         let liveIDs = Set(descriptors.map(\.itemID))
         shortcutBindingDeliveries.retain(shortcutIDs: liveIDs)

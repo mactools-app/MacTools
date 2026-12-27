@@ -261,7 +261,7 @@ final class DynamicPluginManager: ObservableObject {
         let extractionHasPersistedJournal = packageStore
             .featureExtractionMigrationHasPersistedJournal()
         let extractionHasInferredUnsafeState = !extractionHasPersistedJournal
-            && packageStore.featureExtractionMigrationHasUnsafeInstalledState()
+            && packageStore.featureExtractionMigrationHasUnsafeInstalledState(records: records)
         let extractionRequiresRuntimeArbitration = extractionHasPersistedJournal
             || extractionHasInferredUnsafeState
         let legacySourceIsAlreadyLoaded = loadedPluginsByID[extractionPolicy.sourcePluginID] != nil

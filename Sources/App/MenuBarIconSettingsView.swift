@@ -309,6 +309,9 @@ private struct MenuBarIconGalleryPicker: View {
                         selectedCategoryID = gallery.categories.first?.id
                     }
                 }
+                .onDisappear {
+                    gallery.discardCachedPreviews()
+                }
         }
     }
 

@@ -767,6 +767,7 @@ final class MenuBarIconGalleryLibrary: ObservableObject {
     private let store: MenuBarIconRemoteAssetStore
     private var snapshot: MenuBarIconGallerySnapshot?
     private var didAttemptInitialLoad = false
+    private var previewGeneration: UInt64 = 0
 
     init(
         provider: any MenuBarIconGalleryProviding = MenuBarIconGalleryProvider(),
@@ -818,18 +819,27 @@ final class MenuBarIconGalleryLibrary: ObservableObject {
         previewImages[asset.id]
     }
 
+    func discardCachedPreviews() {
+        previewGeneration &+= 1
+        previewImages.removeAll()
+    }
+
     func loadPreviewIfNeeded(for asset: MenuBarIconGalleryAsset) async {
         guard previewImages[asset.id] == nil, let snapshot else {
             return
         }
 
+        let generation = previewGeneration
         do {
-            previewImages[asset.id] = try await store.loadPreviewImage(
+            let image = try await store.loadPreviewImage(
                 for: asset,
                 contentBaseURL: snapshot.contentBaseURL,
                 allowsFileResources: snapshot.allowsFileResources
             )
+            guard !Task.isCancelled, generation == previewGeneration else { return }
+            previewImages[asset.id] = image
         } catch {
+            guard !Task.isCancelled, generation == previewGeneration else { return }
             previewImages[asset.id] = nil
         }
     }

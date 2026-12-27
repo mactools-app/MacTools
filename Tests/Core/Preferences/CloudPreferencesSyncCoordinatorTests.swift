@@ -6,7 +6,7 @@ import MacToolsPluginKit
 final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
     func testExportFailurePreservesCanonicalCloudSnapshot() async throws {
         let directory = makeTemporaryDirectoryURL()
-        let coordinator = CloudPreferencesSyncCoordinator(userDefaults: makeDefaults(), debounceDelay: .seconds(60))
+        let coordinator = makeCoordinator(debounceDelay: .seconds(60))
         let good = makeBackup(marker: "last-good")
         coordinator.snapshotProvider = { good }
         coordinator.setSyncDirectoryURL(directory)
@@ -35,13 +35,28 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         super.tearDown()
     }
 
+    private func makeCoordinator(
+        userDefaults: UserDefaults? = nil,
+        stateFileURL: URL? = nil,
+        debounceDelay: Duration = .seconds(60),
+        writeQueue: DispatchQueue = DispatchQueue(label: "CloudPreferencesSyncCoordinatorTests.writer"),
+        readSnapshot: @escaping @Sendable (URL) async throws -> Data = { url in
+            try Data(contentsOf: url)
+        }
+    ) -> CloudPreferencesSyncCoordinator {
+        CloudPreferencesSyncCoordinator(
+            userDefaults: userDefaults ?? makeDefaults(),
+            stateFileURL: stateFileURL ?? makeTemporaryDirectoryURL().appendingPathComponent("folder-states.json"),
+            debounceDelay: debounceDelay,
+            writeQueue: writeQueue,
+            readSnapshot: readSnapshot
+        )
+    }
+
     func testExportCreatesVersionedSnapshotAtomically() async throws {
         let defaults = makeDefaults()
         let directory = makeTemporaryDirectoryURL()
-        let coordinator = CloudPreferencesSyncCoordinator(
-            userDefaults: defaults,
-            debounceDelay: .zero
-        )
+        let coordinator = makeCoordinator(userDefaults: defaults, debounceDelay: .zero)
         coordinator.snapshotProvider = { [unowned self] in
             self.makeBackup(marker: "test-plugin-a")
         }
@@ -79,7 +94,7 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         let syncFile = directory.appendingPathComponent(CloudPreferencesSnapshot.defaultFileName)
         try remoteSnapshot.encodedJSON().write(to: syncFile, options: .atomic)
 
-        let coordinator = CloudPreferencesSyncCoordinator(
+        let coordinator = makeCoordinator(
             userDefaults: defaults,
             debounceDelay: .zero,
             readSnapshot: { url in
@@ -117,10 +132,7 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
     func testIncomingOlderSnapshotIsRejected() async throws {
         let defaults = makeDefaults()
         let directory = makeTemporaryDirectoryURL()
-        let coordinator = CloudPreferencesSyncCoordinator(
-            userDefaults: defaults,
-            debounceDelay: .zero
-        )
+        let coordinator = makeCoordinator(userDefaults: defaults, debounceDelay: .zero)
 
         var currentMarker = "newer-local"
         coordinator.snapshotProvider = { [unowned self] in
@@ -162,10 +174,7 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
     func testSelfDeviceEchoIsIgnored() async throws {
         let defaults = makeDefaults()
         let directory = makeTemporaryDirectoryURL()
-        let coordinator = CloudPreferencesSyncCoordinator(
-            userDefaults: defaults,
-            debounceDelay: .zero
-        )
+        let coordinator = makeCoordinator(userDefaults: defaults, debounceDelay: .zero)
 
         var importedBackup: PreferencesBackup?
         coordinator.importHandler = { backup in
@@ -320,20 +329,14 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         let directory = makeTemporaryDirectoryURL()
 
         let defaultsA = makeDefaults()
-        let coordinatorA = CloudPreferencesSyncCoordinator(
-            userDefaults: defaultsA,
-            debounceDelay: .zero
-        )
-        var backupA = makeBackup(marker: "from-mac-a", appearance: .dark)
+        let coordinatorA = makeCoordinator(userDefaults: defaultsA, debounceDelay: .zero)
+        let backupA = makeBackup(marker: "from-mac-a", appearance: .dark)
         coordinatorA.snapshotProvider = { backupA }
         coordinatorA.setSyncDirectoryURL(directory)
         coordinatorA.setEnabled(true)
 
         let defaultsB = makeDefaults()
-        let coordinatorB = CloudPreferencesSyncCoordinator(
-            userDefaults: defaultsB,
-            debounceDelay: .zero
-        )
+        let coordinatorB = makeCoordinator(userDefaults: defaultsB, debounceDelay: .zero)
         var importedAtB: PreferencesBackup?
         coordinatorB.importHandler = { backup in
             importedAtB = backup
@@ -350,7 +353,7 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinatorB.currentGeneration, 1)
 
         // Now Device B modifies preferences and exports
-        var backupB = makeBackup(marker: "from-mac-b", appearance: .light)
+        let backupB = makeBackup(marker: "from-mac-b", appearance: .light)
         coordinatorB.snapshotProvider = { backupB }
         try await coordinatorB.syncNow()
         XCTAssertEqual(coordinatorB.currentGeneration, 2)
@@ -384,7 +387,8 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         let remote = CloudPreferencesSnapshot(generation: 2, deviceID: "remote", deviceName: "Remote",
             parentDocumentID: shared.documentID, backup: makeBackup(marker: "remote-edit", panelConfiguration: MenuBarPanelConfiguration()))
         try remote.encodedJSON().write(to: directory.appendingPathComponent(CloudPreferencesSnapshot.defaultFileName))
-        let coordinator = CloudPreferencesSyncCoordinator(userDefaults: defaults, debounceDelay: .seconds(60))
+        let stateURL = makeTemporaryDirectoryURL().appendingPathComponent("folder-states.json")
+        let coordinator = makeCoordinator(userDefaults: defaults, stateFileURL: stateURL, debounceDelay: .seconds(60))
         var imports = 0
         coordinator.snapshotProvider = { current }
         coordinator.importHandler = { current = $0; imports += 1 }
@@ -395,8 +399,8 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(imports, 1)
         XCTAssertEqual(current.pluginDisplay.orderedPluginIDs, ["remote-edit"])
         XCTAssertEqual(coordinator.currentGeneration, 2)
-        XCTAssertNil(try savedState(defaults, directory: directory).pending)
-        XCTAssertNil(try savedState(defaults, directory: directory).conflict)
+        XCTAssertNil(try savedState(at: stateURL, directory: directory).pending)
+        XCTAssertNil(try savedState(at: stateURL, directory: directory).conflict)
         XCTAssertEqual(try readSnapshot(in: directory).documentID, remote.documentID)
     }
 
@@ -484,7 +488,8 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         let directory = makeTemporaryDirectoryURL()
         let defaults = configuredDefaults(directory: directory)
         var local = makeBackup(marker: "base")
-        let first = CloudPreferencesSyncCoordinator(userDefaults: defaults, debounceDelay: .seconds(60))
+        let stateURL = makeTemporaryDirectoryURL().appendingPathComponent("folder-states.json")
+        let first = makeCoordinator(userDefaults: defaults, stateFileURL: stateURL, debounceDelay: .seconds(60))
         first.snapshotProvider = { local }
         try await first.syncNow()
         local = makeBackup(marker: "pending-local")
@@ -493,13 +498,13 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(try readSnapshot(in: directory).backup.pluginDisplay.orderedPluginIDs, ["base"])
         let remote = CloudPreferencesSnapshot(generation: 2, deviceID: "remote", deviceName: "Remote", backup: makeBackup(marker: "remote-change"))
         try remote.encodedJSON().write(to: directory.appendingPathComponent(CloudPreferencesSnapshot.defaultFileName))
-        let reopened = CloudPreferencesSyncCoordinator(userDefaults: defaults, debounceDelay: .seconds(60))
+        let reopened = makeCoordinator(userDefaults: defaults, stateFileURL: stateURL, debounceDelay: .seconds(60))
         reopened.snapshotProvider = { local }
         reopened.importHandler = { local = $0 }
         try await reopened.syncNow()
         XCTAssertEqual(reopened.status, .conflict(deviceName: "Remote"))
         reopened.flushPendingExportBeforeTermination()
-        let third = CloudPreferencesSyncCoordinator(userDefaults: defaults, debounceDelay: .seconds(60))
+        let third = makeCoordinator(userDefaults: defaults, stateFileURL: stateURL, debounceDelay: .seconds(60))
         third.snapshotProvider = { local }
         third.importHandler = { local = $0 }
         defer { third.setEnabled(false) }
@@ -507,7 +512,7 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         try await third.resolveConflict(.shared)
         XCTAssertEqual(local.pluginDisplay.orderedPluginIDs, ["remote-change"])
         XCTAssertEqual(try readSnapshot(in: directory).documentID, remote.documentID)
-        let saved = try savedState(defaults, directory: directory)
+        let saved = try savedState(at: stateURL, directory: directory)
         XCTAssertEqual(saved.lastResolvedConflict?.local.pluginDisplay.orderedPluginIDs, ["pending-local"])
         XCTAssertEqual(saved.lastResolvedConflict?.shared.documentID, remote.documentID)
         XCTAssertNil(saved.conflict)
@@ -562,10 +567,10 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         return defaults
     }
 
-    private func savedState(_ defaults: UserDefaults, directory: URL) throws -> CloudPreferencesSyncState {
-        let dictionary = try XCTUnwrap(defaults.dictionary(forKey: CloudPreferencesSyncCoordinator.stateUserDefaultsKey))
-        let data = try XCTUnwrap(dictionary[directory.path] as? Data)
-        return try JSONDecoder().decode(CloudPreferencesSyncState.self, from: data)
+    private func savedState(at stateURL: URL, directory: URL) throws -> CloudPreferencesSyncState {
+        let data = try Data(contentsOf: stateURL)
+        let states = try JSONDecoder().decode([String: CloudPreferencesSyncState].self, from: data)
+        return try XCTUnwrap(states[directory.path])
     }
 
     func testConflictChoiceRechecksSharedVersionBeforeApplying() async throws {
@@ -608,7 +613,8 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
             let defaults = makeDefaults()
             defaults.set(true, forKey: CloudPreferencesSyncCoordinator.enabledUserDefaultsKey)
             defaults.set(directory.path, forKey: CloudPreferencesSyncCoordinator.directoryPathUserDefaultsKey)
-            let coordinator = CloudPreferencesSyncCoordinator(userDefaults: defaults, debounceDelay: .seconds(60))
+            let stateURL = makeTemporaryDirectoryURL().appendingPathComponent("folder-states.json")
+            let coordinator = makeCoordinator(userDefaults: defaults, stateFileURL: stateURL, debounceDelay: .seconds(60))
             defer { coordinator.setEnabled(false) }
             coordinator.snapshotProvider = { self.makeBackup(marker: "local") }
             coordinator.importHandler = { _ in throw CocoaError(.fileWriteUnknown) }
@@ -623,7 +629,7 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
             coordinator.flushPendingExportBeforeTermination()
             XCTAssertEqual(try Data(contentsOf: snapshotURL), originalData)
 
-            let retry = CloudPreferencesSyncCoordinator(userDefaults: defaults, debounceDelay: .seconds(60))
+            let retry = makeCoordinator(userDefaults: defaults, stateFileURL: stateURL, debounceDelay: .seconds(60))
             defer { retry.setEnabled(false) }
             var imported: PreferencesBackup?
             retry.snapshotProvider = { self.makeBackup(marker: "local") }
@@ -644,10 +650,104 @@ final class CloudPreferencesSyncCoordinatorTests: XCTestCase {
         let defaults = makeDefaults()
         defaults.set(true, forKey: CloudPreferencesSyncCoordinator.enabledUserDefaultsKey)
         defaults.set(directory.path, forKey: CloudPreferencesSyncCoordinator.directoryPathUserDefaultsKey)
-        return CloudPreferencesSyncCoordinator(
-            userDefaults: defaults, debounceDelay: debounceDelay,
-            writeQueue: writeQueue, readSnapshot: readSnapshot
+        return makeCoordinator(
+            userDefaults: defaults,
+            debounceDelay: debounceDelay,
+            writeQueue: writeQueue,
+            readSnapshot: readSnapshot
         )
+    }
+
+    func testCommittedChangeDefersSnapshotAndMigratesLegacyUserDefaultsState() async throws {
+        let directory = makeTemporaryDirectoryURL()
+        let defaults = configuredDefaults(directory: directory)
+        let stateURL = makeTemporaryDirectoryURL().appendingPathComponent("folder-states.json")
+        let baseline = makeBackup(marker: "legacy-base")
+        let shared = CloudPreferencesSnapshot(
+            generation: 1,
+            deviceID: "device-a",
+            deviceName: "Mac A",
+            backup: baseline
+        )
+        try shared.encodedJSON().write(to: directory.appendingPathComponent(CloudPreferencesSnapshot.defaultFileName))
+        let legacyState = CloudPreferencesSyncState(shared: shared, localBaseline: baseline)
+        defaults.set(
+            [directory.path: try JSONEncoder().encode(legacyState)],
+            forKey: CloudPreferencesSyncCoordinator.stateUserDefaultsKey
+        )
+
+        var exportCalls = 0
+        let coordinator = makeCoordinator(userDefaults: defaults, stateFileURL: stateURL, debounceDelay: .seconds(60))
+        defer { coordinator.setEnabled(false) }
+        var local = makeBackup(marker: "updated-local")
+        coordinator.snapshotProvider = {
+            exportCalls += 1
+            return local
+        }
+
+        XCTAssertNil(defaults.object(forKey: CloudPreferencesSyncCoordinator.stateUserDefaultsKey))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stateURL.path))
+
+        coordinator.committedPreferencesDidChange()
+        XCTAssertEqual(exportCalls, 0)
+        XCTAssertEqual(coordinator.status, .pending)
+
+        try await coordinator.syncNow()
+        XCTAssertEqual(exportCalls, 1)
+        XCTAssertEqual(try readSnapshot(in: directory).backup.pluginDisplay.orderedPluginIDs, ["updated-local"])
+        local = makeBackup(marker: "updated-local")
+        coordinator.flushPendingExportBeforeTermination()
+        XCTAssertEqual(exportCalls, 1)
+    }
+
+    func testSwitchingFoldersDoesNotLeakPendingRevisionAsConflict() async throws {
+        let firstDirectory = makeTemporaryDirectoryURL()
+        let secondDirectory = makeTemporaryDirectoryURL()
+        let remote = CloudPreferencesSnapshot(
+            generation: 3,
+            deviceID: "remote-mac",
+            deviceName: "Other Mac",
+            backup: makeBackup(marker: "remote-second")
+        )
+        try remote.encodedJSON().write(
+            to: secondDirectory.appendingPathComponent(CloudPreferencesSnapshot.defaultFileName)
+        )
+
+        var local = makeBackup(marker: "local-first")
+        let coordinator = makeCoordinator(debounceDelay: .seconds(60))
+        defer { coordinator.setEnabled(false) }
+        coordinator.snapshotProvider = { local }
+        coordinator.importHandler = { local = $0 }
+        coordinator.setSyncDirectoryURL(firstDirectory)
+        coordinator.setEnabled(true)
+        try await coordinator.syncNow()
+
+        local = makeBackup(marker: "uncommitted-first")
+        coordinator.committedPreferencesDidChange()
+
+        coordinator.setSyncDirectoryURL(secondDirectory)
+        try await coordinator.syncNow()
+
+        XCTAssertEqual(local.pluginDisplay.orderedPluginIDs, ["remote-second"])
+        XCTAssertTrue(coordinator.status.isSynced)
+    }
+
+    func testCorruptStateFilePreventsOverwritingOtherFolderEntries() async throws {
+        let directory = makeTemporaryDirectoryURL()
+        let stateURL = makeTemporaryDirectoryURL().appendingPathComponent("folder-states.json")
+        let corrupt = Data("{not-json".utf8)
+        try corrupt.write(to: stateURL)
+
+        let defaults = configuredDefaults(directory: directory)
+        let coordinator = makeCoordinator(userDefaults: defaults, stateFileURL: stateURL, debounceDelay: .seconds(60))
+        defer { coordinator.setEnabled(false) }
+        coordinator.snapshotProvider = { self.makeBackup(marker: "local") }
+
+        do {
+            try await coordinator.syncNow()
+            XCTFail("Corrupt state file must not be overwritten")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: stateURL), corrupt)
     }
 
     private func readSnapshot(in directory: URL) throws -> CloudPreferencesSnapshot {
