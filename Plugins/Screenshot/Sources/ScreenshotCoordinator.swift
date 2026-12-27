@@ -27,13 +27,11 @@ final class ScreenshotCoordinator {
         overlayPool = CaptureOverlayPool(environment: environment)
     }
 
-    func prepareCaptureSurfaces() { overlayPool.prepare() }
-
     func refreshDisplayTopology() {
         controller?.dismiss()
         if #available(macOS 15, *), let recorder = recorder as? Recorder { recorder.displayTopologyChanged() }
         scrollSession?.displayTopologyChanged()
-        overlayPool.prepare()
+        overlayPool.release()
     }
 
     func capture(quick: Bool) {

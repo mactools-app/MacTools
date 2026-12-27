@@ -231,7 +231,6 @@ final class ScreenshotPlugin: MacToolsPlugin, PluginActionProviding, PluginActio
     func activate(context: PluginRuntimeContext) {
         isActive = true
         refresh()
-        coordinator.prepareCaptureSurfaces()
         onStateChange?()
     }
 

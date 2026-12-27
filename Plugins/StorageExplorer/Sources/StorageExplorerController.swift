@@ -83,8 +83,14 @@ public final class StorageExplorerController: ObservableObject {
     private var cacheInvalidationTask: Task<Void, Never>?
     private var cachedPreviewTask: Task<Void, Never>?
     private var cacheSaveTask: Task<Void, Never>?
+    static let idleMemoryEvictionDelay: Duration = .seconds(60)
     private var snapshotCacheRootPath: String?
     private var pendingPresentationReadyRevision: Int?
+    private var pendingCacheSaveCount = 0
+    var hasPendingCacheSave: Bool { pendingCacheSaveCount > 0 }
+    private var isWorkspaceVisible = false
+    private var idleEvictionTask: Task<Void, Never>?
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     public init(scanner: any StorageExplorerScanning = StorageExplorerScanner(publishesItems: false),
                 safetyPolicy: StorageExplorerSafetyPolicy = StorageExplorerSafetyPolicy(),
@@ -94,6 +100,12 @@ public final class StorageExplorerController: ObservableObject {
         self.safetyPolicy = safetyPolicy
         self.copy = copy
         self.snapshotCache = snapshotCache
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.evictInMemoryDataIfIdle() }
+        }
+        source.resume()
+        memoryPressureSource = source
     }
 
     deinit {
@@ -101,6 +113,44 @@ public final class StorageExplorerController: ObservableObject {
         presentationTask?.cancel()
         cachedPreviewTask?.cancel()
         cacheSaveTask?.cancel()
+        idleEvictionTask?.cancel()
+        memoryPressureSource?.cancel()
+    }
+
+    public func setWorkspaceVisible(_ visible: Bool) {
+        isWorkspaceVisible = visible
+        idleEvictionTask?.cancel()
+        idleEvictionTask = nil
+        if visible {
+            if snapshot.items.isEmpty, scanState == .completed, let rootURL = scanRootURL {
+                loadCachedPreview(for: rootURL.path, generation: generation, asPreview: false)
+            }
+            return
+        }
+        idleEvictionTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: Self.idleMemoryEvictionDelay)) != nil else { return }
+            self?.evictInMemoryDataIfIdle()
+        }
+    }
+
+    func evictInMemoryDataIfIdle() {
+        guard !isWorkspaceVisible, !isScanning, !isConfirmingTrash, !isExecutingTrash,
+              snapshotCache != nil, cacheSaveTask == nil else { return }
+        guard !snapshot.items.isEmpty || !rows.isEmpty || !chartRows.isEmpty
+            || !mapRootItems.isEmpty || !hierarchyNodes.isEmpty else {
+            return
+        }
+        presentationRevision += 1
+        presentationTask?.cancel()
+        presentationTask = nil
+        cachedPreviewTask?.cancel()
+        cachedPreviewTask = nil
+        snapshot = StorageExplorerSnapshot(rootPath: scanRootURL?.path ?? "")
+        currentPath = nil
+        navigationStack = []
+        selectedPath = nil
+        clearPresentationForNavigation()
+        scheduleCacheReset()
     }
 
     public var isScanning: Bool { if case .scanning = scanState { true } else { false } }
@@ -205,21 +255,36 @@ public final class StorageExplorerController: ObservableObject {
         }
     }
 
-    private func loadCachedPreview(for rootPath: String, generation id: UUID) {
+    private func loadCachedPreview(for rootPath: String, generation id: UUID, asPreview: Bool = true) {
         guard let snapshotCache else { return }
+        cachedPreviewTask?.cancel()
         cachedPreviewTask = Task { [weak self] in
-            guard let cached = await snapshotCache.load(rootPath: rootPath),
-                  !Task.isCancelled,
+            let cached = await snapshotCache.load(rootPath: rootPath)
+            guard !Task.isCancelled,
                   let self,
                   self.generation == id,
-                  self.isScanning,
+                  self.isScanning == asPreview,
                   self.snapshot.items.isEmpty
             else { return }
+            guard let cached else {
+                if !asPreview {
+                    self.scanState = .idle
+                    self.basket = []
+                    self.reviewItems = []
+                    self.scanCompletedAt = nil
+                    self.status.progress = StorageExplorerScanProgress()
+                }
+                return
+            }
             self.snapshot = cached.snapshot
             self.currentPath = cached.snapshot.rootPath
-            self.isShowingCachedPreview = true
-            self.cachedPreviewDate = cached.completedAt
-            self.selectedPath = nil
+            self.isShowingCachedPreview = asPreview
+            self.cachedPreviewDate = asPreview ? cached.completedAt : nil
+            if asPreview {
+                self.selectedPath = nil
+            } else {
+                self.status.progress = cached.snapshot.progress
+            }
             self.rebuildNavigation()
             self.refreshPresentation()
         }
@@ -228,10 +293,17 @@ public final class StorageExplorerController: ObservableObject {
     private func saveSnapshotToCache(_ snapshot: StorageExplorerSnapshot, completedAt: Date, rootPath: String) {
         guard let snapshotCache else { return }
         snapshotCacheRootPath = rootPath
+        pendingCacheSaveCount += 1
         let previous = cacheSaveTask
-        cacheSaveTask = Task {
+        cacheSaveTask = Task { [weak self] in
             // Serialize saves so an older scan cannot overwrite a snapshot adjusted after Trash.
             if let previous { await previous.value }
+            defer {
+                if let self {
+                    self.pendingCacheSaveCount -= 1
+                    if self.pendingCacheSaveCount == 0 { self.cacheSaveTask = nil }
+                }
+            }
             guard !Task.isCancelled else { return }
             await snapshotCache.save(snapshot: snapshot, completedAt: completedAt, rootPath: rootPath)
         }
@@ -344,6 +416,7 @@ public final class StorageExplorerController: ObservableObject {
                     metric: metric, query: query, sort: sort, ascending: ascending,
                     excluding: basket, otherName: otherName, locale: locale)
             }.value
+            guard !Task.isCancelled else { return }
             self.presentationTask = nil
             if revision == self.presentationRevision && generation == self.generation
                 && directory == self.currentPath && mode == self.mode && metric == self.metric

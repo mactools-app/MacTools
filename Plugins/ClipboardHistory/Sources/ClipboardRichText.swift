@@ -17,6 +17,8 @@ enum ClipboardRichText {
         return nil
     }
 
+    /// Decodes RTF and RTFD representations only. HTML returns `nil` here and must be
+    /// converted out-of-process through `PasteboardReaderHelper`.
     static func attributedString(
         for representation: ClipboardStoredRepresentation
     ) -> NSAttributedString? {
@@ -27,7 +29,7 @@ enum ClipboardRichText {
         case ClipboardRepresentationType.rtf:
             documentType = .rtf
         case ClipboardRepresentationType.html:
-            return ClipboardHTMLImport.attributedString(from: representation.data)
+            return nil
         default:
             return nil
         }
@@ -65,7 +67,7 @@ enum ClipboardRichTextColorDetection {
         guard needsImport(payload) else { return .checked(nil) }
         let resolution = await ClipboardRichTextInterpretation.resolve(payload, for: .color, htmlReader: htmlReader)
         switch resolution.outcome {
-        case let .imported(literal, _): return .checked(literal, htmlHelperResponded: resolution.htmlHelperResponded)
+        case let .imported(literal, _, _): return .checked(literal, htmlHelperResponded: resolution.htmlHelperResponded)
         case .noDocument: return .checked(nil, htmlHelperResponded: resolution.htmlHelperResponded)
         case .retryableFailure: return .retryableFailure
         case .unavailable: return .unchecked
@@ -79,16 +81,25 @@ enum ClipboardRichTextInterpretation {
 
     enum Purpose {
         case color
+        case plainText
         case preview(fallbackText: String)
 
         var previewFallbackText: String? {
             if case let .preview(fallbackText) = self { return fallbackText }
             return nil
         }
+
+        var requestKind: ClipboardPasteboardReaderRequest.Kind {
+            switch self {
+            case .color: .verifyHTMLColor
+            case .plainText: .extractHTMLPlainText
+            case .preview: .renderHTMLPreview
+            }
+        }
     }
 
     enum Outcome {
-        case imported(colorLiteral: String?, preview: ClipboardRichTextPreviewResult?)
+        case imported(colorLiteral: String?, preview: ClipboardRichTextPreviewResult?, plainText: String? = nil)
         case noDocument(exceedsLimit: Bool)
         case retryableFailure
         case unavailable
@@ -115,9 +126,11 @@ enum ClipboardRichTextInterpretation {
                 let response: ClipboardPasteboardReaderResponse
                 do {
                     response = try await htmlReader.read(.init(
-                        kind: fallback == nil ? .verifyHTMLColor : .renderHTMLPreview,
+                        kind: purpose.requestKind,
                         pasteboardName: "",
-                        maximumByteCount: fallback == nil ? 0 : ClipboardPasteboardReaderWire.maximumHTMLPreviewByteCount,
+                        maximumByteCount: purpose.requestKind == .renderHTMLPreview
+                            ? ClipboardPasteboardReaderWire.maximumHTMLPreviewByteCount
+                            : (purpose.requestKind == .extractHTMLPlainText ? representation.data.count : 0),
                         expectedChangeCount: 0, html: representation.data
                     ))
                 } catch is CancellationError {
@@ -127,12 +140,21 @@ enum ClipboardRichTextInterpretation {
                 }
                 htmlHelperResponded = true
                 if response.status == .empty { continue }
+                if case .plainText = purpose {
+                    return .init(
+                        outcome: response.status == .payload
+                            ? .imported(colorLiteral: nil, preview: nil, plainText: response.formattedText)
+                            : .unavailable,
+                        htmlHelperResponded: true
+                    )
+                }
                 return .init(outcome: interpretHTMLResponse(response, fallbackText: fallback), htmlHelperResponded: true)
             }
             if let imported = ClipboardRichText.attributedString(for: representation) {
                 return .init(outcome: .imported(
                     colorLiteral: ClipboardRichTextColorDetection.validatedLiteral(imported.string),
-                    preview: fallback.map { ClipboardRichTextPreviewPolicy.formatPreview(imported, fallbackText: $0) }
+                    preview: fallback.map { ClipboardRichTextPreviewPolicy.formatPreview(imported, fallbackText: $0) },
+                    plainText: imported.string
                 ), htmlHelperResponded: htmlHelperResponded)
             }
         }
@@ -202,6 +224,16 @@ enum ClipboardRichTextInterpretation {
         guard allowsPlainTextRichImport(representations) else { return nil }
         return ClipboardRichText.attributedString(for: representations)?.string
     }
+
+    static func visibleTextForPlainTextConversion(
+        _ payload: ClipboardHistoryPayload,
+        htmlReader: ClipboardPasteboardReaderProcess?
+    ) async -> String? {
+        guard allowsPlainTextRichImport(richRepresentations(in: payload)) else { return nil }
+        let resolution = await resolve(payload, for: .plainText, htmlReader: htmlReader)
+        guard case let .imported(_, _, plainText) = resolution.outcome else { return nil }
+        return plainText
+    }
 }
 
 enum ClipboardRichTextPreviewResult: Sendable {
@@ -257,7 +289,7 @@ enum ClipboardRichTextPreviewLoader {
             )
             guard !Task.isCancelled else { return .init(preview: .unavailable) }
             switch resolution.outcome {
-            case let .imported(color, preview):
+            case let .imported(color, preview, _):
                 guard let preview else { return .init(preview: .unavailable) }
                 guard !item.hasCheckedRichTextColor,
                       color != nil || item.needsRichTextColorVerification,
@@ -321,6 +353,18 @@ enum ClipboardPlainTextConversion {
     static func visibleText(for payload: ClipboardHistoryPayload) -> String? {
         if let richText = ClipboardRichTextInterpretation.visibleTextForPlainTextConversion(payload),
            let text = nonempty(richText) {
+            return text
+        }
+        return nonempty(payload.plainText ?? "")
+    }
+
+    static func visibleText(
+        for payload: ClipboardHistoryPayload,
+        htmlReader: ClipboardPasteboardReaderProcess?
+    ) async -> String? {
+        if let richText = await ClipboardRichTextInterpretation.visibleTextForPlainTextConversion(
+            payload, htmlReader: htmlReader
+        ), let text = nonempty(richText) {
             return text
         }
         return nonempty(payload.plainText ?? "")
@@ -395,6 +439,30 @@ enum ClipboardPlainTextConversion {
             candidate = item.imageSearchText ?? ""
         }
         return nonempty(candidate)
+    }
+
+    static func text(
+        for item: ClipboardHistoryItem,
+        htmlReader: ClipboardPasteboardReaderProcess?
+    ) async -> String? {
+        if item.kind == .richText {
+            if let payload = try? await item.loadPayloadAsync() {
+                return await completeText(for: item, payload: payload, htmlReader: htmlReader)
+            }
+            return nonempty(item.text)
+        }
+        return text(for: item)
+    }
+
+    static func completeText(
+        for item: ClipboardHistoryItem,
+        payload: ClipboardHistoryPayload,
+        htmlReader: ClipboardPasteboardReaderProcess?
+    ) async -> String? {
+        guard item.kind == .richText else {
+            return completeText(for: item, payload: payload)
+        }
+        return await visibleText(for: payload, htmlReader: htmlReader)
     }
 
     private static func nonempty(_ text: String) -> String? {

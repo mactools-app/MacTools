@@ -71,7 +71,8 @@ final class ClipboardHistoryExportCoordinator {
                     item: item,
                     payload: payload,
                     plan: plan,
-                    baseName: baseName
+                    baseName: baseName,
+                    htmlReader: self.historyController.htmlTextReader
                 )
                 try Task.checkCancellation()
                 let writtenURLs: [URL]

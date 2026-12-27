@@ -1012,6 +1012,7 @@ final class ClipboardHistoryPanelModel: ObservableObject {
     @Published private(set) var previewResetRevision: UInt = 0
     @Published private(set) var isPreviewPresentationActive = false
     @Published private(set) var runtimeStatus = RuntimeStatus.loading
+    @Published var detailMetadataByItemID: [UUID: ClipboardHistoryDetailMetadata] = [:]
     private(set) var historyClearCompletionRevision: UInt = 0
 
     private var allItems: [ClipboardHistoryItem] = []
@@ -2499,7 +2500,9 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
     private var isPositioningPanel = false
     private var positionTracker = ClipboardHistoryPanelPositionTracker()
     private var pendingPanelPosition: (screenID: String, position: ClipboardHistoryPanelPosition)?
+    static let idleCacheEvictionDelay: Duration = .seconds(60)
     private var positionSaveTask: Task<Void, Never>?
+    private var idleCacheEvictionTask: Task<Void, Never>?
     private let previewCache = ClipboardEmbeddedPreviewCache()
     private let rowThumbnailCache = ClipboardEmbeddedPreviewCache.rowThumbnails()
     private let richTextPreviewCache: ClipboardRichTextPreviewCache
@@ -2677,6 +2680,8 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
     }
 
     private func reactivate(_ panel: KeyablePanel) {
+        idleCacheEvictionTask?.cancel()
+        idleCacheEvictionTask = nil
         refreshFiltersAfterExternalInteraction()
         previousApplicationState.beginPresentation(
             frontmostApplication: NSWorkspace.shared.frontmostApplication,
@@ -2698,6 +2703,8 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
     }
 
     func show(initialMode: ClipboardPanelMode? = nil) {
+        idleCacheEvictionTask?.cancel()
+        idleCacheEvictionTask = nil
         if initialMode == nil, let panel, panel.isVisible {
             reactivate(panel)
             return
@@ -2757,7 +2764,8 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
 
     private func updatePreviewVisibility(_ showsPreview: Bool) {
         if !showsPreview {
-            previewPasteboard.htmlPreviewReader?.stopImmediately()
+            let previewReader = previewPasteboard.htmlPreviewReader
+            Task { await previewReader?.stopIfIdle() }
             previewCache.cancelPendingLoads()
             richTextPreviewCache.invalidatePendingLoad()
         }
@@ -2852,11 +2860,10 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         savePendingPanelPosition()
         model.cancelPresentationPreparation()
         model.resetPreviewPresentation()
-        previewPasteboard.htmlPreviewReader?.stopImmediately()
+        let previewReader = previewPasteboard.htmlPreviewReader
+        Task { await previewReader?.stopIfIdle() }
         if discardsPreviews {
-            previewCache.removeAll()
-            rowThumbnailCache.removeAll()
-            richTextPreviewCache.removeAll()
+            clearPreviewCaches()
         } else {
             previewCache.cancelPendingLoads()
             rowThumbnailCache.cancelPendingLoads()
@@ -2873,6 +2880,9 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         model.dismissActionMenu()
         panel?.orderOut(nil)
         removeKeyMonitor()
+        if !discardsPreviews {
+            scheduleIdleCacheEviction()
+        }
         if shouldRestore { previousApplication?.activate(options: []) }
     }
 
@@ -2881,7 +2891,8 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         windowSnapCoordinator.cancelDragging()
         savePendingPanelPosition()
         model.resetPreviewPresentation()
-        previewPasteboard.htmlPreviewReader?.stopImmediately()
+        let previewReader = previewPasteboard.htmlPreviewReader
+        Task { await previewReader?.stopIfIdle() }
         previewCache.cancelPendingLoads()
         rowThumbnailCache.cancelPendingLoads()
         richTextPreviewCache.invalidatePendingLoad()
@@ -2894,8 +2905,30 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         actionPaletteController.dismiss(notify: false)
         model.dismissActionMenu()
         removeKeyMonitor()
+        scheduleIdleCacheEviction()
         let previousApplication = previousApplicationState.consume()
         if shouldRestore { previousApplication?.activate(options: []) }
+    }
+
+    private func scheduleIdleCacheEviction() {
+        idleCacheEvictionTask?.cancel()
+        idleCacheEvictionTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: Self.idleCacheEvictionDelay)) != nil else { return }
+            self?.evictIdleCaches()
+        }
+    }
+
+    func evictIdleCaches() {
+        idleCacheEvictionTask = nil
+        guard !isVisible else { return }
+        clearPreviewCaches()
+    }
+
+    private func clearPreviewCaches() {
+        previewCache.removeAll()
+        rowThumbnailCache.removeAll()
+        richTextPreviewCache.removeAll()
+        model.detailMetadataByItemID.removeAll()
     }
 
     func windowWillMove(_ notification: Notification) {
@@ -3265,8 +3298,9 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
                 } catch {
                     return nil
                 }
-                guard let text = ClipboardPlainTextConversion.text(for: item),
-                      !text.isEmpty else { return nil }
+                guard let text = await ClipboardPlainTextConversion.text(
+                    for: item, htmlReader: historyController.htmlTextReader
+                ), !text.isEmpty else { return nil }
                 item.discardCachedPayloadIfReloadable()
                 parts.append(text)
                 historyItemIDs.append(id)
@@ -3738,6 +3772,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         // until dispatch so reopening the panel or stopping the plugin invalidates it.
         removeKeyMonitor()
         panel?.orderOut(nil)
+        scheduleIdleCacheEviction()
         itemActionTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.finishItemAction(token) }
@@ -3875,6 +3910,7 @@ final class ClipboardHistoryPanelController: NSObject, NSWindowDelegate {
         historyController.releasePayloadIfReloadable(id: model.selectedItemID)
         panel?.orderOut(nil)
         removeKeyMonitor()
+        scheduleIdleCacheEviction()
         return true
     }
 
@@ -4329,7 +4365,6 @@ struct ClipboardHistoryPanelView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var presentedActionContext: ClipboardHistoryPanelActionContext?
     @State private var clearRequest: ClipboardHistoryClearRequest?
-    @State private var detailMetadataByItemID: [UUID: ClipboardHistoryDetailMetadata] = [:]
     @State private var shortcutDisplayRevision: UInt = 0
     @State private var snippetEditorDraft: ClipboardSnippetDraft?
     @State private var savedMetadataDraft: ClipboardSavedMetadataDraft?
@@ -7133,7 +7168,7 @@ struct ClipboardHistoryPanelView: View {
     private func detailMetadataLine(_ item: ClipboardHistoryItem) -> some View {
         let title = detailMetadataTitle(
             item,
-            metadata: detailMetadataByItemID[item.id]
+            metadata: model.detailMetadataByItemID[item.id]
         )
         return Text(title)
             .font(PluginSettingsTheme.Typography.rowDescription)
@@ -7143,7 +7178,7 @@ struct ClipboardHistoryPanelView: View {
             .help(title)
             .task(id: ClipboardPreviewRequestID(key: ClipboardEmbeddedPreviewKey(item),
                 presentation: model.previewResetRevision, isActive: model.isPreviewPresentationActive)) {
-                guard model.isPreviewPresentationActive, detailMetadataByItemID[item.id] == nil else { return }
+                guard model.isPreviewPresentationActive, model.detailMetadataByItemID[item.id] == nil else { return }
                 switch item.kind {
                 case .image, .pdf, .files, .media:
                     guard await ClipboardPreviewLoadPolicy.waitForSelection() else { return }
@@ -7152,7 +7187,7 @@ struct ClipboardHistoryPanelView: View {
                 }
                 let metadata = await ClipboardHistoryDetailMetadataLoader.load(for: item)
                 guard !Task.isCancelled, model.selectedItemID == item.id else { return }
-                detailMetadataByItemID[item.id] = metadata
+                model.detailMetadataByItemID[item.id] = metadata
             }
     }
 

@@ -6,7 +6,7 @@ import MacToolsPluginKit
 final class ScreenshotEnvironment {
     let storage: any PluginStorage
     private let localization: PluginLocalization
-    private var pins: [PinWindow] = []
+    private(set) var pins: [PinWindow] = []
     private var toast: NSPanel?
     private var toastTask: Task<Void, Never>?
     var savePanel: NSSavePanel?
@@ -108,6 +108,10 @@ final class ScreenshotEnvironment {
         window.makeKey()
     }
 
+    func removePin(_ window: PinWindow) {
+        pins.removeAll { $0 === window }
+    }
+
     func showToast(_ message: String) {
         toastTask?.cancel()
         toast?.orderOut(nil)
@@ -158,7 +162,8 @@ final class ScreenshotEnvironment {
         toast = nil
         savePanel?.cancel(nil)
         savePanel = nil
-        for pin in pins { pin.close() }
+        let openPins = pins
         pins.removeAll()
+        for pin in openPins { pin.close() }
     }
 }

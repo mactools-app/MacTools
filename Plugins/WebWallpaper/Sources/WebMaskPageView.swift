@@ -105,11 +105,13 @@ final class WebMaskPageView: NSView {
     })();
     """
 
+    private static let sharedNonPersistentDataStore = WKWebsiteDataStore.nonPersistent()
+
     init(frame: CGRect, page: WebMaskPage) {
         let configuration = WKWebViewConfiguration()
         // Untrusted mask pages get no persistent cookies, caches or local storage
         // between launches.
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = Self.sharedNonPersistentDataStore
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false

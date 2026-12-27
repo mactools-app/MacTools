@@ -5,9 +5,12 @@ import MacToolsPluginKit
 /// A movable image window retained by the plugin environment until closed or disabled.
 @MainActor
 final class PinWindow: NSWindow {
+    private weak var environment: ScreenshotEnvironment?
+
     /// A result pin, such as an assembled scrolling screenshot, closes after it is copied or saved.
     /// A deliberately pinned image stays on screen after either action.
     init(png: Data, at frame: NSRect, name: String, isResult: Bool = false, environment: ScreenshotEnvironment) {
+        self.environment = environment
         super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         level = .floating
         hasShadow = true
@@ -23,7 +26,11 @@ final class PinWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 
     override func close() {
-        (contentView as? PinView)?.dismissControls()
+        if let view = contentView as? PinView {
+            view.dismissControls()
+            view.image = nil
+        }
+        environment?.removePin(self)
         super.close()
     }
 }

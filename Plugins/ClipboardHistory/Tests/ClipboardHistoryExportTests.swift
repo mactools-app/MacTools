@@ -150,6 +150,38 @@ final class ClipboardHistoryExportTests: XCTestCase {
         XCTAssertTrue(sanitized.contains("href=\"https://example.com\""))
     }
 
+    func testRichHTMLExportPreservesHeaderTagWhenHeadIsAbsent() throws {
+        let fragmentPayload = ClipboardHistoryPayload(pasteboardItems: [
+            ClipboardStoredPasteboardItem(representations: [
+                ClipboardStoredRepresentation(
+                    typeIdentifier: ClipboardRepresentationType.html,
+                    data: Data("<header><h1>Title</h1></header>".utf8)
+                ),
+            ]),
+        ])
+        let fragmentHTML = try XCTUnwrap(String(
+            data: ClipboardRichDocumentExporter.html(for: fragmentPayload),
+            encoding: .utf8
+        ))
+        XCTAssertTrue(fragmentHTML.contains("<head><meta charset=\"utf-8\">"))
+        XCTAssertTrue(fragmentHTML.contains("<body><header><h1>Title</h1></header></body>"))
+
+        let fullPayload = ClipboardHistoryPayload(pasteboardItems: [
+            ClipboardStoredPasteboardItem(representations: [
+                ClipboardStoredRepresentation(
+                    typeIdentifier: ClipboardRepresentationType.html,
+                    data: Data("<html><HEAD lang=\"en\"><title>Doc</title></HEAD><body><header>Top</header></body></html>".utf8)
+                ),
+            ]),
+        ])
+        let fullHTML = try XCTUnwrap(String(
+            data: ClipboardRichDocumentExporter.html(for: fullPayload),
+            encoding: .utf8
+        ))
+        XCTAssertTrue(fullHTML.contains("<HEAD lang=\"en\"><meta charset=\"utf-8\">"))
+        XCTAssertTrue(fullHTML.contains("<header>Top</header>"))
+    }
+
     func testBatchWriteUsesUniqueGroupAndRejectsTraversal() throws {
         let directory = try makeTemporaryDirectory()
         let plan = ClipboardExportPlan(

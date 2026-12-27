@@ -45,4 +45,27 @@ final class StorageExplorerSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.progress.bytesScanned, 75)
         XCTAssertEqual(snapshot.progress.allocatedBytesScanned, 150)
     }
+
+    func testStorageItemOmitsURLWhenEncodedAndDecodesLegacyURLField() throws {
+        let item = StorageItem(
+            name: "archive.zip",
+            path: "/scan/archive.zip",
+            url: URL(fileURLWithPath: "/scan/archive.zip"),
+            isDirectory: false,
+            size: 128,
+            allocatedSize: 256,
+            parentPath: "/scan"
+        )
+        let encoded = try JSONEncoder().encode(item)
+        var jsonObject = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(jsonObject["url"])
+
+        let decoded = try JSONDecoder().decode(StorageItem.self, from: encoded)
+        XCTAssertEqual(decoded.url, URL(fileURLWithPath: "/scan/archive.zip", isDirectory: false))
+
+        jsonObject["url"] = "file:///legacy/ignored"
+        let legacyData = try JSONSerialization.data(withJSONObject: jsonObject)
+        let legacyDecoded = try JSONDecoder().decode(StorageItem.self, from: legacyData)
+        XCTAssertEqual(legacyDecoded.url, URL(fileURLWithPath: "/scan/archive.zip", isDirectory: false))
+    }
 }

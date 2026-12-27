@@ -11,24 +11,33 @@ enum ClipboardRichDocumentExporter {
     private static let contentSecurityPolicy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"
 
     static func html(for payload: ClipboardHistoryPayload) throws -> Data {
-        let attributed = try attributedString(for: payload)
-        let range = NSRange(location: 0, length: attributed.length)
-        let data = try attributed.data(
-            from: range,
-            documentAttributes: [
-                .documentType: NSAttributedString.DocumentType.html,
-                .characterEncoding: String.Encoding.utf8.rawValue,
-            ]
-        )
-        guard var html = String(data: data, encoding: .utf8) else {
-            throw ClipboardExportError.conversionFailed
+        var html: String
+        if let attributed = ClipboardRichText.attributedString(for: payload), attributed.length > 0 {
+            let range = NSRange(location: 0, length: attributed.length)
+            let data = try attributed.data(
+                from: range,
+                documentAttributes: [
+                    .documentType: NSAttributedString.DocumentType.html,
+                    .characterEncoding: String.Encoding.utf8.rawValue,
+                ]
+            )
+            guard let decoded = String(data: data, encoding: .utf8) else {
+                throw ClipboardExportError.conversionFailed
+            }
+            html = embedAttachmentImages(in: decoded, attributedString: attributed)
+        } else if let htmlRep = payload.representations.first(where: {
+            $0.typeIdentifier == ClipboardRepresentationType.html
+        }), let decoded = String(data: htmlRep.data, encoding: .utf8) {
+            html = decoded
+        } else {
+            throw ClipboardExportError.invalidPayload
         }
-        html = embedAttachmentImages(in: html, attributedString: attributed)
         html = sanitizeHTML(html)
-        if html.range(of: "<head", options: .caseInsensitive) != nil {
+        let headTagPattern = #"(?i)<head(?:\s[^>]*)?>"#
+        if html.range(of: headTagPattern, options: .regularExpression) != nil {
             html = html.replacingOccurrences(
-                of: #"(?i)<head([^>]*)>"#,
-                with: "<head$1><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(contentSecurityPolicy)\">",
+                of: headTagPattern,
+                with: "$0<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(contentSecurityPolicy)\">",
                 options: .regularExpression
             )
         } else {

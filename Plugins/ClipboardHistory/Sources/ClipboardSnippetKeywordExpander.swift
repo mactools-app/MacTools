@@ -104,6 +104,7 @@ enum ClipboardSnippetTextElementClassification {
 
 struct ClipboardSnippetKeywordInputState: Sendable {
     private(set) var matcher = ClipboardSnippetKeywordMatcher()
+    private var lastProcessIdentifier: pid_t?
 
     var snippetsByKeyword: [String: UUID] {
         get { matcher.snippetsByKeyword }
@@ -114,6 +115,7 @@ struct ClipboardSnippetKeywordInputState: Sendable {
 
     mutating func reset() {
         matcher.reset()
+        lastProcessIdentifier = nil
     }
 
     mutating func consume(
@@ -122,31 +124,30 @@ struct ClipboardSnippetKeywordInputState: Sendable {
         modifiers: NSEvent.ModifierFlags,
         processIdentifier: pid_t,
         isHostPanelKey: Bool = false,
-        isSecureEventInputEnabled: () -> Bool = { false },
-        classifyEditor: (pid_t) -> ClipboardSnippetSecureTextClassification
+        isSecureEventInputEnabled: () -> Bool = { false }
     ) -> ClipboardSnippetKeywordMatch? {
         guard !isHostPanelKey, !isSecureEventInputEnabled() else {
             reset()
             return nil
         }
+        if lastProcessIdentifier != processIdentifier {
+            matcher.reset()
+            lastProcessIdentifier = processIdentifier
+        }
         let flags = modifiers.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.command) || flags.contains(.control) || keyCode == 48 {
-            reset()
+            matcher.reset()
             return nil
         }
         if text.isEmpty, keyCode != 51 {
-            reset()
+            matcher.reset()
             return nil
         }
 
-        // Avoid Accessibility IPC until an idle matcher sees the beginning of a configured
-        // keyword. Once buffering starts, every character is still classified so a programmatic
-        // focus change into a secure field fails closed before more text is retained.
+        // Buffer keyword prefixes in memory only. Accessibility focus and secure-field
+        // checks run asynchronously inside `expansionScheduler` before any text mutation,
+        // keeping the CGEventTap callback free of synchronous AX IPC.
         guard !matcher.buffer.isEmpty || matcher.canBeginKeyword(with: text) else {
-            return nil
-        }
-        guard classifyEditor(processIdentifier) == .nonSecure else {
-            matcher.reset()
             return nil
         }
         return matcher.consume(text: text, keyCode: keyCode, modifiers: modifiers)
@@ -298,6 +299,9 @@ struct ClipboardSnippetKeywordMatcher: Sendable {
 
 @MainActor
 final class ClipboardSnippetKeywordExpander {
+    private static let accessibilityMessagingTimeout: Float = 0.1
+    private static let maximumFullTextFallbackCharacterCount = 65_536
+
     nonisolated static let eventTapOptionsForTesting: CGEventTapOptions = .listenOnly
     static var isHostPanelKey: Bool {
         guard let window = NSApp?.keyWindow else { return false }
@@ -310,7 +314,6 @@ final class ClipboardSnippetKeywordExpander {
     private var replacementTask: Task<Void, Never>?
     private var replacementTransaction: ClipboardSnippetReplacementTransaction?
     private var inputState = ClipboardSnippetKeywordInputState()
-    private let focusedEditorClassification: (pid_t) -> ClipboardSnippetSecureTextClassification
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var trackedElement: AXUIElement?
@@ -321,18 +324,11 @@ final class ClipboardSnippetKeywordExpander {
         savedLibraryController: ClipboardSavedLibraryController,
         pasteboard _: any ClipboardPasteboardAccess,
         pasteboardReader: ClipboardPasteboardReaderProcess,
-        onPasteboardWrite: @escaping () -> Void = {},
-        focusedEditorClassification: @escaping (pid_t) -> ClipboardSnippetSecureTextClassification = { processIdentifier in
-            guard let element = ClipboardSnippetKeywordExpander.focusedElement(
-                processIdentifier: processIdentifier
-            ) else { return .unknown }
-            return ClipboardSnippetKeywordExpander.secureTextClassification(element)
-        }
+        onPasteboardWrite: @escaping () -> Void = {}
     ) {
         self.savedLibraryController = savedLibraryController
         self.pasteboardReader = pasteboardReader
         self.onPasteboardWrite = onPasteboardWrite
-        self.focusedEditorClassification = focusedEditorClassification
     }
 
     var isRunning: Bool { eventTap != nil }
@@ -439,8 +435,7 @@ final class ClipboardSnippetKeywordExpander {
             // A nonactivating panel owns typing while Workspace still reports
             // the external application. Never expand against that stale editor.
             isHostPanelKey: Self.isHostPanelKey,
-            isSecureEventInputEnabled: { IsSecureEventInputEnabled() },
-            classifyEditor: focusedEditorClassification
+            isSecureEventInputEnabled: { IsSecureEventInputEnabled() }
         ) else {
             return Unmanaged.passUnretained(event)
         }
@@ -485,8 +480,7 @@ final class ClipboardSnippetKeywordExpander {
         expectedElement: AXUIElement? = nil
     ) -> ClipboardSnippetExpansionOutcome {
 
-        // The cached focus classification prevents secure or unknown input from entering the
-        // matcher. Re-read the focused element and exact range before mutation so a field change
+        // Re-read the focused element and exact range before mutation so a field change
         // after the match can never expand stale buffered text.
         guard let focusedElement = Self.focusedElement() else {
             onDiagnostic?(.focusUnavailable)
@@ -593,6 +587,7 @@ final class ClipboardSnippetKeywordExpander {
             return
         }
 
+        AXUIElementSetMessagingTimeout(focusedElement, Self.accessibilityMessagingTimeout)
         var mutableKeywordRange = keywordRange
         guard let keywordRangeValue = AXValueCreate(.cfRange, &mutableKeywordRange),
               AXUIElementSetAttributeValue(
@@ -658,6 +653,7 @@ final class ClipboardSnippetKeywordExpander {
     }
 
     static func selectedTextRange(_ element: AXUIElement) -> CFRange? {
+        AXUIElementSetMessagingTimeout(element, accessibilityMessagingTimeout)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
             element,
@@ -674,6 +670,7 @@ final class ClipboardSnippetKeywordExpander {
     }
 
     static func string(in range: CFRange, of element: AXUIElement) -> String? {
+        AXUIElementSetMessagingTimeout(element, accessibilityMessagingTimeout)
         var mutableRange = range
         guard let rangeValue = AXValueCreate(.cfRange, &mutableRange) else { return nil }
         var value: CFTypeRef?
@@ -685,6 +682,16 @@ final class ClipboardSnippetKeywordExpander {
         ) == .success,
            let string = value as? String {
             return string
+        }
+        var countValue: CFTypeRef?
+        if AXUIElementCopyAttributeValue(
+            element,
+            kAXNumberOfCharactersAttribute as CFString,
+            &countValue
+        ) == .success,
+           let characterCount = (countValue as? NSNumber)?.intValue,
+           characterCount > maximumFullTextFallbackCharacterCount {
+            return nil
         }
         value = nil
         guard AXUIElementCopyAttributeValue(
@@ -710,6 +717,7 @@ final class ClipboardSnippetKeywordExpander {
     static func secureTextClassification(
         _ element: AXUIElement
     ) -> ClipboardSnippetSecureTextClassification {
+        AXUIElementSetMessagingTimeout(element, accessibilityMessagingTimeout)
         var roleValue: CFTypeRef?
         let role = AXUIElementCopyAttributeValue(
             element,

@@ -96,6 +96,20 @@ final class WebMaskDragCoordinatorTests: XCTestCase {
         XCTAssertFalse(changed)
     }
 
+    func testMissesSkipCoverageProvider() {
+        ids = [pageA]
+        frames = [pageA: CGRect(x: 100, y: 100, width: 300, height: 200)]
+        interactive = []
+        var coverageCalls = 0
+        coordinator.coverageProvider = { _ in
+            coverageCalls += 1
+            return false
+        }
+
+        coordinator.begin(at: CGPoint(x: 150, y: 150))
+        XCTAssertEqual(coverageCalls, 0)
+    }
+
     func testDragsOutsideThePageStillMoveIt() {
         ids = [pageA]
         frames = [pageA: CGRect(x: 100, y: 100, width: 300, height: 200)]

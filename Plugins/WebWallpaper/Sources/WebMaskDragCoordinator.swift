@@ -89,23 +89,22 @@ final class WebMaskDragCoordinator {
         // The page window's own mouse events and the global monitor can both
         // report the same press; only the first one may open a session.
         guard draggingPageID == nil else { return }
+        guard let hit = interactivePage(at: point) else { return }
         let covered = coverageProvider(point)
         WebMaskDiagnostics.log("begin point=\(point) covered=\(covered) pages=[\(pageSummaries())]")
         guard !covered else { return }
-        startDrag(at: point, source: "monitor")
+        startDrag(at: point, hit: hit, source: "monitor")
     }
 
     /// Window entry: the system already delivered this press to the page, so no
     /// coverage guess is needed (and none is possible without stealing clicks).
     func beginFromWindow(at point: CGPoint) {
         guard draggingPageID == nil else { return }
-        startDrag(at: point, source: "window")
+        guard let hit = interactivePage(at: point) else { return }
+        startDrag(at: point, hit: hit, source: "window")
     }
 
-    private func startDrag(at point: CGPoint, source: String) {
-        // Later pages render on top, so hit-test from the end of the list:
-        // dragging an overlap must move the page the user can actually see.
-        guard let hit = interactivePage(at: point) else { return }
+    private func startDrag(at point: CGPoint, hit: (id: UUID, frame: CGRect), source: String) {
         // Claim the drag only after a page matched, so a press on uncovered
         // desktop never leaves a stale owner behind.
         guard canStartPointerDrag?() ?? true else { return }
