@@ -184,16 +184,14 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding, Plu
 
         if store.isEnabled {
             registerSleepWakeObservers()
+            reconcileMonitoring()
             enqueueHardwareTask { [weak self] generation in
                 guard let self, self.isActivated, self.store.isEnabled else { return }
                 let caps = await self.writer.probeCapabilitiesAsync()
                 guard !Task.isCancelled, self.isActivated, self.store.isEnabled,
                       self.hardwareGeneration == generation else { return }
                 self.capabilities = caps
-                guard await self.applyCurrentModeAsync(reason: "activate", generation: generation) != nil,
-                      !Task.isCancelled, self.isActivated, self.store.isEnabled,
-                      self.hardwareGeneration == generation else { return }
-                self.reconcileMonitoring()
+                _ = await self.applyCurrentModeAsync(reason: "activate", generation: generation)
             }
         }
     }
@@ -259,7 +257,7 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding, Plu
         let newSnapshot = reader.readSnapshot()
         let changed = newSnapshot != batterySnapshot
         batterySnapshot = newSnapshot
-        if store.isEnabled {
+        if store.isEnabled, pendingHardwareTask == nil {
             enqueueHardwareTask { [weak self] generation in
                 await self?.evaluateAutoTransitionsAsync(generation: generation)
             }
@@ -1051,7 +1049,7 @@ final class BatteryChargeLimitPlugin: MacToolsPlugin, PluginActionProviding, Plu
         BatteryChargeLimitLog.plugin.info("System will sleep — current mode: \(String(describing: self.store.mode), privacy: .public)")
     }
 
-    private func handleSystemDidWake() {
+    func handleSystemDidWake() {
         guard isActivated, store.isEnabled else { return }
         batterySnapshot = reader.readSnapshot()
         enqueueHardwareTask { [weak self] generation in

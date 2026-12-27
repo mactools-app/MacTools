@@ -163,26 +163,165 @@ final class WindowFrameWriteTransactionTests: XCTestCase {
 final class WindowCenteredGuideControllerTests: XCTestCase {
     private final class SpyEnvironment: WindowCenteredGuideEnvironment {
         var isTrusted = true
+        var stubCandidate: WindowCenteredGuideCandidate?
+        var stubScreens: [WindowScreen] = []
+        var stubUsableFrame: CGRect = .zero
+        var onSnapshot: (() async throws -> WindowCenteredGuideSnapshot)?
+        var onTrackingSnapshot: (() async throws -> WindowCenteredGuideSnapshot)?
+        var onShow: ((WindowSnapResult) -> Void)?
         private(set) var candidateLookups: [CGPoint] = []
+        private(set) var shownResults: [WindowSnapResult] = []
 
         func candidate(at pointer: CGPoint) -> WindowCenteredGuideCandidate? {
             candidateLookups.append(pointer)
-            return nil
+            return stubCandidate
         }
 
         func resolve(_ candidate: WindowCenteredGuideCandidate) async throws -> AccessibilityWindowHandle {
+            if stubCandidate != nil {
+                return AccessibilityWindowHandle(
+                    identity: WindowIdentity(processIdentifier: candidate.processIdentifier, token: "window:\(candidate.windowNumber)"),
+                    windowNumber: UInt32(exactly: candidate.windowNumber),
+                    canMove: true,
+                    canResize: true
+                )
+            }
             throw WindowLayoutError.windowUnavailable
         }
 
         func snapshot(_ window: AccessibilityWindowHandle) async throws -> WindowCenteredGuideSnapshot {
+            if let onSnapshot { return try await onSnapshot() }
             throw WindowLayoutError.windowUnavailable
         }
 
-        func screens() -> [WindowScreen] { [] }
-        func usableFrame(for screen: WindowScreen) -> CGRect { .zero }
-        func show(_ result: WindowSnapResult, on screen: WindowScreen) {}
+        func trackingSnapshot(_ window: AccessibilityWindowHandle) async throws -> WindowCenteredGuideSnapshot {
+            if let onTrackingSnapshot { return try await onTrackingSnapshot() }
+            return try await snapshot(window)
+        }
+
+        func screens() -> [WindowScreen] { stubScreens }
+        func usableFrame(for screen: WindowScreen) -> CGRect { stubUsableFrame }
+        func show(_ result: WindowSnapResult, on screen: WindowScreen) {
+            shownResults.append(result)
+            onShow?(result)
+        }
         func hide() {}
         func snap(_ window: AccessibilityWindowHandle, expected: CGRect, target: CGRect, usableFrame: CGRect) async throws {}
+    }
+
+    func testAnchorsPolicyToPreAwaitPointerWhenPointerAdvancesDuringInitialSnapshot() async {
+        let environment = SpyEnvironment()
+        let screenFrame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        environment.stubScreens = [WindowScreen(id: "main", frame: screenFrame, visibleFrame: screenFrame)]
+        environment.stubUsableFrame = screenFrame
+        // Lagging window-server frame when the >2pt drag event triggers candidate lookup.
+        environment.stubCandidate = WindowCenteredGuideCandidate(
+            processIdentifier: 42,
+            windowNumber: 7,
+            frame: CGRect(x: 100, y: 200, width: 400, height: 300)
+        )
+        let firstSnapshotEntered = expectation(description: "first fresh snapshot entered")
+        let guideShown = expectation(description: "guide shown")
+        var snapshotContinuation: CheckedContinuation<WindowCenteredGuideSnapshot, Error>?
+        var didFulfillGuide = false
+        let controller = WindowCenteredGuideController(environment: environment, cadence: .milliseconds(5))
+        environment.onSnapshot = {
+            try await withCheckedThrowingContinuation { continuation in
+                snapshotContinuation = continuation
+                firstSnapshotEntered.fulfill()
+            }
+        }
+        environment.onTrackingSnapshot = {
+            WindowCenteredGuideSnapshot(frame: CGRect(x: 160, y: 200, width: 400, height: 300))
+        }
+        environment.onShow = { _ in
+            if !didFulfillGuide {
+                didFulfillGuide = true
+                guideShown.fulfill()
+            }
+        }
+        controller.configure(enabled: true, respectsStageManager: true)
+        defer {
+            snapshotContinuation?.resume(throwing: CancellationError())
+            controller.cancel()
+        }
+
+        controller.handle(.init(type: .leftMouseDown, location: CGPoint(x: 100, y: 100), flags: []))
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 120, y: 100), flags: []))
+        await fulfillment(of: [firstSnapshotEntered], timeout: 2)
+
+        // Advance pointer 20pt while initial IPC is in flight, then return the frame sampled at (120, 100).
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 140, y: 100), flags: []))
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 160, y: 100), flags: []))
+        snapshotContinuation?.resume(returning: WindowCenteredGuideSnapshot(
+            frame: CGRect(x: 120, y: 200, width: 400, height: 300)
+        ))
+        snapshotContinuation = nil
+
+        await fulfillment(of: [guideShown], timeout: 2)
+        XCTAssertFalse(environment.shownResults.isEmpty)
+    }
+
+    func testReanchorsOnceWhenInitialSnapshotStallsUntilPointerAdvances() async {
+        let environment = SpyEnvironment()
+        let screenFrame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        environment.stubScreens = [WindowScreen(id: "main", frame: screenFrame, visibleFrame: screenFrame)]
+        environment.stubUsableFrame = screenFrame
+        environment.stubCandidate = WindowCenteredGuideCandidate(
+            processIdentifier: 42,
+            windowNumber: 7,
+            frame: CGRect(x: 100, y: 200, width: 400, height: 300)
+        )
+        let firstSnapshotEntered = expectation(description: "first snapshot entered")
+        let firstTrackingReturned = expectation(description: "first tracking snapshot returned")
+        let guideShown = expectation(description: "guide shown")
+        var snapshotContinuation: CheckedContinuation<WindowCenteredGuideSnapshot, Error>?
+        var trackingCount = 0
+        var didFulfillGuide = false
+        let controller = WindowCenteredGuideController(environment: environment, cadence: .milliseconds(5))
+        environment.onSnapshot = {
+            try await withCheckedThrowingContinuation { continuation in
+                snapshotContinuation = continuation
+                firstSnapshotEntered.fulfill()
+            }
+        }
+        environment.onTrackingSnapshot = {
+            trackingCount += 1
+            if trackingCount == 1 {
+                firstTrackingReturned.fulfill()
+                return WindowCenteredGuideSnapshot(frame: CGRect(x: 160, y: 200, width: 400, height: 300))
+            }
+            return WindowCenteredGuideSnapshot(frame: CGRect(x: 180, y: 200, width: 400, height: 300))
+        }
+        environment.onShow = { _ in
+            if !didFulfillGuide {
+                didFulfillGuide = true
+                guideShown.fulfill()
+            }
+        }
+        controller.configure(enabled: true, respectsStageManager: true)
+        defer {
+            snapshotContinuation?.resume(throwing: CancellationError())
+            controller.cancel()
+        }
+
+        controller.handle(.init(type: .leftMouseDown, location: CGPoint(x: 100, y: 100), flags: []))
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 120, y: 100), flags: []))
+        await fulfillment(of: [firstSnapshotEntered], timeout: 2)
+
+        // Target app stalls until pointer reaches (140, 100), skewing the initial pre-await anchor by 20pt.
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 140, y: 100), flags: []))
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 160, y: 100), flags: []))
+        snapshotContinuation?.resume(returning: WindowCenteredGuideSnapshot(
+            frame: CGRect(x: 140, y: 200, width: 400, height: 300)
+        ))
+        snapshotContinuation = nil
+
+        await fulfillment(of: [firstTrackingReturned], timeout: 2)
+        controller.handle(.init(type: .leftMouseDragged, location: CGPoint(x: 180, y: 100), flags: []))
+
+        await fulfillment(of: [guideShown], timeout: 2)
+        XCTAssertFalse(environment.shownResults.isEmpty)
     }
 
     func testCandidateLookupStartsOnlyAfterDragExceedsTwoPoints() {

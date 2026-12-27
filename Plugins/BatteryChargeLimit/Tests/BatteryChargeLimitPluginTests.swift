@@ -33,6 +33,7 @@ private final class MockBatteryWriter: BatteryChargeLimitWriting {
     var resumeError: BatteryChargeWriteError?
     var dischargeError: BatteryChargeWriteError?
     var onInhibit: (@MainActor () -> Void)?
+    var probeHandler: (@MainActor () async -> BatterySMCCapabilities)?
 
     init(
         isHelperAvailable: Bool = true,
@@ -47,6 +48,11 @@ private final class MockBatteryWriter: BatteryChargeLimitWriting {
     }
 
     func probeCapabilities() -> BatterySMCCapabilities { capabilities }
+
+    func probeCapabilitiesAsync() async -> BatterySMCCapabilities {
+        if let probeHandler { return await probeHandler() }
+        return capabilities
+    }
 
     @discardableResult
     func inhibitCharging(limitPercent: Int) -> BatteryChargeWriteError? {
@@ -223,6 +229,79 @@ final class BatteryChargeLimitPluginTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertGreaterThan(reader.readCount, readsBeforeSleep)
+    }
+
+    func testRefreshDoesNotCancelInFlightActivation() async {
+        let storage = BatteryChargeLimitMemoryStorage()
+        storage.set(true, forKey: "is-enabled")
+        let reader = MockBatteryReader(snapshot: makeSnapshot(level: 60))
+        let writer = MockBatteryWriter()
+        let probeStarted = expectation(description: "probe started")
+        var probeContinuation: CheckedContinuation<BatterySMCCapabilities, Never>?
+        writer.probeHandler = {
+            await withCheckedContinuation { continuation in
+                probeContinuation = continuation
+                probeStarted.fulfill()
+            }
+        }
+        let plugin = makePlugin(
+            storage: storage,
+            reader: reader,
+            writer: writer,
+            pollingInterval: .milliseconds(20),
+            pollingTolerance: .zero
+        )
+        defer {
+            probeContinuation?.resume(returning: writer.capabilities)
+            plugin.deactivate(reason: .disabled)
+        }
+
+        plugin.activate(context: PluginRuntimeContext(pluginID: "battery-charge-limit", storage: storage))
+        await fulfillment(of: [probeStarted], timeout: 2)
+
+        plugin.refresh()
+        probeContinuation?.resume(returning: writer.capabilities)
+        probeContinuation = nil
+        await plugin.waitForPendingHardware()
+
+        XCTAssertEqual(writer.inhibitCalls, [BatteryChargeLimits.defaultPercent])
+    }
+
+    func testActivateStartsMonitoringEvenWhenWakeSupersedesActivationTask() async {
+        let storage = BatteryChargeLimitMemoryStorage()
+        storage.set(true, forKey: "is-enabled")
+        let reader = MockBatteryReader(snapshot: makeSnapshot(level: 60))
+        let writer = MockBatteryWriter()
+        let probeStarted = expectation(description: "probe started")
+        var probeContinuation: CheckedContinuation<BatterySMCCapabilities, Never>?
+        writer.probeHandler = {
+            await withCheckedContinuation { continuation in
+                probeContinuation = continuation
+                probeStarted.fulfill()
+            }
+        }
+        let plugin = makePlugin(
+            storage: storage,
+            reader: reader,
+            writer: writer,
+            pollingInterval: .milliseconds(20),
+            pollingTolerance: .zero
+        )
+        defer {
+            probeContinuation?.resume(returning: writer.capabilities)
+            plugin.deactivate(reason: .disabled)
+        }
+
+        plugin.activate(context: PluginRuntimeContext(pluginID: "battery-charge-limit", storage: storage))
+        await fulfillment(of: [probeStarted], timeout: 2)
+
+        plugin.handleSystemDidWake()
+        let readsAfterWake = reader.readCount
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline && reader.readCount == readsAfterWake {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(reader.readCount, readsAfterWake)
     }
 
     func testCanonicalReassertReturnsCancelledWhenDeactivatedMidWrite() async throws {

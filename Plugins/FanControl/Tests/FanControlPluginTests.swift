@@ -94,6 +94,33 @@ final class FanControlPluginTests: XCTestCase {
         XCTAssertEqual(writer.appliedStrategies, [.fullSpeed, .auto])
     }
 
+    func testSystemWillSleepDuringInFlightSwitchFromAutoRestoresAuto() async {
+        let writer = MockSMCWriter()
+        let applyStarted = expectation(description: "manual apply started")
+        var applyContinuation: CheckedContinuation<FanWriteError?, Never>?
+        writer.applyAsyncHandler = { strategy, _ in
+            guard case .fullSpeed = strategy else { return nil }
+            return await withCheckedContinuation { continuation in
+                applyContinuation = continuation
+                applyStarted.fulfill()
+            }
+        }
+        let plugin = makePlugin(writer: writer)
+        defer { applyContinuation?.resume(returning: nil) }
+
+        plugin.handleAction(.setSelection(controlID: "fan-preset-list", optionID: FanPresetBuiltInID.fullSpeed))
+        await fulfillment(of: [applyStarted], timeout: 2)
+
+        XCTAssertEqual(plugin.presetStore.activePresetID, FanPresetBuiltInID.auto)
+        plugin.handleSystemWillSleep()
+        applyContinuation?.resume(returning: nil)
+        applyContinuation = nil
+        await plugin.waitForPendingHardware()
+
+        XCTAssertEqual(writer.appliedStrategies, [.fullSpeed, .auto])
+        XCTAssertEqual(plugin.presetStore.activePresetID, FanPresetBuiltInID.auto)
+    }
+
     func testCanonicalActionsPublishAndApplyEveryFanPreset() async throws {
         let writer = MockSMCWriter()
         let plugin = makePlugin(writer: writer)
@@ -387,10 +414,23 @@ private final class MockSMCWriter: FanControlSMCWriting {
     var appliedStrategies: [FanControlStrategy] = []
     var writeError: FanWriteError?
     var queuedWriteErrors: [FanWriteError?] = []
+    var applyAsyncHandler: (@MainActor (FanControlStrategy, FanSnapshot) async -> FanWriteError?)?
 
     func apply(strategy: FanControlStrategy, snapshot _: FanSnapshot) -> FanWriteError? {
         appliedStrategy = strategy
         appliedStrategies.append(strategy)
+        if !queuedWriteErrors.isEmpty {
+            return queuedWriteErrors.removeFirst()
+        }
+        return writeError
+    }
+
+    func applyAsync(strategy: FanControlStrategy, snapshot: FanSnapshot) async -> FanWriteError? {
+        appliedStrategy = strategy
+        appliedStrategies.append(strategy)
+        if let applyAsyncHandler {
+            return await applyAsyncHandler(strategy, snapshot)
+        }
         if !queuedWriteErrors.isEmpty {
             return queuedWriteErrors.removeFirst()
         }

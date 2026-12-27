@@ -118,7 +118,8 @@ final class WindowCenteredGuideController {
             else { return }
             let window = try await environment.resolve(candidate)
             guard !Task.isCancelled, self.generation == generation else { return }
-            var policy = WindowCenteredGuidePolicy(originalFrame: candidate.frame, originalPointer: originalPointer)
+            var policy: WindowCenteredGuidePolicy?
+            var didReanchor = false
             var sampledInitialState = false
             var lastVerifiedAt: ContinuousClock.Instant?
             var verifiedFrame: CGRect?
@@ -129,22 +130,23 @@ final class WindowCenteredGuideController {
                 guard environment.screens() == initialScreens else { return }
                 if sampledInitialState, !released,
                    lastDragAt.map({ ContinuousClock.now - $0 > WindowCenteredGuidePolicy.frameLagAllowance }) == true,
-                   !policy.isAwaitingCorrelatedFrame {
+                   policy?.isAwaitingCorrelatedFrame != true {
                     try await Task.sleep(for: cadence)
                     continue
                 }
                 let sampleReleased = released
+                let sampleStartPointer = pointer
                 let snapshot: WindowCenteredGuideSnapshot
                 if !sampledInitialState || sampleReleased {
                     snapshot = try await environment.snapshot(window)
-                } else if policy.hasMoved, let verifiedFrame, let lastVerifiedAt,
+                } else if let currentPolicy = policy, currentPolicy.hasMoved, let verifiedFrame, let lastVerifiedAt,
                           ContinuousClock.now - lastVerifiedAt < .milliseconds(80) {
                     // Once real window motion has been established, follow the
                     // pointer locally between bounded compositor verifications.
                     // Prediction only draws guides; release always reads fresh AX state.
                     snapshot = WindowCenteredGuideSnapshot(frame: CGRect(
-                        origin: CGPoint(x: candidate.frame.minX + pointer.x - originalPointer.x,
-                                        y: candidate.frame.minY + pointer.y - originalPointer.y),
+                        origin: CGPoint(x: currentPolicy.originalFrame.minX + pointer.x - currentPolicy.originalPointer.x,
+                                        y: currentPolicy.originalFrame.minY + pointer.y - currentPolicy.originalPointer.y),
                         size: verifiedFrame.size))
                 } else {
                     snapshot = try await environment.trackingSnapshot(window)
@@ -175,13 +177,37 @@ final class WindowCenteredGuideController {
                     usableFrames[screen.id] = usable
                 }
                 guard snapshot.isEligible(in: usable) else { return }
-                let result = policy.update(
-                    snapshot: snapshot, pointer: samplePointer, usableFrame: usable, screenID: screen.id,
-                    recentPointers: sampleReleased ? [] : pointerHistory.points()
-                )
-                guard !policy.isCancelled else { return }
+                guard var activePolicy = policy else {
+                    guard !sampleReleased else { return }
+                    policy = WindowCenteredGuidePolicy(originalFrame: snapshot.frame, originalPointer: sampleStartPointer)
+                    try await Task.sleep(for: cadence)
+                    continue
+                }
+                let verificationPointers: [CGPoint]
                 if sampleReleased {
-                    if result == nil, policy.isAwaitingCorrelatedFrame,
+                    verificationPointers = []
+                } else if activePolicy.hasMoved {
+                    verificationPointers = pointerHistory.points()
+                } else {
+                    verificationPointers = [sampleStartPointer]
+                }
+                let result = activePolicy.update(
+                    snapshot: snapshot, pointer: samplePointer, usableFrame: usable, screenID: screen.id,
+                    recentPointers: verificationPointers
+                )
+                guard !activePolicy.isCancelled else { return }
+                if !sampleReleased, !activePolicy.hasMoved, !didReanchor,
+                   activePolicy.isAwaitingCorrelatedFrame,
+                   hypot(snapshot.frame.minX - activePolicy.originalFrame.minX,
+                         snapshot.frame.minY - activePolicy.originalFrame.minY) >= 2 {
+                    didReanchor = true
+                    policy = WindowCenteredGuidePolicy(originalFrame: snapshot.frame, originalPointer: sampleStartPointer)
+                    try await Task.sleep(for: cadence)
+                    continue
+                }
+                policy = activePolicy
+                if sampleReleased {
+                    if result == nil, activePolicy.isAwaitingCorrelatedFrame,
                        let releasedAt, ContinuousClock.now - releasedAt < WindowCenteredGuidePolicy.frameLagAllowance {
                         try await Task.sleep(for: cadence)
                         continue

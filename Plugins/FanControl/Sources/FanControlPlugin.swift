@@ -741,13 +741,9 @@ final class FanControlPlugin: MacToolsPlugin, PluginActionProviding, PluginPorta
         wakeObserver = nil
     }
 
-    private func handleSystemWillSleep() {
+    func handleSystemWillSleep() {
         cancelPendingHardwareTask()
-        let preset = presetStore.activePreset
-        guard case .auto = preset.strategy else {
-            restoreAutomaticControlIfNeeded(reason: "system sleep")
-            return
-        }
+        restoreAutomaticControlIfNeeded(reason: "system sleep")
     }
 
     private func handleSystemDidWake() {
