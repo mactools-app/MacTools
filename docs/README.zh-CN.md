@@ -21,6 +21,7 @@
 | 桌面网页内容 | [网页遮罩](plugins/web-mask.md) |
 | 音频控制 | [应用音量](plugins/app-volume.md) · [显示器音量](plugins/display-volume.md) |
 | 监控 | [设备电量](plugins/device-battery.md) · [Duo 状态](plugins/duo-status.md) · [AI 用量](plugins/ai-usage.md) |
+| 双因素验证码 | [验证码（Authenticator）](plugins/authenticator.md) |
 | Siri | [使用与限制](plugins/siri.md) |
 
 ## 开发
