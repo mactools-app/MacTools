@@ -118,7 +118,7 @@ struct ZshFileStatus: Equatable {
         var byteSize = 0
         var modifiedDate: Date? = nil
         if exists,
-           let attrs = try? fm.attributesOfItem(atPath: url.path) {
+           let attrs = try? fm.attributesOfItem(atPath: url.resolvingSymlinksInPath().path) {
             byteSize = (attrs[.size] as? Int) ?? 0
             modifiedDate = attrs[.modificationDate] as? Date
         }
