@@ -179,7 +179,7 @@ final class ZshConfigStore: ObservableObject {
         let url = type.fileURL(in: homeDirectory)
         do {
             try makeBackupIfNeeded(url: url)
-            try content.write(to: url, atomically: true, encoding: .utf8)
+            try write(content, to: url)
             savedContent = content
             hasUnsavedChanges = false
             lastSaveSucceeded = true
@@ -203,7 +203,7 @@ final class ZshConfigStore: ObservableObject {
         saveError = nil
         let header = buildFileHeader(for: type)
         do {
-            try header.write(to: url, atomically: true, encoding: .utf8)
+            try write(header, to: url)
             logger.info("Created \(url.path)")
             loadFile(type: type)
             refreshStatusMap()
@@ -218,16 +218,24 @@ final class ZshConfigStore: ObservableObject {
         isBusy = false
     }
 
+    /// Writes through symbolic links so that a linked file, such as one in a dotfiles folder, stays linked.
+    private func write(_ content: String, to url: URL) throws {
+        // An atomic write replaces a link whose target is missing; a direct write creates the target.
+        let exists = FileManager.default.fileExists(atPath: url.path)
+        try content.write(to: url.resolvingSymlinksInPath(), atomically: exists, encoding: .utf8)
+    }
+
     /// Creates a backup before each save, replacing the previous `.bak` backup.
     private func makeBackupIfNeeded(url: URL) throws {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         let backupURL = url.deletingLastPathComponent()
             .appendingPathComponent(url.lastPathComponent + ".bak")
         let fm = FileManager.default
-        if fm.fileExists(atPath: backupURL.path) {
+        // Unlike fileExists, this also finds a backup that is a link to a missing file.
+        if (try? fm.attributesOfItem(atPath: backupURL.path)) != nil {
             try fm.removeItem(at: backupURL)
         }
-        try fm.copyItem(at: url, to: backupURL)
+        try fm.copyItem(at: url.resolvingSymlinksInPath(), to: backupURL)
         logger.debug("Backed up \(url.lastPathComponent) → \(backupURL.lastPathComponent)")
     }
 

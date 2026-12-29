@@ -278,6 +278,60 @@ final class ZshConfigStoreTests: XCTestCase {
         )
     }
 
+    func testSavingLinkedFileUpdatesTargetAndReplacesOldLinkedBackup() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("zsh-store-tests-\(UUID().uuidString)", isDirectory: true)
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        let target = root.appendingPathComponent("dotfiles/zshrc")
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        try "export A=1\n".write(to: target, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        let linkURL = ZshConfigFileType.zshrc.fileURL(in: home)
+        let backupURL = home.appendingPathComponent(".zshrc.bak")
+        try fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: "../dotfiles/zshrc")
+        // Earlier versions left a link as the backup; its target may be gone by now.
+        try fm.createSymbolicLink(atPath: backupURL.path, withDestinationPath: "../dotfiles/moved")
+
+        let store = ZshConfigStore(homeDirectory: home)
+        for content in ["export A=2\n", "export A=3\n"] {
+            let previous = store.editingContent
+            store.editingContent = content
+            store.saveCurrentFile()
+
+            XCTAssertNil(store.saveError)
+            XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: linkURL.path), "../dotfiles/zshrc")
+            XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), content)
+            XCTAssertEqual(try fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int, 0o600)
+            XCTAssertThrowsError(try fm.destinationOfSymbolicLink(atPath: backupURL.path))
+            XCTAssertEqual(try String(contentsOf: backupURL, encoding: .utf8), previous)
+        }
+        XCTAssertEqual(store.statusMap[.zshrc]?.byteSize, 11)
+    }
+
+    func testCreatingFileBehindDanglingLinkKeepsLink() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory
+            .appendingPathComponent("zsh-store-tests-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: home) }
+        let linkURL = ZshConfigFileType.zshrc.fileURL(in: home)
+        try fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: "dotfiles-zshrc")
+
+        let store = ZshConfigStore(homeDirectory: home)
+        store.createCurrentFile()
+
+        XCTAssertNil(store.saveError)
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: linkURL.path), "dotfiles-zshrc")
+        XCTAssertEqual(
+            try String(contentsOf: home.appendingPathComponent("dotfiles-zshrc"), encoding: .utf8),
+            store.editingContent
+        )
+    }
+
     func testFormatHeaderTimestampIsThreadSafe() async {
         let sampleDate = Date(timeIntervalSince1970: 1_700_000_000)
         let expected = ZshConfigStore.formatHeaderTimestamp(sampleDate)
