@@ -72,7 +72,8 @@ private struct MenuBarIconActionRowLayout: Layout {
     ) -> CGSize {
         let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
         let rows = makeRows(for: proposal.width ?? .infinity, sizes: sizes)
-        let width = rows.map { rowWidth($0) }.max() ?? 0
+        let widestRow = (rows.map { rowWidth($0) }.max() ?? 0).rounded(.up)
+        let width = min(widestRow, proposal.width ?? .infinity)
         let height = rows.reduce(CGFloat.zero) { partial, row in
             partial + (row.map { $0.size.height }.max() ?? 0)
         } + spacing * CGFloat(max(rows.count - 1, 0))
@@ -86,7 +87,8 @@ private struct MenuBarIconActionRowLayout: Layout {
         cache: inout ()
     ) {
         let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let rows = makeRows(for: bounds.width, sizes: sizes)
+        // Wrap from the proposal `sizeThatFits` measured, not from the rounded bounds, so the rows match.
+        let rows = makeRows(for: proposal.width ?? .infinity, sizes: sizes)
         var y = bounds.minY
 
         for row in rows {
@@ -358,12 +360,34 @@ private struct MenuBarIconEditorControls: View {
 
 private struct MenuBarIconSymbolPicker: View {
     @ObservedObject var iconSettings: MenuBarIconSettings
-    private let catalog: MenuBarIconSymbolCatalog = .shared
-    @State private var searchQuery = ""
     @State private var isPickerPresented = false
+
+    var body: some View {
+        Button {
+            isPickerPresented.toggle()
+        } label: {
+            MenuBarIconActionLabel(action: .symbols)
+        }
+        .buttonStyle(.bordered)
+        .popover(isPresented: $isPickerPresented, arrowEdge: .bottom) {
+            MenuBarIconSymbolPickerContent(
+                iconSettings: iconSettings,
+                isPresented: $isPickerPresented
+            )
+        }
+    }
+}
+
+/// The popover's content. The symbol catalog checks every name with AppKit when it is first used,
+/// so it is only read here, after the popover opens.
+private struct MenuBarIconSymbolPickerContent: View {
+    @ObservedObject var iconSettings: MenuBarIconSettings
+    @Binding var isPresented: Bool
+    @State private var searchQuery = ""
     @FocusState private var isSearchFocused: Bool
 
     private var filteredSymbols: [String] {
+        let catalog = MenuBarIconSymbolCatalog.shared
         let results = catalog.search(searchQuery)
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty,
@@ -376,23 +400,6 @@ private struct MenuBarIconSymbolPicker: View {
     }
 
     var body: some View {
-        Button {
-            isPickerPresented.toggle()
-        } label: {
-            MenuBarIconActionLabel(action: .symbols)
-        }
-        .buttonStyle(.bordered)
-        .popover(isPresented: $isPickerPresented, arrowEdge: .bottom) {
-            pickerContent
-        }
-        .onChange(of: isPickerPresented) { _, presented in
-            if !presented {
-                searchQuery = ""
-            }
-        }
-    }
-
-    private var pickerContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(AppL10n.settings("menuBarIcon.symbols.title", defaultValue: "SF Symbols"))
                 .font(PluginSettingsTheme.Typography.emphasizedRowTitle)
@@ -490,7 +497,7 @@ private struct MenuBarIconSymbolPicker: View {
                         let isSelected = iconSettings.selectedSymbolName == symbolName
                         Button {
                             if iconSettings.useSymbol(symbolName) {
-                                isPickerPresented = false
+                                isPresented = false
                             }
                         } label: {
                             MenuBarIconSymbolCell(
