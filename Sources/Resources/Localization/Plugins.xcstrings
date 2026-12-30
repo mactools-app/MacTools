@@ -12937,6 +12937,83 @@
         }
       }
     },
+    "plugin.permission.systemEventsUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر التحقق من إذن System Events. حاول مجددًا أو بدّل إخفاء شريط القوائم تلقائيًا من لوحة الميزات."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Zugriff auf „System Events“ konnte nicht geprüft werden. Versuche es erneut oder schalte das automatische Ausblenden der Menüleiste im Funktionsbereich um."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not check access to System Events. Retry or toggle Auto-hide Menu Bar in the feature panel."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo comprobar el acceso a Eventos del Sistema. Inténtalo de nuevo o cambia la ocultación automática de la barra de menús en el panel de funciones."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de vérifier l’accès à System Events. Réessayez ou modifiez le masquage automatique de la barre des menus dans le panneau des fonctionnalités."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「System Events」へのアクセスを確認できません。再試行するか、機能パネルでメニューバーの自動非表示を切り替えてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시스템 이벤트 접근 권한을 확인할 수 없습니다. 다시 시도하거나 기능 패널에서 메뉴 막대 자동 가리기를 전환하세요."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível verificar o acesso a Eventos do Sistema. Tente novamente ou alterne a ocultação automática da barra de menus no painel de recursos."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось проверить доступ к System Events. Повторите попытку или переключите автоскрытие строки меню на панели функций."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System Events erişimi denetlenemedi. Yeniden deneyin veya özellikler panelinde menü çubuğunu otomatik gizleme ayarını değiştirin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法检查“系统事件”权限。请重试，或在功能面板中切换菜单栏自动隐藏。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法檢查「系統事件」權限。請重試，或在功能面板中切換選單列自動隱藏。"
+          }
+        }
+      }
+    },
     "plugin.permission.requestAuthorization": {
       "extractionState": "manual",
       "localizations": {
