@@ -2405,7 +2405,7 @@ final class PluginHost: ObservableObject {
             return false
         }
 
-        if item.missingPermissionCards.contains(where: { $0.id == target.entryID }) {
+        if item.visiblePermissionCards.contains(where: { $0.id == target.entryID }) {
             return true
         }
 
@@ -3840,6 +3840,14 @@ final class PluginHost: ObservableObject {
                 pluginID: plugin.metadata.id, permissionID: requirement.id
             )
             let state = usesSystemEvents ? systemEventsPermission.status.presentation(fallback: pluginState) : pluginState
+            let buttonTitle: String
+            if usesSystemEvents && state.isGranted {
+                buttonTitle = AppL10n.plugins("plugin.permission.checkStatus", defaultValue: "检查授权状态")
+            } else if usesSystemEvents && systemEventsPermission.status.canRequest {
+                buttonTitle = AppL10n.plugins("plugin.permission.requestAuthorization", defaultValue: "请求授权")
+            } else {
+                buttonTitle = permissionActionTitle(for: hostKind, isGranted: state.isGranted)
+            }
             let cardID = "\(plugin.metadata.id).permission.\(requirement.id)"
             if !state.isGranted {
                 missingCardIDs.append(cardID)
@@ -3882,9 +3890,7 @@ final class PluginHost: ObservableObject {
                     statusSystemImage: state.statusSystemImage ?? (state.isGranted ? "checkmark.shield.fill" : "exclamationmark.triangle.fill"),
                     statusTone: state.statusTone ?? (state.isGranted ? .positive : .caution),
                     footnote: footnote,
-                    buttonTitle: usesSystemEvents && systemEventsPermission.status.canRequest
-                        ? AppL10n.plugins("plugin.permission.requestAuthorization", defaultValue: "请求授权")
-                        : permissionActionTitle(for: hostKind, isGranted: state.isGranted)
+                    buttonTitle: buttonTitle
                 )
             )
         }
@@ -5282,6 +5288,9 @@ final class PluginHost: ObservableObject {
                 actionShortcutSettingsConfiguration = nil
             }
             let hasSettingsSurface = !matchingMissingPermissionCardIDs.isEmpty
+                || matchingPermissionCards.contains {
+                    SystemEventsPermission.matches(pluginID: $0.pluginID, permissionID: $0.permissionID)
+                }
                 || !matchingShortcutItems.isEmpty
                 || actionShortcutSettingsConfiguration != nil
                 || !shortcutSettingsGroups.isEmpty

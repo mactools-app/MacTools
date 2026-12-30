@@ -6,7 +6,7 @@ import MacToolsPluginKit
 /// application (or a plugin that controls multiple apps) cannot stand in here.
 @MainActor
 final class SystemEventsPermission {
-    static let pluginID = "auto-hide-menu-bar"
+    nonisolated static let pluginID = "auto-hide-menu-bar"
 
     enum Status: Sendable {
         case onDemand, granted, denied, unavailable
@@ -43,7 +43,7 @@ final class SystemEventsPermission {
     private enum Operation { case idle, checking, queued, requesting }
     private var operation = Operation.idle
 
-    static func matches(pluginID: String, permissionID: String) -> Bool {
+    nonisolated static func matches(pluginID: String, permissionID: String) -> Bool {
         pluginID == self.pluginID && permissionID == "automation"
     }
 

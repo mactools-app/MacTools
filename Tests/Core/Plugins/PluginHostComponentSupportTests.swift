@@ -120,6 +120,21 @@ final class PluginHostComponentSupportTests: XCTestCase {
         XCTAssertEqual(host.pluginSettingsItems.first?.shortcutItems.map(\.pluginID), ["component"])
     }
 
+    func testMenuBarPermissionOnlyPageRemainsAvailableAfterGrant() throws {
+        let plugin = MockComponentPanelPlugin(
+            id: "auto-hide-menu-bar",
+            permissionRequirements: [.init(id: "automation", kind: .automation, title: "Automation", description: "System Events")],
+            isPermissionGranted: false
+        )
+        let host = makeHost(plugins: [plugin])
+        XCTAssertEqual(host.pluginSettingsItems.first?.missingPermissionCards.count, 1)
+        plugin.isPermissionGranted = true
+        host.refreshAll()
+        let page = try XCTUnwrap(host.pluginSettingsItems.first)
+        XCTAssertTrue(page.missingPermissionCards.isEmpty)
+        XCTAssertEqual(page.visiblePermissionCards.first?.statusTone, .positive)
+    }
+
     func testPermissionRefreshClearsSettingsGuidanceAfterGrant() throws {
         let plugin = MockComponentPanelPlugin(
             id: "component",

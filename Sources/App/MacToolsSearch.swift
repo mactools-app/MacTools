@@ -1156,7 +1156,7 @@ enum MacToolsSearchIndexBuilder {
             }
         }
 
-        let permissions = item.missingPermissionCards.map { card in
+        let permissions = item.visiblePermissionCards.map { card in
             settingResult(
                 id: "permission.\(card.id)",
                 item: item,
