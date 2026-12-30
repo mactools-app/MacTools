@@ -497,6 +497,7 @@ final class PluginHost: ObservableObject {
     var componentItems: [PluginPanelWidgetSnapshot] { componentItems(in: MenuBarPanelDefinition.componentsID) }
     @Published private(set) var pluginSettingsItems: [PluginSettingsPageItem] = []
     @Published private(set) var permissionCards: [PluginPermissionCard] = []
+    private let systemEventsPermission = SystemEventsPermission()
     private(set) lazy var permissionCoordinator = PermissionCoordinator(
         specializedActionHandler: { [weak self] pluginID, permissionID in
             self?.performSpecializedPermissionAction(
@@ -997,6 +998,9 @@ final class PluginHost: ObservableObject {
     /// Cached permission providers need a live check when their settings are revisited.
     /// Use the existing refresh contract so already-installed plugins also recover.
     func refreshSettingsPermissions(pluginID: String?) {
+        if pluginID == SystemEventsPermission.pluginID {
+            updateSystemEventsPermission(request: false)
+        }
         guard let pluginID, permissionCards.contains(where: { $0.pluginID == pluginID }) else {
             permissionCoordinator.refresh()
             return
@@ -1737,6 +1741,16 @@ final class PluginHost: ObservableObject {
         permissionID: String,
         sourceFrame: CGRect? = nil
     ) {
+        if SystemEventsPermission.matches(pluginID: pluginID, permissionID: permissionID),
+           systemEventsPermission.status.canRequest,
+           permissionCoordinator.items.contains(where: { item in
+               item.kind == .automation && item.affectedFeatures.contains {
+                   $0.pluginID == pluginID && $0.permissionID == permissionID
+               }
+           }) {
+            updateSystemEventsPermission(request: true)
+            return
+        }
         if permissionCoordinator.performAction(
             pluginID: pluginID,
             permissionID: permissionID,
@@ -2391,7 +2405,7 @@ final class PluginHost: ObservableObject {
             return false
         }
 
-        if item.missingPermissionCards.contains(where: { $0.id == target.entryID }) {
+        if item.visiblePermissionCards.contains(where: { $0.id == target.entryID }) {
             return true
         }
 
@@ -2574,6 +2588,9 @@ final class PluginHost: ObservableObject {
     }
 
     func setPluginSettingsPage(_ pluginID: String, visible: Bool) {
+        if visible, pluginID == SystemEventsPermission.pluginID {
+            updateSystemEventsPermission(request: false)
+        }
         guard
             let plugin = corePlugin(for: pluginID),
             let page = pluginSettingsItems.first(where: { $0.pluginID == pluginID })?.page,
@@ -3443,6 +3460,9 @@ final class PluginHost: ObservableObject {
             }
 
             plugin.onStateChange = { [weak self] in
+                if pluginID == SystemEventsPermission.pluginID {
+                    self?.updateSystemEventsPermission(request: false)
+                }
                 self?.rebuildDerivedStateAfterPluginChange(pluginID: pluginID)
             }
             plugin.requestPermissionGuidance = { [weak self] permissionID in
@@ -3747,7 +3767,19 @@ final class PluginHost: ObservableObject {
         pluginCatalogStatus = pluginCatalogManager?.status ?? .unavailable
     }
 
+    private func updateSystemEventsPermission(request: Bool) {
+        Task { [weak self] in
+            await self?.systemEventsPermission.update(request: request) { [weak self] in
+                self?.rebuildDerivedStateImmediately(pluginID: SystemEventsPermission.pluginID)
+            }
+        }
+    }
+
     private func refreshPermissionState(targets: [PermissionCenterAffectedFeature]) {
+        if (targets.isEmpty || targets.contains(where: { $0.pluginID == SystemEventsPermission.pluginID })),
+           permissionCards.contains(where: { $0.pluginID == SystemEventsPermission.pluginID }) {
+            updateSystemEventsPermission(request: false)
+        }
         var refreshedPluginIDs: Set<String> = []
         for target in targets where refreshedPluginIDs.insert(target.pluginID).inserted {
             guard let plugin = corePlugin(for: target.pluginID) else { continue }
@@ -3792,7 +3824,7 @@ final class PluginHost: ObservableObject {
         centerRequirements.reserveCapacity(requirements.count)
 
         for requirement in requirements {
-            guard let state = guardedValue(
+            guard let pluginState = guardedValue(
                 for: plugin,
                 operation: "read permission state",
                 plugin.permissionState(for: requirement.id)
@@ -3804,6 +3836,18 @@ final class PluginHost: ObservableObject {
                 permissionID: requirement.id,
                 pluginKind: requirement.kind
             )
+            let usesSystemEvents = hostKind == .automation && SystemEventsPermission.matches(
+                pluginID: plugin.metadata.id, permissionID: requirement.id
+            )
+            let state = usesSystemEvents ? systemEventsPermission.status.presentation(fallback: pluginState) : pluginState
+            let buttonTitle: String
+            if usesSystemEvents && state.isGranted {
+                buttonTitle = AppL10n.plugins("plugin.permission.checkStatus", defaultValue: "检查授权状态")
+            } else if usesSystemEvents && systemEventsPermission.status.canRequest {
+                buttonTitle = AppL10n.plugins("plugin.permission.requestAuthorization", defaultValue: "请求授权")
+            } else {
+                buttonTitle = permissionActionTitle(for: hostKind, isGranted: state.isGranted)
+            }
             let cardID = "\(plugin.metadata.id).permission.\(requirement.id)"
             if !state.isGranted {
                 missingCardIDs.append(cardID)
@@ -3846,10 +3890,7 @@ final class PluginHost: ObservableObject {
                     statusSystemImage: state.statusSystemImage ?? (state.isGranted ? "checkmark.shield.fill" : "exclamationmark.triangle.fill"),
                     statusTone: state.statusTone ?? (state.isGranted ? .positive : .caution),
                     footnote: footnote,
-                    buttonTitle: permissionActionTitle(
-                        for: hostKind,
-                        isGranted: state.isGranted
-                    )
+                    buttonTitle: buttonTitle
                 )
             )
         }
@@ -5247,6 +5288,9 @@ final class PluginHost: ObservableObject {
                 actionShortcutSettingsConfiguration = nil
             }
             let hasSettingsSurface = !matchingMissingPermissionCardIDs.isEmpty
+                || matchingPermissionCards.contains {
+                    SystemEventsPermission.matches(pluginID: $0.pluginID, permissionID: $0.permissionID)
+                }
                 || !matchingShortcutItems.isEmpty
                 || actionShortcutSettingsConfiguration != nil
                 || !shortcutSettingsGroups.isEmpty

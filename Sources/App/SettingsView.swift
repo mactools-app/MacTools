@@ -4154,9 +4154,11 @@ private struct PluginFormPage: View {
 
     var body: some View {
         SettingsGroupedFormPageScaffold(introduction: item.introductionConfiguration) { widths in
-            if !item.missingPermissionCards.isEmpty {
+            let cards = item.visiblePermissionCards
+            if !cards.isEmpty {
+                let needsAccess = !item.missingPermissionCardIDs.isEmpty
                 Section {
-                    ForEach(item.missingPermissionCards) { card in
+                    ForEach(cards) { card in
                         PermissionSettingsRow(
                             card: card,
                             statusColor: statusColor(for: card.statusTone),
@@ -4176,7 +4178,7 @@ private struct PluginFormPage: View {
                             entryID: card.id
                         )
                         .settingsGroupedFormRowWidth(widths.sectionLayout)
-                        .listRowBackground(Color.orange.opacity(0.08))
+                        .listRowBackground(needsAccess ? Color.orange.opacity(0.08) : nil)
                     }
                 } header: {
                     SettingsGroupedFormSectionHeader(
@@ -4184,10 +4186,10 @@ private struct PluginFormPage: View {
                             "plugins.configuration.section.permissions",
                             defaultValue: "权限"
                         ),
-                        systemImage: "exclamationmark.shield",
+                        systemImage: needsAccess ? "exclamationmark.shield" : "checkmark.shield",
                         layoutWidth: widths.readableContent
                     )
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(needsAccess ? Color.orange : Color.secondary)
                 }
             }
 

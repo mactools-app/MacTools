@@ -38,6 +38,15 @@ struct PluginSettingsPageItem: Identifiable {
         permissionCards.filter { missingPermissionCardIDs.contains($0.id) }
     }
 
+    // Keep the result visible when this card is the plugin's only settings surface.
+    // Granted access must not count as missing in the marketplace.
+    var visiblePermissionCards: [PluginPermissionCard] {
+        permissionCards.filter {
+            missingPermissionCardIDs.contains($0.id)
+                || SystemEventsPermission.matches(pluginID: $0.pluginID, permissionID: $0.permissionID)
+        }
+    }
+
     var workspaceScrolling: PluginSettingsWorkspaceScrolling {
         guard case let .workspace(workspace) = page?.body else {
             return .selfManaged
